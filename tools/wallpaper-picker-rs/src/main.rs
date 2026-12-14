@@ -1,3 +1,10 @@
+mod actions;
+
+use actions::{
+    atomic_write_string, dirs_or_home_cache, find_workshop_dirs, is_live_engine_installed,
+    is_live_engine_running, is_wallpaper_animator_installed, load_live_config,
+    map_perceptual_volume, save_live_config,
+};
 use gtk4::prelude::*;
 use gtk4::{
     gdk, gdk_pixbuf::Pixbuf, glib, Application, ApplicationWindow, Box as GtkBox,
@@ -65,37 +72,6 @@ struct WaMetaJson {
     created_at: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-struct LiveWallpaperConfig {
-    fps: u32,
-    volume: u32,
-    silent: bool,
-    automute: bool,
-    audio_processing: bool,
-    fullscreen_pause: bool,
-    scaling: String,
-    mouse_interaction: bool,
-    parallax: bool,
-    particles: bool,
-}
-
-impl Default for LiveWallpaperConfig {
-    fn default() -> Self {
-        Self {
-            fps: 144,
-            volume: 50,
-            silent: false,
-            automute: false,
-            audio_processing: true,
-            fullscreen_pause: true,
-            scaling: "fill".to_string(),
-            mouse_interaction: true,
-            parallax: true,
-            particles: true,
-        }
-    }
-}
-
 struct SystemColors {
     accent: String,
     window_bg: String,
@@ -155,72 +131,33 @@ fn load_system_colors() -> SystemColors {
     }
 }
 
-fn dirs_or_home_cache() -> PathBuf {
-    if let Ok(c) = std::env::var("XDG_CACHE_HOME") {
-        PathBuf::from(c)
-    } else if let Ok(h) = std::env::var("HOME") {
-        PathBuf::from(h).join(".cache")
-    } else {
-        PathBuf::from("/tmp")
-    }
-}
-
-fn get_config_file() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".config/soberano/livewallpaper.json")
-}
-
-fn load_live_config() -> LiveWallpaperConfig {
-    let path = get_config_file();
-    if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str(&content) {
-            return cfg;
-        }
-    }
-    LiveWallpaperConfig::default()
-}
-
-fn save_live_config(cfg: &LiveWallpaperConfig) {
-    let path = get_config_file();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = fs::write(path, json);
-    }
+fn spawn_self_cli(args: &[&str]) {
+    let exe = std::env::current_exe().unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        PathBuf::from(home).join("dotfiles/scripts/wallpaper-picker-rs")
+    });
+    let _ = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 fn reload_live_wallpaper() {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let script = PathBuf::from(&home).join("dotfiles/scripts/soberano-livewallpaper.sh");
-    let _ = Command::new(&script)
-        .arg("--reload")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    spawn_self_cli(&["--live-reload"]);
 }
 
 fn set_live_volume_realtime(vol: u32) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let script = PathBuf::from(&home).join("dotfiles/scripts/soberano-livewallpaper.sh");
-    let _ = Command::new(&script)
-        .args(["--volume", &vol.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    std::thread::spawn(move || {
+        actions::apply_runtime_volume(vol);
+    });
 }
 
 fn set_live_mute_realtime(mute: bool) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let script = PathBuf::from(&home).join("dotfiles/scripts/soberano-livewallpaper.sh");
-    let _ = Command::new(&script)
-        .args(["--mute", if mute { "1" } else { "0" }])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    std::thread::spawn(move || {
+        actions::set_runtime_mute(mute);
+    });
 }
 
 fn get_cache_dir() -> PathBuf {
@@ -230,60 +167,8 @@ fn get_cache_dir() -> PathBuf {
     dir
 }
 
-fn is_live_engine_installed() -> bool {
-    Command::new("which")
-        .arg("linux-wallpaperengine")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-fn is_wallpaper_animator_installed() -> bool {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home)
-        .join(".local/share/Steam/steamapps/common/Wallpaper Animator/AppRun")
-        .is_file()
-}
-
 fn launch_wallpaper_animator_studio() {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let script = PathBuf::from(home).join("dotfiles/scripts/soberano-livewallpaper.sh");
-    let _ = Command::new("bash")
-        .arg(script)
-        .arg("--launch-wa-studio")
-        .spawn();
-}
-
-fn is_live_engine_running() -> bool {
-    let output = Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", "soberano-livewallpaper"])
-        .status();
-    if let Ok(s) = output {
-        if s.success() {
-            return true;
-        }
-    }
-
-    // Linux truncates /proc/<pid>/comm at 15 chars, so `pgrep -x linux-wallpaperengine`
-    // (21 chars) can never match. Prefer pidof, with anchored pgrep -f fallback.
-    if Command::new("pidof")
-        .arg("linux-wallpaperengine")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-    {
-        return true;
-    }
-
-    Command::new("pgrep")
-        .args(["-f", r"(^|/)linux-wallpaperengine([[:space:]]|$)"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    spawn_self_cli(&["--launch-wa-studio"]);
 }
 
 fn current_active_wallpaper() -> (Option<PathBuf>, bool) {
@@ -332,21 +217,6 @@ fn detect_category(name_lower: &str) -> &'static str {
     } else {
         "Outros"
     }
-}
-
-fn map_perceptual_volume(slider_val: u32) -> u32 {
-    if slider_val == 0 {
-        return 0;
-    }
-    // Perceptual audio curve: slider_val^0.6 scaled to 100%
-    // 20% on slider -> ~38% PipeWire
-    // 30% on slider -> ~49% PipeWire
-    // 50% on slider -> ~66% PipeWire
-    // 80% on slider -> ~87% PipeWire
-    // 100% on slider -> 100% PipeWire
-    let norm = (slider_val as f64) / 100.0;
-    let mapped = norm.powf(0.6) * 100.0;
-    mapped.round().clamp(0.0, 100.0) as u32
 }
 
 fn get_thumbnail_path(orig: &Path, cache_dir: &Path) -> PathBuf {
@@ -434,61 +304,6 @@ fn ensure_workshop_thumbnail(item_dir: &Path, thumb: &Path) -> PathBuf {
     thumb.to_path_buf()
 }
 
-fn find_workshop_dirs() -> Vec<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let mut dirs = Vec::new();
-
-    // 1. Default Steam library
-    let default_ws = PathBuf::from(&home).join(".local/share/Steam/steamapps/workshop/content/431960");
-    if default_ws.is_dir() {
-        dirs.push(default_ws);
-    }
-
-    // 2. Parse libraryfolders.vdf
-    let vdf_candidates = [
-        PathBuf::from(&home).join(".local/share/Steam/steamapps/libraryfolders.vdf"),
-        PathBuf::from(&home).join(".steam/steam/steamapps/libraryfolders.vdf"),
-    ];
-
-    for vdf in &vdf_candidates {
-        if let Ok(content) = fs::read_to_string(vdf) {
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with("\"path\"") {
-                    let parts: Vec<&str> = trimmed.split('"').collect();
-                    if parts.len() >= 4 {
-                        let ws = PathBuf::from(parts[3]).join("steamapps/workshop/content/431960");
-                        if ws.is_dir() && !dirs.contains(&ws) {
-                            dirs.push(ws);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. User custom live wallpaper directory
-    let user_live = PathBuf::from(&home).join("wallpapers/live");
-    let _ = fs::create_dir_all(&user_live);
-    if user_live.is_dir() && !dirs.contains(&user_live) {
-        dirs.push(user_live);
-    }
-
-    // 4. Wallpaper Animator custom/downloaded directories (if installed)
-    let wa_dirs = [
-        PathBuf::from(&home).join(".local/share/wallpaper-animator/wallpapers"),
-        PathBuf::from(&home).join(".local/share/wallpaper-animator/downloads"),
-        PathBuf::from(&home).join(".local/share/wallpaper-animator/library"),
-    ];
-    for d in wa_dirs {
-        if d.is_dir() && !dirs.contains(&d) {
-            dirs.push(d);
-        }
-    }
-
-    dirs
-}
-
 fn mtime_nanos(path: &Path) -> u128 {
     fs::metadata(path)
         .and_then(|md| md.modified())
@@ -550,17 +365,6 @@ fn compute_wallpaper_signature(
     }
 
     sig
-}
-
-fn atomic_write_string(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    if fs::write(&tmp, content).is_ok() && fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(&tmp);
-        let _ = fs::write(path, content);
-    }
 }
 
 fn scan_wallpapers() -> Vec<WallpaperItem> {
@@ -835,14 +639,14 @@ fn scan_wallpapers_with_options(force_refresh: bool) -> Vec<WallpaperItem> {
 }
 
 fn apply_wallpaper(item: &WallpaperItem) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let exe = std::env::current_exe().unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        PathBuf::from(home).join("dotfiles/scripts/wallpaper-picker-rs")
+    });
     match &item.kind {
         WallpaperKind::Live { engine_type, .. } => {
-            let script = PathBuf::from(&home).join("dotfiles/scripts/soberano-livewallpaper.sh");
-            // For WA-Video items, the path is the folder containing video.mp4
-            // soberano-livewallpaper.sh detects video.mp4 inside and launches mpvpaper
-            let _ = Command::new(&script)
-                .arg(&item.path)
+            let _ = Command::new(&exe)
+                .args(["--live", item.path.to_string_lossy().as_ref()])
                 .env("WA_ENGINE_TYPE", engine_type.as_str())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -850,47 +654,18 @@ fn apply_wallpaper(item: &WallpaperItem) {
                 .spawn();
         }
         WallpaperKind::Static => {
-            let script = PathBuf::from(&home).join("dotfiles/scripts/WallpaperSelect.sh");
-            if script.exists() {
-                // WallpaperSelect.sh --apply runs matugen + awww internally
-                let _ = Command::new(&script)
-                    .args(["--apply", item.path.to_string_lossy().as_ref()])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-            } else {
-                let _ = Command::new("matugen")
-                    .args([
-                        "image",
-                        item.path.to_string_lossy().as_ref(),
-                        "-t",
-                        "scheme-vibrant",
-                        "-m",
-                        "dark",
-                        "--prefer",
-                        "saturation",
-                        "--contrast",
-                        "-0.45",
-                    ])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-            }
+            let _ = Command::new(&exe)
+                .args(["--apply", item.path.to_string_lossy().as_ref()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
         }
     }
 }
 
 fn stop_live_wallpaper() {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let script = PathBuf::from(&home).join("dotfiles/scripts/soberano-livewallpaper.sh");
-    let _ = Command::new(&script)
-        .arg("--stop")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    spawn_self_cli(&["--live-stop"]);
 }
 
 fn load_css() {
@@ -2878,10 +2653,15 @@ fn build_ui(app: &Application) {
 }
 
 fn main() -> glib::ExitCode {
-    if std::env::args().any(|a| a == "--refresh-cache") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--refresh-cache") {
         let items = scan_wallpapers_with_options(true);
         println!("Refreshed wallpaper manifest ({} items).", items.len());
         return glib::ExitCode::SUCCESS;
+    }
+
+    if let Some(code) = actions::try_handle_cli(&args) {
+        return glib::ExitCode::from(code as u8);
     }
 
     let app = Application::builder().application_id(APP_ID).build();

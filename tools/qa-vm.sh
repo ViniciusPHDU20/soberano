@@ -121,18 +121,25 @@ if command -v objdump >/dev/null 2>&1; then
     [ "$bin_bad" -eq 0 ] && pass "Todos os binários Rust em scripts/*-rs são portáveis (0 instruções AVX-512)"
 fi
 
-# 1.6 No interactive sudo in keybind hardware scripts (prevents SIGTTIN hang & pam_faillock lockout)
+# 1.6 No interactive sudo in keybind hardware scripts or soberano-power-rs (prevents SIGTTIN hang & pam_faillock lockout)
 sudo_bad=0
-for f in "$REPO_DIR/scripts/GameMode.sh" "$REPO_DIR/scripts/soberano-hw-lib.sh" "$REPO_DIR/scripts/soberano-power-profile.sh"; do
+for f in "$REPO_DIR/scripts/GameMode.sh" "$REPO_DIR/scripts/soberano-power-profile.sh"; do
     [ -f "$f" ] || continue
-    # Strip comments and inspect actual sudo invocations (must always carry -n)
-    bad_lines=$(grep -nE '^[[:space:]]*[^#]*\bsudo\b' "$f" | grep -vE '\bsudo[[:space:]]+-n\b' || true)
+    # Strip comments and inspect actual sudo command invocations (must always carry -n; ignore --no-sudo flags)
+    bad_lines=$(grep -nE '^[[:space:]]*[^#]*(^|[[:space:];|&])sudo([[:space:]]|$)' "$f" | grep -vE 'sudo[[:space:]]+-n([[:space:]]|$)' || true)
     if [ -n "$bad_lines" ]; then
         fail "sudo interativo (sem -n) em $(basename "$f"): $bad_lines"
         sudo_bad=1
     fi
 done
-[ "$sudo_bad" -eq 0 ] && pass "Zero sudo interativo em scripts de keybind (GameMode / power-profile / hw-lib)"
+if [ -d "$REPO_DIR/tools/soberano-power-rs/src" ]; then
+    bad_rs=$(grep -rn '"sudo"' "$REPO_DIR/tools/soberano-power-rs/src" | grep -v '"-n"' || true)
+    if [ -n "$bad_rs" ]; then
+        fail "sudo interativo (sem -n) em soberano-power-rs: $bad_rs"
+        sudo_bad=1
+    fi
+fi
+[ "$sudo_bad" -eq 0 ] && pass "Zero sudo interativo em keybinds e soberano-power-rs"
 
 # 1.7 No pgrep/pkill -x matching process names longer than 15 chars (Linux /proc/pid/comm limit)
 pgrep_bad=0
@@ -154,6 +161,14 @@ if grep -q 'pacman -T jack' "$REPO_DIR/install.sh" && grep -q 'pacman -T rust' "
     pass "install.sh protege provedores conflitantes via pacman -T (jack / rust / NVIDIA-MODULE)"
 else
     fail "install.sh sem guarda pacman -T para jack/rust/NVIDIA-MODULE (risco de conflito --noconfirm no CachyOS)"
+fi
+
+# 1.9 Zero Python source files in scripts/ and tools/ (100% Rust native runtime + generators)
+py_files=$(find "$REPO_DIR/scripts" "$REPO_DIR/tools" -maxdepth 3 -type f -name '*.py' 2>/dev/null || true)
+if [ -z "$py_files" ]; then
+    pass "Zero arquivos Python em scripts/ e tools/ (100% Rust nativo)"
+else
+    fail "Arquivos Python remanescentes encontrados: $py_files"
 fi
 
 if [ "$STATIC_ONLY" = true ]; then
@@ -332,6 +347,8 @@ while IFS= read -r -d '' entry; do
     if [ -f "$REPO_DIR/$rel" ]; then
         mkdir -p "$STAGE_DIR/$(dirname "$rel")"
         cp -a "$REPO_DIR/$rel" "$STAGE_DIR/$rel"
+    elif [ ! -e "$REPO_DIR/$rel" ]; then
+        rm -f "$STAGE_DIR/$rel"
     fi
 done < <(git -C "$REPO_DIR" status --porcelain -uall -z)
 tar -C "$STAGE_DIR" -cf - . | vm_ssh "bash -c 'rm -rf ~/dotfiles && mkdir -p ~/dotfiles && tar -xf - -C ~/dotfiles && cd ~/dotfiles && git init -q'"
@@ -378,6 +395,12 @@ if vm_bash 'grep -q "no_hardware_cursors = 1" ~/dotfiles/config/hypr/config/hard
 else
     fail "Falha na validação de hardware.lua ou Hyprland --verify-config:"
     vm_bash 'cat ~/dotfiles/config/hypr/config/hardware.lua; Hyprland --verify-config 2>&1 | tail -n 15' >&2 || true
+fi
+
+if vm_bash '[ "$(stat -c %u:%g:%a /usr/local/libexec/soberano-power-helper 2>/dev/null)" = "0:0:755" ] && sudo test -f /etc/sudoers.d/50-soberano-power && sudo visudo -cf /etc/sudoers.d/50-soberano-power >/dev/null 2>&1'; then
+    pass "Helper root /usr/local/libexec/soberano-power-helper (0:0:755) + sudoers validado com visudo"
+else
+    fail "Helper root /usr/local/libexec/soberano-power-helper ou /etc/sudoers.d/50-soberano-power ausente/inválido"
 fi
 
 # ------------------------------------------------------------------------------
@@ -754,6 +777,87 @@ exit $bad
 } || {
     printf "%s\n" "$ADAPT_REPORT" >&2
     fail "Falha na adaptação de cores ao trocar papel de parede"
+}
+
+# Verify consolidated Rust tools live in session:
+# 1) soberano-power-rs + hardened helper WITHOUT NOPASSWD:ALL (real vm.swappiness toggle + Wayle stop/start + 0 stuck sudo)
+# 2) shader-manager.sh wrapper -> soberano-theme-rs shader (toggle / status / refresh)
+# 3) wallpaper-picker-rs CLI (--live-status / --restore)
+# 4) soberano-sounds-gen-rs (parallel Opus synthesis check)
+TOOLS_REPORT=$(vm_bash '
+set -euo pipefail
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export HYPRLAND_INSTANCE_SIGNATURE=$(ls -1t "$XDG_RUNTIME_DIR/hypr" | head -n1)
+export WAYLAND_DISPLAY=$(ls -1 "$XDG_RUNTIME_DIR"/wayland-* | grep -v "\.lock$" | head -n1 | xargs -r basename)
+
+# Revoke ALL generic NOPASSWD rules in this disposable VM so ONLY /etc/sudoers.d/50-soberano-power remains!
+sudo bash -c '\''
+for f in /etc/sudoers.d/*; do
+    [ -f "$f" ] || continue
+    [ "$(basename "$f")" = "50-soberano-power" ] && continue
+    rm -f "$f"
+done
+sed -i "/NOPASSWD/s/^/# /" /etc/sudoers
+'\''
+sudo -k
+
+# Confirm generic sudo -n is now DENIED (proves no NOPASSWD:ALL bypass!)
+generic_sudo_rc=0
+sudo -n true >/dev/null 2>&1 || generic_sudo_rc=$?
+
+# Confirm helper rejects unauthorized arguments at sudoers layer
+bad_rc=0
+sudo -n /usr/local/libexec/soberano-power-helper --apply-hw bogus >/dev/null 2>&1 || bad_rc=$?
+
+# 1. GameMode ON via wrapper -> soberano-power-rs -> hardened helper
+~/dotfiles/scripts/GameMode.sh
+sleep 1.0
+gm_on_state=$(cat "$XDG_RUNTIME_DIR/hypr_gamemode.state" 2>/dev/null || true)
+gm_on_swap=$(cat /proc/sys/vm/swappiness)
+gm_on_wayle=$(systemctl --user is-active wayle.service 2>/dev/null || true)
+gm_on_stuck=$(pgrep -c sudo 2>/dev/null || true)
+gm_on_stuck="${gm_on_stuck:-0}"
+
+# 2. GameMode OFF -> restores Wayle + vm.swappiness=60
+~/dotfiles/scripts/GameMode.sh
+sleep 1.5
+gm_off_swap=$(cat /proc/sys/vm/swappiness)
+gm_off_wayle=$(systemctl --user is-active wayle.service 2>/dev/null || true)
+gm_off_stuck=$(pgrep -c sudo 2>/dev/null || true)
+gm_off_stuck="${gm_off_stuck:-0}"
+
+# 3. Shader manager wrapper -> soberano-theme-rs shader
+~/dotfiles/config/hypr/scripts/shader-manager.sh vibrance
+sh_v=$(~/dotfiles/scripts/soberano-theme-rs shader status)
+~/dotfiles/config/hypr/scripts/shader-manager.sh toggle
+sh_off=$(~/dotfiles/scripts/soberano-theme-rs shader status)
+~/dotfiles/config/hypr/scripts/shader-manager.sh toggle
+sh_back=$(~/dotfiles/scripts/soberano-theme-rs shader status)
+
+# 4. Live wallpaper status + sound gen single-theme smoke test
+lw_st=$(~/dotfiles/scripts/soberano-livewallpaper.sh --status)
+rm -rf /tmp/qa-snd-test
+~/dotfiles/scripts/soberano-sounds-gen.sh --out /tmp/qa-snd-test --theme cyberpunk-glow --force >/dev/null
+snd_cnt=$(ls -1 /tmp/qa-snd-test/cyberpunk-glow/*.opus 2>/dev/null | wc -l)
+rm -rf /tmp/qa-snd-test
+
+printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM_OFF(swap=%s wayle=%s stuck=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s\n" \
+    "$generic_sudo_rc" "$bad_rc" \
+    "$gm_on_state" "$gm_on_swap" "$gm_on_wayle" "$gm_on_stuck" \
+    "$gm_off_swap" "$gm_off_wayle" "$gm_off_stuck" \
+    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt"
+
+[ "$generic_sudo_rc" -ne 0 ] && [ "$bad_rc" -ne 0 ] \
+    && [ "$gm_on_state" = "1" ] && [ "$gm_on_swap" = "10" ] && [ "$gm_on_wayle" != "active" ] && [ "$gm_on_stuck" = "0" ] \
+    && [ "$gm_off_swap" = "60" ] && [ "$gm_off_wayle" = "active" ] && [ "$gm_off_stuck" = "0" ] \
+    && [ "$sh_v" = "vibrance" ] && [ "$sh_off" = "off" ] && [ "$sh_back" = "vibrance" ] \
+    && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" = "10" ]
+' 2>&1) && {
+    printf "%s\n" "$TOOLS_REPORT"
+    pass "Rust power-helper (sem NOPASSWD:ALL), GameMode, shader-manager, livewallpaper e sounds-gen-rs validados ao vivo"
+} || {
+    printf "%s\n" "$TOOLS_REPORT" >&2
+    fail "Falha na validação ao vivo de power-helper / GameMode / shader / sounds-gen-rs"
 }
 
 step "Resumo Final do QA"

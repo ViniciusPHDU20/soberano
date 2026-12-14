@@ -7,7 +7,9 @@ mod ui;
 use std::env;
 use std::process;
 
-use crate::engine::{apply_external_theme, apply_preset, apply_shader, apply_theme, dotfiles_dir};
+use crate::engine::{
+    apply_external_theme, apply_preset, apply_theme, dotfiles_dir, handle_shader_command,
+};
 use crate::specs::{resolve_preset, resolve_theme, PRESETS, THEMES};
 use crate::store::{
     fetch_registry, find_installed_external_theme, format_size_mb, install_store_theme,
@@ -28,7 +30,8 @@ fn print_help() {
            soberano-theme-rs store list            Lista os temas disponíveis no catálogo remoto\n\
            soberano-theme-rs store install <slug> [--apply] Baixa, valida SHA-256 e instala tema\n\
            soberano-theme-rs store remove <slug>   Remove tema externo instalado\n\
-           soberano-theme-rs shader <nome|refresh|off> Aplica/atualiza shader GLSL adaptativo\n\
+           soberano-theme-rs shader <nome|refresh|off|toggle|toggle-vibrance|toggle-night|menu|status|list>\n\
+                                                    Gerencia shaders GLSL adaptativos do Hyprland\n\
            soberano-theme-rs list [presets]        Lista temas (oficiais + Loja) ou 26 presets\n\
            soberano-theme-rs -h, --help            Exibe esta ajuda\n\
            soberano-theme-rs -V, --version         Exibe a versão",
@@ -223,9 +226,9 @@ fn main() {
                 return;
             }
             "shader" | "--shader" => {
-                let name = args.get(1).map(String::as_str).unwrap_or("refresh");
-                if let Err(e) = apply_shader(name, &dotfiles_dir()) {
-                    eprintln!("Erro ao aplicar shader '{name}': {e}");
+                let action = args.get(1).map(String::as_str).unwrap_or("menu");
+                if let Err(e) = handle_shader_command(action, &dotfiles_dir()) {
+                    eprintln!("Erro ao gerenciar shader '{action}': {e}");
                     process::exit(1);
                 }
                 return;

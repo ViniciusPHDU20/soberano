@@ -3,6 +3,7 @@
 
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -173,6 +174,190 @@ pub fn render_adaptive_shader_source(src: &str, acc: [f64; 3], fg: [f64; 3]) -> 
     let mut joined = out.join("\n");
     joined.push('\n');
     Some(joined)
+}
+
+pub struct ShaderEntry {
+    pub slug: &'static str,
+    pub label: &'static str,
+    pub title: &'static str,
+}
+
+pub const SHADER_CATALOG: &[ShaderEntry] = &[
+    ShaderEntry { slug: "off", label: "󰌪 Desativar (Off)", title: "Shaders Desativados" },
+    ShaderEntry { slug: "vibrance", label: "󰏘 Vibrance Pop (Cores Vivas & Contraste)", title: "Vibrance & Contrast Pop" },
+    ShaderEntry { slug: "night-warm", label: "󰖔 Modo Noturno (Filtro Luz Azul 3600K)", title: "Modo Noturno (Filtro Azul)" },
+    ShaderEntry { slug: "cyberpunk", label: "󰢩 Cyberpunk Neon (Chroma & Retícula)", title: "Cyberpunk Neon Chroma" },
+    ShaderEntry { slug: "crt-retro", label: "󰑋 Retro CRT (Scanlines & Distorção)", title: "Retro CRT Scanlines" },
+    ShaderEntry { slug: "monochrome", label: "󰄄 Cinema Monocromático (Black & White)", title: "Cinema Monocromático" },
+    ShaderEntry { slug: "soft-bloom", label: "󰔎 Soft Dream Glow (Bloom Suave)", title: "Soft Dream Bloom" },
+    ShaderEntry { slug: "blueprint", label: "󰕮 Blueprint (Moldura Técnica de Prancha)", title: "Blueprint Prancha Técnica" },
+    ShaderEntry { slug: "washi-zen", label: "󱗿 Washi Zen (Fibra & Borda Sumi)", title: "Washi Zen (Papel & Moldura Sumi)" },
+    ShaderEntry { slug: "frost-lens", label: "󰜗 Frost Lens (Lente Glacial)", title: "Frost Lens (Borda Glacial)" },
+    ShaderEntry { slug: "eclipse-corona", label: "󰃜 Eclipse Corona (Retícula Carmesim)", title: "Eclipse Corona (Retícula Carmesim)" },
+    ShaderEntry { slug: "swiss-grid", label: "󰗆 Swiss Grid (Marcas de Corte Editorial)", title: "Swiss Grid (Marcas de Corte)" },
+    ShaderEntry { slug: "stealth-noir", label: "󰯈 Stealth Noir (Noir Tático)", title: "Stealth Noir (Noir Tático)" },
+    ShaderEntry { slug: "portal-c137", label: "🌀 Portal C-137 (Lente Interdimensional)", title: "Portal C-137 (Lente Interdimensional)" },
+    ShaderEntry { slug: "baphomet-sigil", label: "⛧ Baphomet Sigil (Grimório & Ouro Alquímico)", title: "Baphomet Sigil (Grimório & Ouro Alquímico)" },
+    ShaderEntry { slug: "chronos-astrolabe", label: "󰥔 Chronos Astrolabe (Arcos Celestes)", title: "Chronos Astrolabe (Arcos Celestes & Meridianos)" },
+    ShaderEntry { slug: "radar-sonar", label: "󰐷 Radar Sonar (Retícula Abissal)", title: "Radar Sonar (Retícula & Escala Abissal)" },
+    ShaderEntry { slug: "origami-paper", label: "󰈙 Origami Paper (Dobras & Washi)", title: "Origami Paper (Dobras de Canto & Fibra Washi)" },
+    ShaderEntry { slug: "synthwave-tape", label: "󰀥 Synthwave Tape (Rack Hi-Fi)", title: "Synthwave Tape (Rack Analógico & Tracking)" },
+    ShaderEntry { slug: "biolum-reef", label: "󰖌 Biolum Reef (Cáusticas Abissais)", title: "Biolum Reef (Cáusticas Abissais Bioluminescentes)" },
+];
+
+pub fn shader_title(slug: &str) -> &str {
+    SHADER_CATALOG
+        .iter()
+        .find(|e| e.slug == slug)
+        .map(|e| e.title)
+        .unwrap_or(slug)
+}
+
+pub fn read_current_shader() -> String {
+    let state_file = home_dir().join(".config/hypr/.current_shader");
+    fs::read_to_string(state_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "off".to_string())
+}
+
+fn shader_exists(name: &str, dotfiles: &Path) -> bool {
+    if name.is_empty() || name == "off" {
+        return false;
+    }
+    if Path::new(name).is_absolute() {
+        return Path::new(name).is_file();
+    }
+    home_dir()
+        .join(".config/hypr/shaders")
+        .join(format!("{name}.frag"))
+        .is_file()
+        || dotfiles
+            .join("config/hypr/shaders")
+            .join(format!("{name}.frag"))
+            .is_file()
+}
+
+pub fn compute_toggle_target(current: &str, last: Option<&str>, last_exists: bool) -> String {
+    if !current.is_empty() && current != "off" {
+        return "off".to_string();
+    }
+    match last.map(str::trim) {
+        Some(l) if !l.is_empty() && l != "off" && last_exists => l.to_string(),
+        _ => "vibrance".to_string(),
+    }
+}
+
+fn notify_shader(summary: &str, body: &str, timeout_ms: &str, critical: bool) {
+    let mut args = vec!["-a", "Hyprland Shaders", "-i", "video-display"];
+    if critical {
+        args.extend_from_slice(&["-u", "critical"]);
+    }
+    args.extend_from_slice(&[summary, body, "-t", timeout_ms]);
+    run_quiet("notify-send", &args);
+}
+
+pub fn handle_shader_command(action: &str, dotfiles: &Path) -> Result<(), String> {
+    let action = action.trim();
+    match action {
+        "refresh" => apply_shader("refresh", dotfiles),
+        "status" => {
+            println!("{}", read_current_shader());
+            Ok(())
+        }
+        "list" => {
+            for entry in SHADER_CATALOG {
+                println!("{:<20} — {}", entry.slug, entry.title);
+            }
+            Ok(())
+        }
+        "off" | "" => {
+            apply_shader("off", dotfiles)?;
+            notify_shader("Shaders Desativados", "Pós-processamento desativado.", "2000", false);
+            Ok(())
+        }
+        "toggle" | "toggle-last" => {
+            let current = read_current_shader();
+            let last = fs::read_to_string(home_dir().join(".config/hypr/.last_shader")).ok();
+            let last_valid = last
+                .as_deref()
+                .map(|s| shader_exists(s.trim(), dotfiles))
+                .unwrap_or(false);
+            let target = compute_toggle_target(&current, last.as_deref(), last_valid);
+            apply_shader(&target, dotfiles)?;
+            if target == "off" {
+                notify_shader("Shaders Desativados", "Pós-processamento desativado.", "2000", false);
+            } else {
+                notify_shader("Shader Reativado", &format!("Shader ativo: {target}"), "1800", false);
+            }
+            Ok(())
+        }
+        "toggle-vibrance" => {
+            let target = if read_current_shader() == "vibrance" {
+                "off"
+            } else {
+                "vibrance"
+            };
+            handle_shader_command(target, dotfiles)
+        }
+        "toggle-night" => {
+            let target = if read_current_shader() == "night-warm" {
+                "off"
+            } else {
+                "night-warm"
+            };
+            handle_shader_command(target, dotfiles)
+        }
+        "menu" => {
+            let current = read_current_shader();
+            let prompt = format!("󰌪 Shaders GLSL [{current}] ❯ ");
+            let mut child = Command::new("fuzzel")
+                .args(["--dmenu", "--index", "-p", &prompt, "-w", "58", "-l", "20"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Falha ao abrir fuzzel: {e}"))?;
+
+            if let Some(mut stdin) = child.stdin.take() {
+                let mut payload = String::new();
+                for entry in SHADER_CATALOG {
+                    payload.push_str(entry.label);
+                    payload.push('\n');
+                }
+                let _ = stdin.write_all(payload.as_bytes());
+            }
+            let out = child
+                .wait_with_output()
+                .map_err(|e| format!("Falha ao ler seleção do fuzzel: {e}"))?;
+            if !out.status.success() {
+                return Ok(());
+            }
+            let raw_idx = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if let Ok(idx) = raw_idx.parse::<usize>() {
+                if let Some(entry) = SHADER_CATALOG.get(idx) {
+                    return handle_shader_command(entry.slug, dotfiles);
+                }
+            }
+            Ok(())
+        }
+        other => match apply_shader(other, dotfiles) {
+            Ok(()) => {
+                let _ = shader_title(other);
+                Ok(())
+            }
+            Err(e) => {
+                notify_shader(
+                    "Erro de Shader",
+                    &format!("Arquivo não encontrado: {other}"),
+                    "3000",
+                    true,
+                );
+                Err(e)
+            }
+        },
+    }
 }
 
 pub fn apply_shader(shader_name: &str, dotfiles: &Path) -> Result<(), String> {
@@ -764,15 +949,25 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
 
     // 5. Apply wallpaper + Matugen color extraction
     let wp_path = dotfiles.join("wallpapers").join(theme.wallpaper_file);
+    let wp_bin = dotfiles.join("scripts/wallpaper-picker-rs");
     let wp_script = dotfiles.join("scripts/WallpaperSelect.sh");
-    if wp_path.is_file() && wp_script.is_file() {
-        let _ = Command::new(&wp_script)
-            .args(["--apply", &wp_path.to_string_lossy()])
-            .env("SOBERANO_BUNDLE_APPLY", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    if wp_path.is_file() {
+        let launcher = if wp_bin.is_file() {
+            Some(wp_bin)
+        } else if wp_script.is_file() {
+            Some(wp_script)
+        } else {
+            None
+        };
+        if let Some(cmd) = launcher {
+            let _ = Command::new(&cmd)
+                .args(["--apply", &wp_path.to_string_lossy()])
+                .env("SOBERANO_BUNDLE_APPLY", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 
     // 6. Apply adaptive GLSL screen shader (reads fresh Matugen gtk-4.0/colors.css)
@@ -1095,15 +1290,25 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
 
     // 4. Wallpaper + Matugen color extraction
     let wp_path = ext.wallpaper_path();
+    let wp_bin = dotfiles.join("scripts/wallpaper-picker-rs");
     let wp_script = dotfiles.join("scripts/WallpaperSelect.sh");
-    if wp_path.is_file() && wp_script.is_file() {
-        let _ = Command::new(&wp_script)
-            .args(["--apply", &wp_path.to_string_lossy()])
-            .env("SOBERANO_BUNDLE_APPLY", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    if wp_path.is_file() {
+        let launcher = if wp_bin.is_file() {
+            Some(wp_bin)
+        } else if wp_script.is_file() {
+            Some(wp_script)
+        } else {
+            None
+        };
+        if let Some(cmd) = launcher {
+            let _ = Command::new(&cmd)
+                .args(["--apply", &wp_path.to_string_lossy()])
+                .env("SOBERANO_BUNDLE_APPLY", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 
     // 5. Adaptive GLSL screen shader (supports external .glsl inside theme dir OR built-in shader name)
@@ -1180,5 +1385,15 @@ mod tests {
     fn non_adaptive_shader_returns_none() {
         let plain = "#version 300 es\nvoid main(){}\n";
         assert!(render_adaptive_shader_source(plain, [1.0, 0.0, 0.0], [1.0, 1.0, 1.0]).is_none());
+    }
+
+    #[test]
+    fn shader_toggle_respects_active_and_last_state() {
+        assert_eq!(compute_toggle_target("cyberpunk", Some("vibrance"), true), "off");
+        assert_eq!(compute_toggle_target("off", Some("portal-c137"), true), "portal-c137");
+        assert_eq!(compute_toggle_target("off", Some("missing-shader"), false), "vibrance");
+        assert_eq!(compute_toggle_target("off", Some("off"), true), "vibrance");
+        assert_eq!(compute_toggle_target("off", None, false), "vibrance");
+        assert_eq!(SHADER_CATALOG.len(), 20);
     }
 }

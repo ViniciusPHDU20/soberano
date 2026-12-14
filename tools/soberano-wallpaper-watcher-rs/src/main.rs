@@ -121,10 +121,15 @@ fn read_config(
     cfg
 }
 
-fn apply_runtime_mute(script_path: &Path, mute: bool) {
+fn apply_runtime_mute(target_bin: &Path, is_rust_picker: bool, mute: bool) {
+    let flag = if is_rust_picker {
+        "--live-runtime-mute"
+    } else {
+        "--runtime-mute"
+    };
     let arg = if mute { "1" } else { "0" };
-    let _ = Command::new(script_path)
-        .args(["--runtime-mute", arg])
+    let _ = Command::new(target_bin)
+        .args([flag, arg])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -195,12 +200,28 @@ fn main() {
         .unwrap_or_else(|_| PathBuf::from(&home).join(".config"));
     let cfg_path = config_dir.join("soberano/livewallpaper.json");
 
-    let script_path = env::current_exe()
+    let exe_dir = env::current_exe()
         .ok()
         .and_then(|p| fs::canonicalize(p).ok())
-        .and_then(|p| p.parent().map(|d| d.join("soberano-livewallpaper.sh")))
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let rust_picker = exe_dir
+        .as_ref()
+        .map(|d| d.join("wallpaper-picker-rs"))
         .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from(&home).join("dotfiles/scripts/soberano-livewallpaper.sh"));
+        .or_else(|| {
+            let p = PathBuf::from(&home).join("dotfiles/scripts/wallpaper-picker-rs");
+            p.is_file().then_some(p)
+        });
+    let (target_bin, is_rust_picker) = if let Some(bin) = rust_picker {
+        (bin, true)
+    } else {
+        let fallback = exe_dir
+            .as_ref()
+            .map(|d| d.join("soberano-livewallpaper.sh"))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from(&home).join("dotfiles/scripts/soberano-livewallpaper.sh"));
+        (fallback, false)
+    };
 
     let notify_pair = Arc::new((Mutex::new(0u64), Condvar::new()));
     spawn_socket2_notifier(Arc::clone(&notify_pair));
@@ -216,12 +237,12 @@ fn main() {
 
         if cfg.silent {
             if last_muted != Some(true) {
-                apply_runtime_mute(&script_path, true);
+                apply_runtime_mute(&target_bin, is_rust_picker, true);
                 last_muted = Some(true);
             }
         } else if !cfg.automute && !cfg.fullscreen_pause {
             if last_muted != Some(false) {
-                apply_runtime_mute(&script_path, false);
+                apply_runtime_mute(&target_bin, is_rust_picker, false);
                 last_muted = Some(false);
             }
         } else {
@@ -241,7 +262,7 @@ fn main() {
                 || (cfg.automute && ws_windows > 0);
 
             if last_muted != Some(should_mute) {
-                apply_runtime_mute(&script_path, should_mute);
+                apply_runtime_mute(&target_bin, is_rust_picker, should_mute);
                 last_muted = Some(should_mute);
             }
         }

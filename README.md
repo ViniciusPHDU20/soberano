@@ -329,9 +329,9 @@ soberano-power-profile.sh --dry-run       # imprime cada escrita em sysfs, sem t
 
 Em `acpi-cpufreq` o governor `powersave` é *frequência mínima fixa* — usá-lo em "balanced" travaria a máquina no clock mais baixo. O motor escolhe `schedutil` nesses casos.
 
-**Tetos por núcleo** — cada núcleo recebe o seu próprio `cpuinfo_max_freq`, nunca o do `cpu0`. Em CPUs híbridas (Intel P+E), escrever o teto do P-core nos E-cores falha com `EINVAL` e deixaria os E-cores presos no clamp anterior até o reboot. O estado original é gravado em `$XDG_RUNTIME_DIR/soberano-power/cpu-limits/` e restaurado núcleo a núcleo.
+**Tetos por núcleo** — cada núcleo recebe o seu próprio `cpuinfo_max_freq` ou `cpuinfo_min_freq` lido direto do kernel (`/sys/devices/system/cpu/cpu*/cpufreq/`), nunca replicando o valor do `cpu0`. Em CPUs híbridas (Intel P+E), escrever o teto do P-core nos E-cores falha com `EINVAL` e deixaria os E-cores presos no clamp anterior até o reboot.
 
-O GameMode usa a mesma camada (`scripts/soberano-hw-lib.sh`) e, ao desligar, devolve o perfil que estava ativo embaixo dele — eco continua eco.
+Tanto os perfis de energia quanto o **GameMode** rodam dentro do mesmo binário nativo Rust (`scripts/soberano-power-rs`, zero dependências externas), com `flock` nativo contra duplo-disparo e helper root-owned (`/usr/local/libexec/soberano-power-helper` + `/etc/sudoers.d/50-soberano-power` sem wildcards) para aplicar tuning de kernel/CPU/GPU via keybind sem nunca travar pedindo senha. Ao desligar o GameMode, devolve o perfil que estava ativo embaixo dele — eco continua eco.
 
 ---
 
@@ -358,23 +358,24 @@ soberano/
 │   ├── soberano-migrate.sh       # Executor das migrações versionadas (--list, --dry-run, --retry)
 │   ├── soberano-overview.sh      # Launcher do overview nativo (auto-recupera o binário)
 │   ├── soberano-cleanup-quickshell.sh # Remoção assistida do pacote Quickshell
-│   ├── soberano-livewallpaper.sh # Motor de Live Wallpapers (Steam Wallpaper Engine + Matugen)
-│   ├── soberano-hw-lib.sh        # Camada de hardware compartilhada (governor, EPP, tetos por núcleo, GPU)
-│   ├── soberano-power-profile.sh # Perfis de energia eco / balanced / compute / game
-│   ├── soberano-sounds-gen.sh    # Gerador do pack de 230 sons (DSP + loudnorm + Opus 32 kbps mono)
+│   ├── soberano-livewallpaper.sh # Shim compatível → wallpaper-picker-rs (Live Wallpapers + Matugen)
+│   ├── soberano-power-rs         # Motor nativo Rust de perfis de energia + GameMode + helper root
+│   ├── soberano-power-profile.sh # Shim compatível → soberano-power-rs (eco / balanced / compute / game)
+│   ├── soberano-sounds-gen-rs    # Sintetizador DSP paralelo em Rust puro (230 sons Opus 48 kHz + loudnorm)
+│   ├── soberano-sounds-gen.sh    # Shim compatível → soberano-sounds-gen-rs
 │   ├── soberano-sound.sh         # Reprodutor de um evento do tema ativo (debounce + guarda fullscreen)
 │   ├── soberano-soundd-rs        # Daemon nativo em Rust (socket .socket.sock + D-Bus)
 │   ├── soberano-boot-sound.sh    # Chime de login do tema ativo (espera o PipeWire responder)
 │   ├── soberano-sound-ctl.sh     # volume / on / off / teste (comando soberano-sounds)
 │   ├── soberano-sound-menu.sh    # Menu Fuzzel do controle de sons
-│   ├── WallpaperSelect.sh        # Seletor de Wallpaper Estático + Matugen
+│   ├── WallpaperSelect.sh        # Shim compatível → wallpaper-picker-rs (Estático + Matugen + Fuzzel)
 │   ├── MatugenSchemeSelect.sh    # Seletor de Esquemas de Cores
-│   ├── soberano-theme-rs         # Motor nativo de 23 temas, 26 presets Wayle + Soberano Studio GTK4
+│   ├── soberano-theme-rs         # Motor nativo de 23 temas, 26 presets Wayle, shaders GLSL + Studio GTK4
 │   ├── WayleBarPresetSelect.sh   # Shim compatível → soberano-theme-rs (26 presets de barra)
 │   ├── HyprAnimationsSelector.sh # Perfis de física e animações
-│   ├── GameMode.sh               # Modo de baixa latência para jogos
+│   ├── GameMode.sh               # Shim compatível → soberano-power-rs --gamemode
 │   └── KeyBinds.sh               # HUD de atalhos interativo
-├── tools/                  # 14 crates Rust, um README por crate + índice em tools/README.md
+├── tools/                  # 17 crates Rust (16 binários + 1 lib interno, 0% Python) + tools/README.md
 ├── migrations/             # Migrações versionadas, idempotentes, com estado por máquina (0001–0006)
 ├── sounds/
 │   └── themes/             # 23 packs × 10 eventos (.opus 48 kHz mono, loudnorm)

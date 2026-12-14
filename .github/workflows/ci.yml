@@ -55,7 +55,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel pkgconf rust gtk4 gtk4-layer-shell
 
-      - name: Cargo check & test all 15 Rust crates
+      - name: Cargo check & test all 17 Rust crates
         run: |
           set -euo pipefail
           for dir in tools/*; do

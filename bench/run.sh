@@ -94,6 +94,8 @@ BINARIES=(
     "soberano-wallpaper-watcher-rs"
     "soberano-dashboard-rs"
     "soberano-sysup-rs"
+    "soberano-power-rs"
+    "soberano-sounds-gen-rs"
 )
 
 IPC_RESULT=$(measure_ipc)

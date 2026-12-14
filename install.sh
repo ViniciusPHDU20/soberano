@@ -1154,6 +1154,29 @@ if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
     fi
 fi
 
+# 10b. Hardened Root Power Helper & Wildcard-Free Sudoers Rule
+if [ "$DRY_RUN" != true ] && [ -x "$DOTFILES_DIR/scripts/soberano-power-rs" ]; then
+    info "Instalando helper privilegiado de energia (/usr/local/libexec/soberano-power-helper)..."
+    sudo mkdir -p /usr/local/libexec
+    sudo install -o root -g root -m 0755 \
+        "$DOTFILES_DIR/scripts/soberano-power-rs" \
+        /usr/local/libexec/soberano-power-helper
+    TMP_SUDOERS=$(mktemp)
+    cat > "$TMP_SUDOERS" << 'SUDOERS_EOF'
+# Soberano Power & GameMode Helper (root-owned binary, zero wildcards)
+# Installed by install.sh — permits ONLY the 6 fixed hardware tuning profiles.
+%wheel ALL=(root) NOPASSWD: /usr/local/libexec/soberano-power-helper --apply-hw eco, /usr/local/libexec/soberano-power-helper --apply-hw balanced, /usr/local/libexec/soberano-power-helper --apply-hw compute, /usr/local/libexec/soberano-power-helper --apply-hw game-on, /usr/local/libexec/soberano-power-helper --apply-hw game-off, /usr/local/libexec/soberano-power-helper --apply-hw game-off-eco
+SUDOERS_EOF
+    chmod 0440 "$TMP_SUDOERS"
+    if sudo visudo -cf "$TMP_SUDOERS" >/dev/null 2>&1; then
+        sudo install -o root -g root -m 0440 "$TMP_SUDOERS" /etc/sudoers.d/50-soberano-power
+        success "Regra sudoers segura instalada em /etc/sudoers.d/50-soberano-power (validada com visudo)."
+    else
+        warn "Validação visudo falhou — /etc/sudoers.d/50-soberano-power não foi instalado."
+    fi
+    rm -f "$TMP_SUDOERS"
+fi
+
 # 11. Symlinks & Permissions
 info "Vinculando diretórios em ${CONFIG_DIR}..."
 mkdir -p "$CONFIG_DIR" "$CONFIG_DIR/gtk-3.0" "$CONFIG_DIR/gtk-4.0" "$HOME/.local/bin" "$CONFIG_DIR/systemd/user"
@@ -1176,6 +1199,10 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-hardware-menu-rs" "$HOME/.local/bin/sobe
 ln -sfn "$DOTFILES_DIR/scripts/soberano-dashboard-rs" "$HOME/.local/bin/soberano-dashboard" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-cursors-gen-rs" "$HOME/.local/bin/soberano-cursors-gen-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-rs" "$HOME/.local/bin/soberano-sysup" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" "$HOME/.local/bin/soberano-sysup-run" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/soberano-screenshot" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/screenshot" 2>/dev/null || true
@@ -1232,7 +1259,7 @@ fi
 
 # 10.2 Precompiled Binaries Architecture Compatibility Check
 info "Verificando compatibilidade dos binários compilados na CPU..."
-for bin_name in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs; do
+for bin_name in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs; do
     bin_path="$DOTFILES_DIR/scripts/$bin_name"
     if [ -x "$bin_path" ]; then
         rc=0

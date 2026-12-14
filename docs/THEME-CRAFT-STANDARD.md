@@ -31,10 +31,10 @@ Qualquer tema (built-in ou Loja) deve continuar coerente se o usuário trocar o 
 - **Invariante `matugen_scheme`**: sempre sem prefixo `"scheme-"` (`fidelity`, `tonal-spot`, `vibrant`, `rainbow`, `neutral`, `content`, `expressive`).
 - **Invariantes de instalador, keybinds e processos (Arch + CachyOS)**:
   - Proteger provedores conflitantes no `install.sh` via `pacman -T` (`jack` para respeitar `jack2` no CachyOS, `rust` para `rustup`, `NVIDIA-MODULE` para variantes `linux-cachyos-*-nvidia*`) e pré-migrar legados (`pulseaudio`, `pipewire-media-session`).
-  - Nunca usar `sudo` interativo (sem `-n` + `timeout`) em scripts disparados por keybind (`GameMode.sh`, `soberano-hw-lib.sh`, `soberano-power-profile.sh`).
-  - Nunca usar `pgrep -x` / `pkill -x` para processos com nome >15 caracteres (`linux-wallpaperengine`, `soberano-soundd-rs`); usar `pidof` ou `pgrep -f` ancorado.
+  - Nunca usar `sudo` interativo (sem `-n` + `timeout`) em scripts/binários disparados por keybind (`GameMode.sh`, `soberano-power-profile.sh`, `soberano-power-rs`); ações privilegiadas de energia passam exclusivamente pelo helper root-owned `/usr/local/libexec/soberano-power-helper` + regra sudoers sem wildcards.
+  - Nunca usar `pgrep -x` / `pkill -x` para processos com nome >15 caracteres (`linux-wallpaperengine`, `soberano-soundd-rs`); usar `/proc/<pid>/cmdline`, `pidof` ou `pgrep -f` ancorado.
 - **Verificação real obrigatória antes de publicar**:
-  1. Gates estáticos (`./tools/qa-vm.sh --static-only`) e `cargo clippy --locked --release --all-targets -- -D warnings` + `cargo test --locked --release` nas 15 crates.
+  1. Gates estáticos (`./tools/qa-vm.sh --static-only`, incluindo 0 arquivos Python) e `cargo clippy --locked --release --all-targets -- -D warnings` + `cargo test --locked --release` nas 17 crates.
   2. Instalação limpa em VM KVM descartável (`porta 2224`, nunca `2222`) nas **duas distros** (`./tools/qa-vm.sh --distro both`: **Arch Linux puro** + **CachyOS real** com repositórios `cachyos-v3`, `jack2`, `fish` e `ID=cachyos`).
   3. Teste real em sessão `greetd` → `start-hyprland` verificando `hyprctl layers`, `hyprctl configerrors` vazio (`0` erros GLSL), `decoration:screen_shader` ativo após `hyprctl reload`, adaptação dinâmica de cores ao trocar wallpaper e `GameMode.sh` sem `NOPASSWD`.
   4. Inspeção visual obrigatória de **todos** os prints `1920x1080` capturados via `grim` antes de commitar ou publicar.
