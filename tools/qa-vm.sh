@@ -1,38 +1,49 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Soberano Dotfiles — Automated Clean-VM End-to-End QA Harness
-# Verifies static invariants, clean Arch KVM installation, all 23 themes inside
+# Soberano — Automated Clean-VM End-to-End QA Harness (Arch Linux & CachyOS)
+# Verifies static invariants, clean Arch and/or CachyOS KVM installation (including
+# real CachyOS repos, pre-installed jack2, fish default shell), all 23 themes inside
 # a live Hyprland compositor (0 tray apps, strict Mesa GLSL ES), and live
 # wallpaper-driven Matugen color adaptation before tagging a release.
 #
 # Usage:
-#   tools/qa-vm.sh [--repo PATH] [--base-qcow PATH] [--port 2224] [--static-only] [--screenshots DIR]
+#   tools/qa-vm.sh [--distro arch|cachyos|both] [--repo PATH] [--base-qcow PATH] [--port 2224] [--static-only] [--screenshots DIR]
 # ==============================================================================
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BASE_QCOW="${HOME}/VMs/soberano-test/base-arch.qcow2"
+BASE_QCOW_EXPLICIT=false
+DISTRO_TARGET="arch"
 SSH_PORT="2224"
 STATIC_ONLY=false
+SKIP_STATIC=false
 KEEP_VM=false
 SHOTS_DIR=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --distro)      DISTRO_TARGET="$2"; shift 2 ;;
         --repo)        REPO_DIR="$(readlink -f "$2")"; shift 2 ;;
-        --base-qcow)   BASE_QCOW="$2"; shift 2 ;;
+        --base-qcow)   BASE_QCOW="$2"; BASE_QCOW_EXPLICIT=true; shift 2 ;;
         --port)        SSH_PORT="$2"; shift 2 ;;
         --static-only) STATIC_ONLY=true; shift ;;
+        --skip-static) SKIP_STATIC=true; shift ;;
         --keep-vm)     KEEP_VM=true; shift ;;
         --screenshots) SHOTS_DIR="$2"; shift 2 ;;
         -h|--help)
-            sed -n '2,11p' "$0"
+            sed -n '2,12p' "$0"
             exit 0
             ;;
         *) echo "Opção desconhecida: $1" >&2; exit 2 ;;
     esac
 done
+
+case "$DISTRO_TARGET" in
+    arch|cachyos|both) ;;
+    *) echo "Distro inválida para --distro: '$DISTRO_TARGET' (use arch, cachyos ou both)" >&2; exit 2 ;;
+esac
 
 C_G=$'\033[1;32m'; C_R=$'\033[1;31m'; C_Y=$'\033[1;33m'; C_C=$'\033[1;36m'; C_0=$'\033[0m'
 PASS_CNT=0
@@ -45,6 +56,7 @@ step() { printf "\n${C_C}=== %s ===${C_0}\n" "$1"; }
 # ------------------------------------------------------------------------------
 # PHASE 1: Local Static & Portability Gates
 # ------------------------------------------------------------------------------
+if [ "$SKIP_STATIC" = false ]; then
 step "Fase 1/3 — Validação Estática, Shaders GLSL 300 es, SCSS Matugen e Portabilidade"
 
 # 1.1 Shell syntax
@@ -109,16 +121,77 @@ if command -v objdump >/dev/null 2>&1; then
     [ "$bin_bad" -eq 0 ] && pass "Todos os binários Rust em scripts/*-rs são portáveis (0 instruções AVX-512)"
 fi
 
+# 1.6 No interactive sudo in keybind hardware scripts (prevents SIGTTIN hang & pam_faillock lockout)
+sudo_bad=0
+for f in "$REPO_DIR/scripts/GameMode.sh" "$REPO_DIR/scripts/soberano-hw-lib.sh" "$REPO_DIR/scripts/soberano-power-profile.sh"; do
+    [ -f "$f" ] || continue
+    # Strip comments and inspect actual sudo invocations (must always carry -n)
+    bad_lines=$(grep -nE '^[[:space:]]*[^#]*\bsudo\b' "$f" | grep -vE '\bsudo[[:space:]]+-n\b' || true)
+    if [ -n "$bad_lines" ]; then
+        fail "sudo interativo (sem -n) em $(basename "$f"): $bad_lines"
+        sudo_bad=1
+    fi
+done
+[ "$sudo_bad" -eq 0 ] && pass "Zero sudo interativo em scripts de keybind (GameMode / power-profile / hw-lib)"
+
+# 1.7 No pgrep/pkill -x matching process names longer than 15 chars (Linux /proc/pid/comm limit)
+pgrep_bad=0
+while IFS= read -r hit; do
+    [ -z "$hit" ] && continue
+    # Extract the target token immediately after -x (handles shell and Rust ["-x", "name"])
+    proc_name=$(printf '%s\n' "$hit" | sed -nE 's/.*-x["'\'',[:space:]]+([A-Za-z0-9._-]+).*/\1/p')
+    if [ "${#proc_name}" -gt 15 ]; then
+        fail "pgrep/pkill -x com nome >15 chars (${#proc_name} chars: $proc_name): $hit"
+        pgrep_bad=1
+    fi
+done < <(grep -rn --exclude-dir=.target --exclude-dir=.git -E '(pgrep|pkill)[^|;&\n]*-x|"-x",' "$REPO_DIR/scripts" "$REPO_DIR/tools" 2>/dev/null \
+    | grep -v 'qa-vm.sh' \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(#|//)' || true)
+[ "$pgrep_bad" -eq 0 ] && pass "Zero pgrep/pkill -x com nome >15 chars em scripts/ e tools/"
+
+# 1.8 Pacman provider conflict guards in install.sh (jack2 vs pipewire-jack, rustup vs rust)
+if grep -q 'pacman -T jack' "$REPO_DIR/install.sh" && grep -q 'pacman -T rust' "$REPO_DIR/install.sh" && grep -q 'pacman -T NVIDIA-MODULE' "$REPO_DIR/install.sh"; then
+    pass "install.sh protege provedores conflitantes via pacman -T (jack / rust / NVIDIA-MODULE)"
+else
+    fail "install.sh sem guarda pacman -T para jack/rust/NVIDIA-MODULE (risco de conflito --noconfirm no CachyOS)"
+fi
+
 if [ "$STATIC_ONLY" = true ]; then
     printf "\nResumo estático: %d PASS, %d FAIL\n" "$PASS_CNT" "$FAIL_CNT"
     [ "$FAIL_CNT" -eq 0 ]
     exit $?
 fi
+fi
+
+# Dual-distro orchestrator: run static once above, then clean Arch + CachyOS sequentially
+if [ "$DISTRO_TARGET" = "both" ]; then
+    EXTRA_ARCH=(--distro arch --skip-static --repo "$REPO_DIR" --port "$SSH_PORT")
+    EXTRA_CACHY=(--distro cachyos --skip-static --repo "$REPO_DIR" --port "$SSH_PORT")
+    [ "$BASE_QCOW_EXPLICIT" = true ] && EXTRA_ARCH+=(--base-qcow "$BASE_QCOW")
+    [ "$KEEP_VM" = true ] && EXTRA_ARCH+=(--keep-vm) && EXTRA_CACHY+=(--keep-vm)
+    if [ -n "$SHOTS_DIR" ]; then
+        EXTRA_ARCH+=(--screenshots "$SHOTS_DIR/arch")
+        EXTRA_CACHY+=(--screenshots "$SHOTS_DIR/cachyos")
+    fi
+    bash "$0" "${EXTRA_ARCH[@]}"
+    bash "$0" "${EXTRA_CACHY[@]}"
+    exit 0
+fi
+
+# Prefer dedicated base-cachyos.qcow2 if user has one; otherwise provision CachyOS on disposable Arch overlay
+PROVISION_CACHYOS=false
+if [ "$DISTRO_TARGET" = "cachyos" ] && [ "$BASE_QCOW_EXPLICIT" = false ]; then
+    if [ -f "${HOME}/VMs/soberano-test/base-cachyos.qcow2" ]; then
+        BASE_QCOW="${HOME}/VMs/soberano-test/base-cachyos.qcow2"
+    else
+        PROVISION_CACHYOS=true
+    fi
+fi
 
 # ------------------------------------------------------------------------------
-# PHASE 2: Disposable Clean Arch KVM Install
+# PHASE 2: Disposable Clean Arch / CachyOS KVM Install
 # ------------------------------------------------------------------------------
-step "Fase 2/3 — Instalação Limpa em VM KVM Descartável (porta $SSH_PORT)"
+step "Fase 2/3 — Instalação Limpa em VM KVM Descartável [${DISTRO_TARGET^^}] (porta $SSH_PORT)"
 
 for req in qemu-system-x86_64 qemu-img sshpass; do
     if ! command -v "$req" >/dev/null 2>&1; then
@@ -168,6 +241,9 @@ setsid qemu-system-x86_64 \
 vm_ssh() {
     sshpass -p soberano ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -p "$SSH_PORT" soberano@localhost "$@"
 }
+vm_bash() {
+    printf '%s\n' "$1" | vm_ssh 'bash -s'
+}
 
 ssh_ok=false
 for _ in $(seq 1 45); do
@@ -182,66 +258,134 @@ if [ "$ssh_ok" = false ]; then
     cat "$TMP_VM/qemu.log" >&2
     exit 1
 fi
-pass "VM Arch limpa pronta via SSH na porta $SSH_PORT"
+pass "VM base pronta via SSH na porta $SSH_PORT (alvo: ${DISTRO_TARGET^^})"
 
-# Stage clean release snapshot (HEAD + modified tracked files, never machine-local monitors/fish_variables)
+if [ "$PROVISION_CACHYOS" = true ]; then
+    t_c=$(date +%s)
+    if vm_ssh 'bash -s' >"$TMP_VM/cachyos-provision.log" 2>&1 <<'CACHY_PROV'
+set -euo pipefail
+# Provisiona um ambiente CachyOS real em cima do overlay descartável:
+# repositórios oficiais cachyos-v3 + cachyos, jack2 pré-instalado, fish shell padrão e ID=cachyos.
+sudo pacman-key --recv-keys F3B607488DB35A47 --keyserver keyserver.ubuntu.com
+sudo pacman-key --lsign-key F3B607488DB35A47
+
+sudo tee /etc/pacman.d/cachyos-bootstrap.conf >/dev/null <<'EOF'
+[cachyos]
+Server = https://mirror.cachyos.org/repo/$arch/$repo
+EOF
+
+if ! grep -q '^\[cachyos\]' /etc/pacman.conf; then
+    sudo sed -i '/^\[core\]/i Include = /etc/pacman.d/cachyos-bootstrap.conf\n' /etc/pacman.conf
+fi
+sudo pacman -Sy --noconfirm cachyos-keyring cachyos-mirrorlist cachyos-v3-mirrorlist
+
+# Substitui o bootstrap temporário pelos repositórios oficiais CachyOS v3 + cachyos
+sudo sed -i '/cachyos-bootstrap\.conf/d' /etc/pacman.conf
+sudo sed -i 's|^Architecture = auto|Architecture = x86_64 x86_64_v3|' /etc/pacman.conf
+sudo tee /etc/pacman.d/cachyos-repos.conf >/dev/null <<'EOF'
+[cachyos-v3]
+Include = /etc/pacman.d/cachyos-v3-mirrorlist
+[cachyos-core-v3]
+Include = /etc/pacman.d/cachyos-v3-mirrorlist
+[cachyos-extra-v3]
+Include = /etc/pacman.d/cachyos-v3-mirrorlist
+[cachyos]
+Include = /etc/pacman.d/cachyos-mirrorlist
+EOF
+sudo sed -i '/^\[core\]/i Include = /etc/pacman.d/cachyos-repos.conf\n' /etc/pacman.conf
+
+# Baseline real do CachyOS: jack2 (causa raiz do conflito com pipewire-jack), fish e cachyos-settings
+sudo pacman -Syu --noconfirm
+sudo pacman -S --needed --noconfirm \
+    cachyos-settings cachyos-fish-config cachyos-hello \
+    fish jack2 pipewire pipewire-pulse pipewire-alsa wireplumber
+
+sudo chsh -s /usr/bin/fish soberano
+sudo tee /etc/os-release >/dev/null <<'EOF'
+NAME="CachyOS Linux"
+PRETTY_NAME="CachyOS"
+ID=cachyos
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;23;147;209"
+HOME_URL="https://cachyos.org/"
+EOF
+CACHY_PROV
+    then
+        pass "Ambiente CachyOS real provisionado no overlay em $(( $(date +%s) - t_c ))s (repositórios cachyos-v3 + jack2 + fish + ID=cachyos)"
+    else
+        fail "Falha ao provisionar ambiente CachyOS! Últimas 30 linhas de $TMP_VM/cachyos-provision.log:"
+        tail -n 30 "$TMP_VM/cachyos-provision.log" >&2
+        exit 1
+    fi
+fi
+
+# Stage clean release snapshot (HEAD + modified tracked files, never host-local runtime files)
 STAGE_DIR="$TMP_VM/dotfiles-stage"
 mkdir -p "$STAGE_DIR"
 git -C "$REPO_DIR" archive HEAD | tar -x -C "$STAGE_DIR"
 while IFS= read -r -d '' entry; do
     rel="${entry:3}"
     case "$rel" in
-        config/hypr/config/monitors.lua|config/fish/fish_variables|config/hypr/config/hardware.lua) continue ;;
+        config/hypr/config/monitors.lua|config/fish/fish_variables|config/hypr/config/hardware.lua|config/btop/themes/matugen.theme|config/fuzzel/colors.ini|config/fuzzel/fuzzel.ini|config/hypr/config/animations.lua|config/hypr/config/colors_dynamic.lua|config/hypr/config/gaps_dynamic.lua|config/kitty/kitty.conf|config/kitty/themes/matugen.conf|config/wayle/config.toml|config/wayle/styles/index.scss|config/wayle/styles/_theme_font.scss) continue ;;
     esac
     if [ -f "$REPO_DIR/$rel" ]; then
         mkdir -p "$STAGE_DIR/$(dirname "$rel")"
         cp -a "$REPO_DIR/$rel" "$STAGE_DIR/$rel"
     fi
 done < <(git -C "$REPO_DIR" status --porcelain -uall -z)
-tar -C "$STAGE_DIR" -cf - . | vm_ssh "rm -rf ~/dotfiles && mkdir -p ~/dotfiles && tar -xf - -C ~/dotfiles && cd ~/dotfiles && git init -q"
+tar -C "$STAGE_DIR" -cf - . | vm_ssh "bash -c 'rm -rf ~/dotfiles && mkdir -p ~/dotfiles && tar -xf - -C ~/dotfiles && cd ~/dotfiles && git init -q'"
 
 t0=$(date +%s)
-if vm_ssh "cd ~/dotfiles && TERM=xterm-kitty ./install.sh --auto" >"$TMP_VM/install.log" 2>&1; then
+if vm_ssh "bash -lc 'cd ~/dotfiles && TERM=xterm-kitty ./install.sh --auto'" >"$TMP_VM/install.log" 2>&1; then
     dt=$(( $(date +%s) - t0 ))
-    pass "Instalação limpa (TERM=xterm-kitty ./install.sh --auto) concluída em ${dt}s (exit 0)"
+    pass "Instalação limpa [${DISTRO_TARGET^^}] (TERM=xterm-kitty ./install.sh --auto) concluída em ${dt}s (exit 0)"
 else
-    fail "Instalação limpa falhou! Últimas 30 linhas de $TMP_VM/install.log:"
+    fail "Instalação limpa [${DISTRO_TARGET^^}] falhou! Últimas 30 linhas de $TMP_VM/install.log:"
     tail -n 30 "$TMP_VM/install.log" >&2
     exit 1
 fi
 
+if [ "$DISTRO_TARGET" = "cachyos" ]; then
+    if vm_ssh "bash -lc 'pacman -Qq jack2 >/dev/null 2>&1 && grep -q \"ID=cachyos\" /etc/os-release && pacman -Qq hyprland wayle-bin >/dev/null 2>&1'"; then
+        pass "CachyOS: jack2 preservado sem conflito com pipewire-jack + hyprland/wayle-bin instalados"
+    else
+        fail "CachyOS: estado pós-instalação inesperado (jack2/hyprland/wayle-bin)"
+    fi
+fi
+
 # Post-install headless invariants
-if vm_ssh 'systemctl is-enabled greetd.service | grep -qx enabled && [ -f /etc/greetd/config.toml ] && [ -d /var/cache/tuigreet ]'; then
+if vm_bash 'systemctl is-enabled greetd.service | grep -qx enabled && [ -f /etc/greetd/config.toml ] && [ -d /var/cache/tuigreet ]'; then
     pass "greetd + tuigreet habilitados com /etc/greetd/config.toml e /var/cache/tuigreet"
 else
     fail "greetd + tuigreet não configurados corretamente"
 fi
 
-if vm_ssh '[ "$(systemctl --user is-active wayle.service 2>/dev/null || true)" != "active" ]'; then
+if vm_bash '[ "$(systemctl --user is-active wayle.service 2>/dev/null || true)" != "active" ]'; then
     pass "wayle.service permaneceu inativo após install via SSH (zero processo zumbi GTK)"
 else
     fail "wayle.service iniciou indevidamente durante instalação SSH!"
 fi
 
-if vm_ssh 'fuzzel --version >/dev/null 2>&1'; then
-    pass "fuzzel executa sem erros de biblioteca compartilhada ($(vm_ssh 'fuzzel --version | head -n1'))"
+if vm_bash 'fuzzel --version >/dev/null 2>&1'; then
+    pass "fuzzel executa sem erros de biblioteca compartilhada ($(vm_bash 'fuzzel --version | head -n1'))"
 else
-    fail "fuzzel quebrou na VM ($(vm_ssh 'fuzzel --version 2>&1 || true'))"
+    fail "fuzzel quebrou na VM ($(vm_bash 'fuzzel --version 2>&1 || true'))"
 fi
 
-if vm_ssh 'grep -q "no_hardware_cursors = 1" ~/dotfiles/config/hypr/config/hardware.lua && Hyprland --verify-config 2>&1 | grep -qx "config ok"'; then
+if vm_bash 'grep -q "no_hardware_cursors = 1" ~/dotfiles/config/hypr/config/hardware.lua && Hyprland --verify-config 2>&1 | grep -qx "config ok"'; then
     pass "hardware.lua gerou no_hardware_cursors = 1 e Hyprland --verify-config retornou config ok"
 else
     fail "Falha na validação de hardware.lua ou Hyprland --verify-config:"
-    vm_ssh 'cat ~/dotfiles/config/hypr/config/hardware.lua; Hyprland --verify-config 2>&1 | tail -n 15' >&2 || true
+    vm_bash 'cat ~/dotfiles/config/hypr/config/hardware.lua; Hyprland --verify-config 2>&1 | tail -n 15' >&2 || true
 fi
 
 # ------------------------------------------------------------------------------
 # PHASE 3: Real greetd + start-hyprland Graphical Session + 23 Themes + Adaptation
 # ------------------------------------------------------------------------------
-step "Fase 3/3 — Sessão Real via greetd + start-hyprland na VM: 23 Temas + Adaptação de Cores"
+step "Fase 3/3 — Sessão Real via greetd + start-hyprland na VM [${DISTRO_TARGET^^}]: 23 Temas + Adaptação de Cores"
 
-vm_ssh '
+vm_bash '
 sudo tee -a /etc/greetd/config.toml >/dev/null << EOF
 
 [initial_session]
@@ -271,7 +415,7 @@ exit 1
 }
 
 # Test all 23 themes via systemd-run --user --scope (exact dashboard cgroup escape path)
-THEME_REPORT=$(vm_ssh '
+THEME_REPORT=$(vm_bash '
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export HYPRLAND_INSTANCE_SIGNATURE=$(ls -1t "$XDG_RUNTIME_DIR/hypr" | head -n1)
 export WAYLAND_DISPLAY=$(ls -1 "$XDG_RUNTIME_DIR"/wayland-* | grep -v "\.lock$" | head -n1 | xargs -r basename)
@@ -313,7 +457,7 @@ exit $bad
 # and optionally capture real 1920x1080 showcase screenshots via grim.
 CAPTURE_FLAG=0
 [ -n "$SHOTS_DIR" ] && CAPTURE_FLAG=1
-HUD_DASH_REPORT=$(vm_ssh "CAPTURE_FLAG=$CAPTURE_FLAG bash -s" <<'REMOTE_SH'
+HUD_DASH_REPORT=$(vm_ssh "env CAPTURE_FLAG=$CAPTURE_FLAG bash -s" <<'REMOTE_SH'
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export HYPRLAND_INSTANCE_SIGNATURE=$(ls -1t "$XDG_RUNTIME_DIR/hypr" | head -n1)
 export WAYLAND_DISPLAY=$(ls -1 "$XDG_RUNTIME_DIR"/wayland-* | grep -v "\.lock$" | head -n1 | xargs -r basename)
@@ -488,7 +632,7 @@ version = "1.0.0"
 tags = ["dual-edge", "vertical", "monolith"]
 base_theme_id = 21
 base_preset = 24
-matugen_scheme = "scheme-fidelity"
+matugen_scheme = "fidelity"
 matugen_contrast = "0.0"
 anim_profile = "11. Origami-Fold"
 sound_slug = "origami"
@@ -571,7 +715,7 @@ REMOTE_SH
 }
 
 # Test live wallpaper color adaptation across the 5 new creative themes (19..23) + Theme 18
-ADAPT_REPORT=$(vm_ssh '
+ADAPT_REPORT=$(vm_bash '
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export HYPRLAND_INSTANCE_SIGNATURE=$(ls -1t "$XDG_RUNTIME_DIR/hypr" | head -n1)
 export WAYLAND_DISPLAY=$(ls -1 "$XDG_RUNTIME_DIR"/wayland-* | grep -v "\.lock$" | head -n1 | xargs -r basename)

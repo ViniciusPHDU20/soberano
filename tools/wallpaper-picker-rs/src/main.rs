@@ -264,10 +264,25 @@ fn is_live_engine_running() -> bool {
         }
     }
 
+    // Linux truncates /proc/<pid>/comm at 15 chars, so `pgrep -x linux-wallpaperengine`
+    // (21 chars) can never match. Prefer pidof, with anchored pgrep -f fallback.
+    if Command::new("pidof")
+        .arg("linux-wallpaperengine")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+
     Command::new("pgrep")
-        .args(["-x", "linux-wallpaperengine"])
-        .output()
-        .map(|o| o.status.success())
+        .args(["-f", r"(^|/)linux-wallpaperengine([[:space:]]|$)"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
         .unwrap_or(false)
 }
 
@@ -474,26 +489,131 @@ fn find_workshop_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn scan_wallpapers() -> Vec<WallpaperItem> {
-    let manifest_file = dirs_or_home_cache().join("soberano_wallpapers_manifest.json");
+fn mtime_nanos(path: &Path) -> u128 {
+    fs::metadata(path)
+        .and_then(|md| md.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
 
-    // Fast-path: Instant load in ~1ms from cached manifest
-    if manifest_file.exists() {
-        if let Ok(content) = fs::read_to_string(&manifest_file) {
-            if let Ok(cached) = serde_json::from_str::<Vec<WallpaperItem>>(&content) {
-                // O manifesto é atalho, não verdade: se algum wallpaper listado
-                // sumiu do disco (coleção recompactada, arquivo removido), ele
-                // está velho e precisa ser regravado — senão o seletor abre com
-                // entradas que não aplicam nada.
-                if !cached.is_empty() && cached.iter().all(|item| item.path.exists()) {
-                    return cached;
+fn dir_fingerprint(dir: &Path, max_depth: usize) -> (usize, u128) {
+    if !dir.is_dir() {
+        return (0, 0);
+    }
+    let mut count = 0usize;
+    let mut newest = mtime_nanos(dir);
+    for entry in WalkDir::new(dir).max_depth(max_depth).into_iter().filter_map(|e| e.ok()) {
+        if entry.depth() == 0 {
+            continue;
+        }
+        count += 1;
+        newest = newest.max(mtime_nanos(entry.path()));
+    }
+    (count, newest)
+}
+
+fn compute_wallpaper_signature(
+    wall_dir: &Path,
+    workshop_dirs: &[PathBuf],
+    vdf_files: &[PathBuf],
+    wa_dir: &Path,
+    live_engine_installed: bool,
+    wa_installed: bool,
+) -> String {
+    use std::fmt::Write as _;
+
+    let mut sig = String::with_capacity(256);
+    let (sc, st) = dir_fingerprint(wall_dir, 2);
+    let _ = write!(
+        sig,
+        "v2|live={}|wa={}|static={sc}:{st}",
+        u8::from(live_engine_installed),
+        u8::from(wa_installed)
+    );
+
+    for vdf in vdf_files {
+        let _ = write!(sig, "|vdf={}", mtime_nanos(vdf));
+    }
+
+    let mut sorted_ws: Vec<&PathBuf> = workshop_dirs.iter().collect();
+    sorted_ws.sort();
+    for ws in sorted_ws {
+        let (wc, wt) = dir_fingerprint(ws, 2);
+        let _ = write!(sig, "|ws={}#{wc}:{wt}", ws.display());
+    }
+
+    if wa_installed {
+        let (ac, at) = dir_fingerprint(wa_dir, 2);
+        let _ = write!(sig, "|wadir={ac}:{at}");
+    }
+
+    sig
+}
+
+fn atomic_write_string(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    if fs::write(&tmp, content).is_ok() && fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::write(path, content);
+    }
+}
+
+fn scan_wallpapers() -> Vec<WallpaperItem> {
+    scan_wallpapers_with_options(false)
+}
+
+fn scan_wallpapers_with_options(force_refresh: bool) -> Vec<WallpaperItem> {
+    let cache_root = dirs_or_home_cache();
+    let manifest_file = cache_root.join("soberano_wallpapers_manifest.json");
+    let sig_file = cache_root.join("soberano_wallpapers_manifest.sig");
+
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let wall_dir = PathBuf::from(&home).join("dotfiles/wallpapers");
+    let live_installed = is_live_engine_installed();
+    let wa_installed = is_wallpaper_animator_installed();
+    let workshop_dirs = if live_installed {
+        find_workshop_dirs()
+    } else {
+        Vec::new()
+    };
+    let vdf_files = [
+        PathBuf::from(&home).join(".local/share/Steam/steamapps/libraryfolders.vdf"),
+        PathBuf::from(&home).join(".steam/steam/steamapps/libraryfolders.vdf"),
+    ];
+    let wa_dir = PathBuf::from(&home).join(".wallpaper-animator/wallpapers");
+
+    let current_sig = compute_wallpaper_signature(
+        &wall_dir,
+        &workshop_dirs,
+        &vdf_files,
+        &wa_dir,
+        live_installed,
+        wa_installed,
+    );
+
+    // Fast-path: Instant load in ~1ms from cached manifest ONLY when the source
+    // signature (static dirs, Steam Workshop dirs, libraryfolders.vdf, WA dir,
+    // and installed engines) still matches and every listed path exists.
+    if !force_refresh && manifest_file.exists() && sig_file.exists() {
+        if let (Ok(saved_sig), Ok(content)) = (
+            fs::read_to_string(&sig_file),
+            fs::read_to_string(&manifest_file),
+        ) {
+            if saved_sig.trim() == current_sig {
+                if let Ok(cached) = serde_json::from_str::<Vec<WallpaperItem>>(&content) {
+                    if !cached.is_empty() && cached.iter().all(|item| item.path.exists()) {
+                        return cached;
+                    }
                 }
             }
         }
     }
 
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let wall_dir = PathBuf::from(&home).join("dotfiles/wallpapers");
     let cache_dir = get_cache_dir();
 
     let mut items = Vec::new();
@@ -525,9 +645,9 @@ fn scan_wallpapers() -> Vec<WallpaperItem> {
     }
 
     // 2. Scan Steam Workshop & Live Wallpapers (Only if Wallpaper Engine is installed)
-    if is_live_engine_installed() {
-        for ws_dir in find_workshop_dirs() {
-        if let Ok(entries) = fs::read_dir(&ws_dir) {
+    if live_installed {
+        for ws_dir in &workshop_dirs {
+            if let Ok(entries) = fs::read_dir(ws_dir) {
             for entry in entries.filter_map(|e| e.ok()) {
                 let p = entry.path();
                 if p.is_dir() {
@@ -631,11 +751,9 @@ fn scan_wallpapers() -> Vec<WallpaperItem> {
     }
 
     // 3. Scan Wallpaper Animator AI-generated wallpapers (if installed)
-    if is_wallpaper_animator_installed() {
-        let wa_dir = PathBuf::from(&home).join(".wallpaper-animator/wallpapers");
-        if wa_dir.is_dir() {
-            if let Ok(entries) = fs::read_dir(&wa_dir) {
-                for entry in entries.filter_map(|e| e.ok()) {
+    if wa_installed && wa_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&wa_dir) {
+            for entry in entries.filter_map(|e| e.ok()) {
                     let p = entry.path();
                     if !p.is_dir() {
                         continue;
@@ -704,13 +822,13 @@ fn scan_wallpapers() -> Vec<WallpaperItem> {
                     }
                 }
             }
-        }
     }
 
     items.sort_by_key(|a| a.name.to_lowercase());
 
     if let Ok(json) = serde_json::to_string(&items) {
-        let _ = fs::write(manifest_file, json);
+        atomic_write_string(&manifest_file, &json);
+        atomic_write_string(&sig_file, &format!("{current_sig}\n"));
     }
 
     items
@@ -2760,7 +2878,63 @@ fn build_ui(app: &Application) {
 }
 
 fn main() -> glib::ExitCode {
+    if std::env::args().any(|a| a == "--refresh-cache") {
+        let items = scan_wallpapers_with_options(true);
+        println!("Refreshed wallpaper manifest ({} items).", items.len());
+        return glib::ExitCode::SUCCESS;
+    }
+
     let app = Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "soberano-wp-test-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn signature_invalidates_when_workshop_item_added() {
+        let root = unique_temp_dir("workshop");
+        let wall_dir = root.join("wallpapers");
+        let ws_dir = root.join("workshop_431960");
+        let wa_dir = root.join("wa");
+        fs::create_dir_all(&wall_dir).unwrap();
+        fs::create_dir_all(&ws_dir).unwrap();
+        fs::write(wall_dir.join("Mountain.webp"), b"fake").unwrap();
+
+        let s1 = compute_wallpaper_signature(&wall_dir, std::slice::from_ref(&ws_dir), &[], &wa_dir, true, false);
+        let s1_repeat = compute_wallpaper_signature(&wall_dir, std::slice::from_ref(&ws_dir), &[], &wa_dir, true, false);
+        assert_eq!(s1, s1_repeat, "unchanged dirs must keep identical signature");
+
+        // Simulate Steam downloading a new Workshop item after initial cache
+        fs::create_dir_all(ws_dir.join("3410266156")).unwrap();
+        let s2 = compute_wallpaper_signature(&wall_dir, std::slice::from_ref(&ws_dir), &[], &wa_dir, true, false);
+        assert_ne!(s1, s2, "new Steam Workshop item must invalidate manifest signature");
+
+        // Simulate engine toggling off -> on
+        let s_no_engine = compute_wallpaper_signature(&wall_dir, &[], &[], &wa_dir, false, false);
+        assert_ne!(s_no_engine, s1, "installing linux-wallpaperengine must invalidate signature");
+
+        // Simulate manually dropping a new static wallpaper
+        fs::write(wall_dir.join("Custom.webp"), b"new").unwrap();
+        let s3 = compute_wallpaper_signature(&wall_dir, std::slice::from_ref(&ws_dir), &[], &wa_dir, true, false);
+        assert_ne!(s2, s3, "adding a static wallpaper must invalidate signature");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

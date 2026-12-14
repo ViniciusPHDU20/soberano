@@ -198,33 +198,40 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ## Como Instalar
 
-### 1. Pré-Requisitos
-O ecossistema foi desenvolvido nativamente para **Arch Linux**, **CachyOS** ou distribuições baseadas em Arch (EndeavourOS, Manjaro). Certifique-se de ter o `git` e a base de compilação instalados:
+### 1. Instalação Rápida (1 comando — Arch Linux, CachyOS & Manjaro)
+Funciona direto no TTY em `bash`, `zsh`, `fish` (shell padrão do CachyOS) e `sh`. O bootstrap valida a tag e o commit publicado no GitHub antes de entregar o controle ao `install.sh` (com TUI interativa `dialog`):
 
 ```bash
-sudo pacman -S --needed git base-devel
+curl -fsSL https://ia-soberano-games.com.br/install | bash
 ```
 
-### 2. Clonar o Repositório
+Para inspecionar o diagnóstico de hardware sem alterar pacotes ou arquivos (`--dry-run`):
+
+```bash
+curl -fsSL https://ia-soberano-games.com.br/install | bash -s -- --dry-run
+```
+
+> [!NOTE]
+> O instalador respeita provedores já instalados no sistema via `pacman -T` (`jack2` no CachyOS, `rustup`, módulos `NVIDIA-MODULE`), evitando conflitos sob `--noconfirm`.
+
+### 2. Instalação Manual via Git
+Caso prefira clonar o repositório manualmente (`sudo pacman -S --needed git base-devel`):
 
 ```bash
 git clone https://github.com/ViniciusPHDU20/soberano.git ~/dotfiles
 cd ~/dotfiles
+./install.sh --test   # simulação segura (dry-run)
+./install.sh          # instalação definitiva
 ```
 
-### 3. Modo de Simulação / Teste (Dry-Run Seguro)
-Permite visualizar a interface TUI do instalador, inspecionar o diagnóstico automático de hardware da sua máquina (CPU SIMD, modelo da GPU e chassi) sem alterar nenhum pacote ou arquivo do sistema:
+### 3. QA Automatizado em VM Limpa (Arch + CachyOS)
+O repositório inclui um harness descartável em KVM (`tools/qa-vm.sh`) que valida invariantes estáticas, instalação limpa, sessão real `greetd` → `start-hyprland` → Wayle, todos os 23 temas (0 erros GLSL) e adaptação Matugen tanto em **Arch Linux puro** quanto em **CachyOS real** (`cachyos-v3` + `jack2` + `fish`):
 
 ```bash
-./install.sh --test
-```
-
-### 4. Instalação Definitiva
-Executa a instalação completa com aceleração gráfica correta (NVIDIA, AMD Radeon, Intel ou VM), otimizações de compilação nativas (`target-cpu=native`), vínculo de dotfiles em `~/.config` e sanitização multi-usuário:
-
-```bash
-chmod +x install.sh
-./install.sh
+./tools/qa-vm.sh --static-only        # validações estáticas locais (sem VM)
+./tools/qa-vm.sh --distro arch        # VM descartável Arch Linux puro
+./tools/qa-vm.sh --distro cachyos     # VM descartável CachyOS real
+./tools/qa-vm.sh --distro both        # suíte completa nas duas distros
 ```
 
 ---

@@ -25,6 +25,7 @@ SOB_STATE_DIR="${SOB_RUNTIME}/soberano-power"
 SOB_SNAP_DIR="${SOB_STATE_DIR}/cpu-limits"
 SOB_PROFILE_STATE="${SOB_RUNTIME}/soberano_power_profile.state"
 SOB_DRY_RUN="${SOB_DRY_RUN:-false}"
+SOB_ROOT_FAILED=false
 
 # -----------------------------------------------------------------------------
 # Core helpers
@@ -32,6 +33,10 @@ SOB_DRY_RUN="${SOB_DRY_RUN:-false}"
 sob_read() { cat "$1" 2>/dev/null || true; }
 
 # sob_root <snippet> — run a shell snippet as root, or print it in dry-run.
+# Always non-interactive (-n + timeout): a child spawned by a Hyprland keybind
+# inherits the compositor's controlling tty (/dev/tty1) in a background process
+# group, where interactive sudo blocks forever on SIGTTIN (state T) and piped
+# snippets get fed as bad passwords into PAM (triggering pam_faillock lockout).
 sob_root() {
     local snippet="$1"
     [ -z "$snippet" ] && return 0
@@ -39,7 +44,10 @@ sob_root() {
         printf '%s\n' "$snippet" | sed 's/^/  [dry] /' >&2
         return 0
     fi
-    printf '%s\n' "$snippet" | sudo sh -s 2>/dev/null || true
+    if ! printf '%s\n' "$snippet" | timeout 5 sudo -n sh -s 2>/dev/null; then
+        SOB_ROOT_FAILED=true
+    fi
+    return 0
 }
 
 sob_has_cpufreq() { [ -d /sys/devices/system/cpu/cpu0/cpufreq ]; }
@@ -306,7 +314,12 @@ sob_set_platform_profile() { # power-saver|balanced|performance
         fi
     fi
     ap=/sys/firmware/acpi/platform_profile
-    [ -e "$ap" ] || return 0
+    if [ ! -e "$ap" ]; then
+        if [ "$SOB_DRY_RUN" = true ]; then
+            printf '  [dry] platform_profile indisponível (sem powerprofilesctl nem %s)\n' "$ap" >&2
+        fi
+        return 1
+    fi
     case "$target" in
         power-saver) v=low-power ;;
         performance) v=performance ;;
@@ -320,9 +333,9 @@ sob_set_platform_profile() { # power-saver|balanced|performance
 # -----------------------------------------------------------------------------
 sob_probe() {
     local epp="no" nv="no" amd="no" plat
-    sob_epp_supported && epp="yes"
+    if sob_epp_supported; then epp="yes"; fi
     if sob_nv_ok; then nv="yes ($(sob_nv_pl min)-$(sob_nv_pl max)W)"; fi
-    sob_amd_gpu_ok && amd="yes"
+    if sob_amd_gpu_ok; then amd="yes"; fi
     plat=$(sob_read /sys/firmware/acpi/platform_profile)
     [ -n "$plat" ] || plat="n/a"
 

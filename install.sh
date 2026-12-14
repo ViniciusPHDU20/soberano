@@ -296,7 +296,10 @@ INSTALL_AUTOUPDATE=true
 INSTALL_LIVEWALLPAPER=false
 REMOVE_CACHYOS_APPS="$CLI_CLEAN_CACHYOS"
 INSTALL_GREETD=false
-if [ "$INSTALL_STATE" = "clean" ] && [ -z "$EXISTING_DM" ]; then
+# Enable greetd + tuigreet whenever no display manager is installed yet and this is not
+# a reinstall over an existing Hyprland/Soberano setup (do not gate on INSTALL_STATE="clean"
+# because CachyOS's default fish shell creates ~/.config/fish before the installer runs).
+if [ -z "$EXISTING_DM" ] && [ "$SOBERANO_INSTALLED" = false ] && [ "$HAS_HYPRLAND_EXISTING" = false ]; then
     INSTALL_GREETD=true
 fi
 if [ "$INSTALL_PROFILE" = "minimal" ]; then
@@ -622,11 +625,20 @@ fi
 
 # 4. Base Packages & Full Pacman Sync (avoids 404 mirror skew & partial-upgrade ABI breaks on clean Arch installs)
 pacman_install() {
-    sudo pacman -S --needed --noconfirm "$@" || {
-        warn "Pacman retornou erro (possível mirror 404/dessincronizado) — forçando sincronização completa (-Syyu) e tentando novamente..."
-        sudo pacman -Syyu --noconfirm
-        sudo pacman -S --needed --noconfirm "$@"
-    }
+    local err_log
+    err_log=$(mktemp)
+    if sudo pacman -S --needed --noconfirm "$@" 2> >(tee "$err_log" >&2); then
+        rm -f "$err_log"
+        return 0
+    fi
+    if grep -qiE 'are in conflict|conflicting dependencies|em conflito|dependências conflitantes' "$err_log" 2>/dev/null; then
+        rm -f "$err_log"
+        error "Conflito de pacotes detectado no pacman (verifique a saída acima). Nenhum pacote foi removido automaticamente."
+    fi
+    rm -f "$err_log"
+    warn "Pacman retornou erro (possível mirror 404/dessincronizado) — forçando sincronização completa (-Syyu) e tentando novamente..."
+    sudo pacman -Syyu --noconfirm
+    sudo pacman -S --needed --noconfirm "$@"
 }
 
 info "[1/6] Atualizando base de pacotes e sincronizando ferramentas essenciais..."
@@ -645,7 +657,11 @@ BASE_PKGS=(
     pacman-contrib
 )
 if [ "$BUILD_MODE" = "source" ]; then
-    BASE_PKGS+=(devtools rust)
+    BASE_PKGS+=(devtools)
+    # Respect rustup if already installed (rust and rustup conflict without Replaces)
+    if ! pacman -T rust >/dev/null 2>&1; then
+        BASE_PKGS+=(rust)
+    fi
 fi
 pacman_install "${BASE_PKGS[@]}"
 
@@ -701,6 +717,8 @@ if pacman -Sl multilib >/dev/null 2>&1; then
 fi
 
 has_nvidia_kernel_driver() {
+    # Matches all Arch & CachyOS variants (linux-cachyos-*-nvidia*, nvidia-open-dkms, 580xx, etc.)
+    pacman -T NVIDIA-MODULE >/dev/null 2>&1 && return 0
     local pkg
     for pkg in nvidia nvidia-dkms nvidia-open nvidia-open-dkms linux-cachyos-nvidia-open linux-cachyos-nvidia nvidia-580xx-dkms nvidia-580xx-open-dkms; do
         pacman -Q "$pkg" >/dev/null 2>&1 && return 0
@@ -820,7 +838,6 @@ if [ "$INSTALL_PROFILE" = "minimal" ]; then
         python
         gtk4
         gtk4-layer-shell
-        rust
     )
 else
     SYSTEM_STACK=(
@@ -834,11 +851,10 @@ else
         polkit
         hyprpolkitagent
 
-        # Audio Engine
+        # Audio Engine (pipewire-jack is added conditionally below if no `jack` provider like CachyOS jack2 exists)
         pipewire
         pipewire-pulse
         pipewire-alsa
-        pipewire-jack
         wireplumber
         playerctl
         pavucontrol
@@ -904,8 +920,15 @@ else
         python
         gtk4
         gtk4-layer-shell
-        rust
     )
+
+    # Respect an existing JACK provider (CachyOS ships jack2 by default; requesting
+    # pipewire-jack under pacman --noconfirm aborts because it conflicts with jack2).
+    if ! pacman -T jack >/dev/null 2>&1; then
+        SYSTEM_STACK+=(pipewire-jack)
+    else
+        info "Provedor JACK já presente no sistema (ex.: jack2 no CachyOS) — mantendo sem conflito."
+    fi
 
     if [ "$INSTALL_GAMING" = true ]; then
         info "Adicionando suite Gamer (Steam, Gamemode, Mangohud)..."
@@ -918,9 +941,26 @@ else
     fi
 fi
 
+# Respect rustup if already installed (rust and rustup conflict under --noconfirm)
+if ! pacman -T rust >/dev/null 2>&1; then
+    SYSTEM_STACK+=(rust)
+else
+    info "Toolchain Rust já satisfeita (ex.: rustup) — mantendo sem conflito."
+fi
+
 # Lightweight TUI login manager when requested (clean installs without existing DM)
 if [ "$INSTALL_GREETD" = true ]; then
     SYSTEM_STACK+=(greetd greetd-tuigreet)
+fi
+
+# Migrate legacy mutually-exclusive audio daemons that conflict without `Replaces` under --noconfirm
+if pacman -Qq pulseaudio >/dev/null 2>&1; then
+    warn "pulseaudio legado detectado — migrando para pipewire-pulse sem conflito..."
+    sudo pacman -Rdd --noconfirm pulseaudio pulseaudio-alsa pulseaudio-bluetooth pulseaudio-jack >/dev/null 2>&1 || true
+fi
+if pacman -Qq pipewire-media-session >/dev/null 2>&1; then
+    warn "pipewire-media-session legado detectado — migrando para wireplumber..."
+    sudo pacman -Rdd --noconfirm pipewire-media-session >/dev/null 2>&1 || true
 fi
 
 # Install dependencies needed before compiling desktop core from source

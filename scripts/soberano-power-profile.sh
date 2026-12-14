@@ -83,7 +83,9 @@ apply_gpu_eco() {
 nvidia-smi -pl ${pl} >/dev/null 2>&1 || true"
         command -v nvidia-settings >/dev/null 2>&1 && nvidia-settings -a '[gpu:0]/GPUPowerMizerMode=0' >/dev/null 2>&1 || true
     fi
-    sob_amd_gpu_ok && sob_root "$(sob_amd_gpu_snippet low)"
+    if sob_amd_gpu_ok; then
+        sob_root "$(sob_amd_gpu_snippet low)"
+    fi
     return 0
 }
 
@@ -94,7 +96,9 @@ apply_gpu_balanced() {
 nvidia-smi -pl ${pl} >/dev/null 2>&1 || true"
         command -v nvidia-settings >/dev/null 2>&1 && nvidia-settings -a '[gpu:0]/GPUPowerMizerMode=0' >/dev/null 2>&1 || true
     fi
-    sob_amd_gpu_ok && sob_root "$(sob_amd_gpu_snippet auto)"
+    if sob_amd_gpu_ok; then
+        sob_root "$(sob_amd_gpu_snippet auto)"
+    fi
     return 0
 }
 
@@ -105,7 +109,9 @@ apply_gpu_compute() {
 nvidia-smi -pl ${pl} >/dev/null 2>&1 || true"
         command -v nvidia-settings >/dev/null 2>&1 && nvidia-settings -a '[gpu:0]/GPUPowerMizerMode=1' >/dev/null 2>&1 || true
     fi
-    sob_amd_gpu_ok && sob_root "$(sob_amd_gpu_snippet high)"
+    if sob_amd_gpu_ok; then
+        sob_root "$(sob_amd_gpu_snippet high)"
+    fi
     return 0
 }
 
@@ -113,6 +119,7 @@ nvidia-smi -pl ${pl} >/dev/null 2>&1 || true"
 # Profiles
 # -----------------------------------------------------------------------------
 apply_eco() {
+    SOB_ROOT_FAILED=false
     exit_game_mode_if_active
     sob_snapshot_limits
 
@@ -124,15 +131,17 @@ $(sob_gov_snippet "$gov")
 $(sob_epp_snippet power)
 $(sob_floor_snippet)"
 
-    sob_set_platform_profile power-saver
+    sob_set_platform_profile power-saver || true
     apply_gpu_eco
 
     set_profile_state eco
-    notify low "🌿 Perfil: ECO SILENCIOSO (${CPU_MIN_GHZ} GHz)" \
-        "${CPU_NAME} travado a ${CPU_MIN_GHZ} GHz • GPU Fria / Min TDP • Zero Ruído"
+    local body="${CPU_NAME} travado a ${CPU_MIN_GHZ} GHz • GPU Fria / Min TDP • Zero Ruído"
+    [ "$SOB_ROOT_FAILED" = true ] && body="${body} • Tuning root pulado (sem sudo -n)"
+    notify low "🌿 Perfil: ECO SILENCIOSO (${CPU_MIN_GHZ} GHz)" "$body"
 }
 
 apply_balanced() {
+    SOB_ROOT_FAILED=false
     exit_game_mode_if_active
 
     local gov
@@ -143,7 +152,7 @@ $(sob_restore_snippet)
 $(sob_gov_snippet "$gov")
 $(sob_epp_snippet balance_performance)"
 
-    sob_set_platform_profile balanced
+    sob_set_platform_profile balanced || true
     apply_gpu_balanced
 
     sob_root "sysctl -w vm.swappiness=60 >/dev/null 2>&1 || true
@@ -151,11 +160,13 @@ sysctl -w vm.compaction_proactiveness=20 >/dev/null 2>&1 || true
 sysctl -w vm.stat_interval=1 >/dev/null 2>&1 || true"
 
     set_profile_state balanced
-    notify normal "⚖️ Perfil: BALANCEADO" \
-        "${CPU_NAME} Dinâmico (${CPU_MIN_GHZ}–${CPU_MAX_GHZ} GHz) • GPU Auto • Desktop Suave"
+    local body="${CPU_NAME} Dinâmico (${CPU_MIN_GHZ}–${CPU_MAX_GHZ} GHz) • GPU Auto • Desktop Suave"
+    [ "$SOB_ROOT_FAILED" = true ] && body="${body} • Tuning root pulado (sem sudo -n)"
+    notify normal "⚖️ Perfil: BALANCEADO" "$body"
 }
 
 apply_compute() {
+    SOB_ROOT_FAILED=false
     exit_game_mode_if_active
 
     local gov
@@ -166,14 +177,15 @@ $(sob_ceiling_snippet)
 $(sob_gov_snippet "$gov")
 $(sob_epp_snippet performance)"
 
-    sob_set_platform_profile performance
+    sob_set_platform_profile performance || true
     apply_gpu_compute
 
     sob_root "sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true"
 
     set_profile_state compute
-    notify normal "⚡ Perfil: COMPUTAÇÃO BRUTA" \
-        "${CPU_THREADS} Threads em 100% Performance • GPU Desbloqueada • Desktop Ativo"
+    local body="${CPU_THREADS} Threads em 100% Performance • GPU Desbloqueada • Desktop Ativo"
+    [ "$SOB_ROOT_FAILED" = true ] && body="${body} • Tuning root pulado (sem sudo -n)"
+    notify normal "⚡ Perfil: COMPUTAÇÃO BRUTA" "$body"
 }
 
 apply_game() {

@@ -27,6 +27,8 @@ Catorze crates em Rust que substituem shell web, Electron, Qt WebEngine e daemon
 ./tools/build.sh --only soberano-overview-rs      # um crate
 ./tools/build.sh --if-stale                       # só o que mudou (usado pelo updater)
 ./tools/build.sh --force --no-sudo                # força, sem pedir senha
+./tools/qa-vm.sh --static-only                    # gates estáticos (sintaxe, GLSL, SCSS, x86-64, pacman -T)
+./tools/qa-vm.sh --distro both                    # QA completo em VM limpa Arch puro + CachyOS real
 ```
 
 O `build.sh` detecta a microarquitetura da CPU, seleciona automaticamente o linker mais rápido disponível (`mold` → `lld` → `ld`), exporta `RUSTFLAGS="-C target-cpu=native..."`, compila em `target/release/` (`lto=true`, `codegen-units=1`, `panic=abort`, `strip=true`) e copia o resultado para `scripts/<crate>` — que é o caminho que os binds e o `install.sh` usam.
@@ -49,7 +51,7 @@ Números de uma sessão real em 1920x1080, lidos de `/proc/<pid>/status` e `smap
 | `soberano-soundd-rs` | daemon contínuo | 0,6 MB | 0,6 MB (2,6 MB RSS) |
 | `wayle` (referência externa) | contínuo | 56 MB | 154 MB |
 
-Duas decisões vêm daí. O overview encerra depois de `SOBERANO_OVERVIEW_IDLE` segundos fechado (padrão 120, `0` desliga), porque um daemon parado custava 79 MB; a partida fria medida é de ~330 ms. O picker carrega miniatura sob demanda — só os cards a meia tela da viewport mantêm textura, o resto solta — porque os 193 cards decodificados a 500x281 somavam ~108 MB privados de uma vez.
+Duas decisões vêm daí. O overview encerra depois de `SOBERANO_OVERVIEW_IDLE` segundos fechado (padrão 120, `0` desliga), porque um daemon parado custava 79 MB; a partida fria medida é de ~330 ms. O picker carrega miniatura sob demanda — só os cards a meia tela da viewport mantêm textura, o resto solta — porque os 201 cards decodificados a 500x281 somavam ~108 MB privados de uma vez.
 
 ## Estrutura de um crate
 

@@ -446,6 +446,14 @@ set_runtime_mute() {
     '
 }
 
+# linux-wallpaperengine is 21 chars (> Linux 15-char /proc/pid/comm limit),
+# so pgrep -x never matches it.
+is_live_running() {
+    systemctl --user is-active --quiet soberano-livewallpaper 2>/dev/null \
+        || pidof linux-wallpaperengine >/dev/null 2>&1 \
+        || pgrep -f '(^|/)linux-wallpaperengine([[:space:]]|$)' >/dev/null 2>&1
+}
+
 # CLI Argument Router
 case "${1:-}" in
     --launch-wa-studio)
@@ -467,14 +475,14 @@ case "${1:-}" in
         set_runtime_mute "${2:-1}"
         ;;
     --status)
-        if systemctl --user is-active --quiet soberano-livewallpaper || pgrep -x linux-wallpaperengine >/dev/null 2>&1; then
+        if is_live_running; then
             echo "active: $(cat "$STATE_FILE" 2>/dev/null || echo "unknown")"
         else
             echo "inactive"
         fi
         ;;
     --toggle)
-        if systemctl --user is-active --quiet soberano-livewallpaper || pgrep -x linux-wallpaperengine >/dev/null 2>&1; then
+        if is_live_running; then
             stop_live
         else
             select_interactive

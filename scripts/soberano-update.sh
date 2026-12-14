@@ -591,20 +591,23 @@ post_pull() {
 
     # Sound daemon (Rust native). Restart on code change, start when absent,
     # and clean up any lingering legacy Python daemon if present.
+    # Note: "soberano-soundd-rs" is 18 chars (> Linux 15-char /proc/pid/comm limit),
+    # so always match via anchored full-cmdline (-f), never -x.
     SOUND_DAEMON_RS="$DOTFILES_DIR/scripts/soberano-soundd-rs"
+    SOUND_DAEMON_RE='(^|/)soberano-soundd-rs([[:space:]]|$)'
     SOUND_SOCK_GLOB="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/hypr/*/.socket.sock
     if compgen -G "$SOUND_SOCK_GLOB" >/dev/null; then
         if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-sound|tools/soberano-soundd-rs/|sounds/)"; then
-            pkill -x "soberano-soundd-rs" 2>/dev/null || true
+            pkill -f "$SOUND_DAEMON_RE" 2>/dev/null || true
             pkill -f "soberano-soundd\.py" 2>/dev/null || true
             for _ in $(seq 1 20); do
-                pgrep -x "soberano-soundd-rs" >/dev/null 2>&1 || break
+                pgrep -f "$SOUND_DAEMON_RE" >/dev/null 2>&1 || break
                 sleep 0.1
             done
-            pkill -9 -x "soberano-soundd-rs" 2>/dev/null || true
+            pkill -9 -f "$SOUND_DAEMON_RE" 2>/dev/null || true
             pkill -9 -f "soberano-soundd\.py" 2>/dev/null || true
         fi
-        if ! pgrep -x "soberano-soundd-rs" >/dev/null 2>&1; then
+        if ! pgrep -f "$SOUND_DAEMON_RE" >/dev/null 2>&1; then
             if [ -x "$SOUND_DAEMON_RS" ]; then
                 setsid -f "$SOUND_DAEMON_RS" >/dev/null 2>&1 || true
             fi

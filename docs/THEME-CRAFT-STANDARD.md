@@ -29,7 +29,12 @@ Qualquer tema (built-in ou Loja) deve continuar coerente se o usuário trocar o 
 - **Portabilidade x86-64**: todo binário Rust em `scripts/*-rs` deve compilar com `RUSTFLAGS="-C target-cpu=x86-64"` (`0` instruções AVX-512 `%zmm`).
 - **Invariante Wayle 0.7.1**: `systray` sempre no nível raiz de `left`/`center`/`right`, nunca dentro de um `button-group`.
 - **Invariante `matugen_scheme`**: sempre sem prefixo `"scheme-"` (`fidelity`, `tonal-spot`, `vibrant`, `rainbow`, `neutral`, `content`, `expressive`).
+- **Invariantes de instalador, keybinds e processos (Arch + CachyOS)**:
+  - Proteger provedores conflitantes no `install.sh` via `pacman -T` (`jack` para respeitar `jack2` no CachyOS, `rust` para `rustup`, `NVIDIA-MODULE` para variantes `linux-cachyos-*-nvidia*`) e pré-migrar legados (`pulseaudio`, `pipewire-media-session`).
+  - Nunca usar `sudo` interativo (sem `-n` + `timeout`) em scripts disparados por keybind (`GameMode.sh`, `soberano-hw-lib.sh`, `soberano-power-profile.sh`).
+  - Nunca usar `pgrep -x` / `pkill -x` para processos com nome >15 caracteres (`linux-wallpaperengine`, `soberano-soundd-rs`); usar `pidof` ou `pgrep -f` ancorado.
 - **Verificação real obrigatória antes de publicar**:
-  1. Instalação limpa na VM Arch descartável (`porta 2224`, nunca `2222`).
-  2. Teste real em sessão `greetd` → `start-hyprland` verificando `hyprctl layers`, `hyprctl configerrors` vazio (`0` erros GLSL), `decoration:screen_shader` ativo após `hyprctl reload` e adaptação dinâmica de cores ao trocar wallpaper.
-  3. Inspeção visual obrigatória de **todos** os prints `1920x1080` capturados via `grim` antes de commitar ou publicar.
+  1. Gates estáticos (`./tools/qa-vm.sh --static-only`) e `cargo clippy --locked --release --all-targets -- -D warnings` + `cargo test --locked --release` nas 15 crates.
+  2. Instalação limpa em VM KVM descartável (`porta 2224`, nunca `2222`) nas **duas distros** (`./tools/qa-vm.sh --distro both`: **Arch Linux puro** + **CachyOS real** com repositórios `cachyos-v3`, `jack2`, `fish` e `ID=cachyos`).
+  3. Teste real em sessão `greetd` → `start-hyprland` verificando `hyprctl layers`, `hyprctl configerrors` vazio (`0` erros GLSL), `decoration:screen_shader` ativo após `hyprctl reload`, adaptação dinâmica de cores ao trocar wallpaper e `GameMode.sh` sem `NOPASSWD`.
+  4. Inspeção visual obrigatória de **todos** os prints `1920x1080` capturados via `grim` antes de commitar ou publicar.
