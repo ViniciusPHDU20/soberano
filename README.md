@@ -61,8 +61,8 @@ O **Soberano** foi desenvolvido com um motor de temas responsivo integrado ao Ma
 | <img src="assets/screenshots/tema-biolum-reef.webp" width="100%"> | <img src="assets/screenshots/ferramenta-temas.webp" width="100%"> |
 
 > [!TIP]
-> **São 23 bundles nativos + Loja GitHub oficial (`ViniciusPHDU20/soberano-themes`) com temas multi-edge sob demanda verificados por SHA-256; todas as capturas são da sessão real, sem mockup.**
-> Alterne com **`Super + Ctrl + B`** ou **`soberano-theme`** no terminal (estúdio GTK4 nativo `soberano-theme-rs`, abas **Temas · 23**, **Barras · 26** e **Loja · GitHub**). Cada bundle aplica o wallpaper, a geometria da barra do Wayle (26 presets + bordas customizadas), o dashboard e esquema do Matugen, os shaders GLSL 300 es adaptativos, o perfil de animação, o tema de cursor (`Hyprcursor` + `Xcursor`) e o pack de sons — de uma vez, sem Python residente.
+> **São 23 bundles nativos + Loja GitHub oficial (`ViniciusPHDU20/soberano-themes` · `v3.0.0`) com 5 arquiteturas multi-edge sob demanda verificadas por SHA-256 — 28 fontes oficiais distintas do Arch e zero asset reaproveitado; todas as capturas são da sessão real, sem mockup.**
+> Alterne com **`Super + Ctrl + B`** ou **`soberano-theme`** no terminal (estúdio GTK4 nativo `soberano-theme-rs`, abas **Temas**, **Barras · 26** e **Loja · GitHub**). Cada tema aplica wallpaper, geometria da barra Wayle (26 presets + bordas customizadas), tipografia própria sincronizada em barra/GTK4/HUD/Fuzzel/Kitty, dashboard e esquema Matugen, shaders GLSL 300 es adaptativos, curva de animação, cursor vetorial (`Hyprcursor` + `Xcursor`), emblema SVG e pack de 10 sons DSP em Opus — de uma vez, sem Python residente.
 
 ### Som interativo por tema
 

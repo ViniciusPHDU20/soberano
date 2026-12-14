@@ -38,6 +38,8 @@ pub struct StoreEntry {
     #[serde(default = "default_version")]
     pub version: String,
     #[serde(default)]
+    pub min_soberano: Option<String>,
+    #[serde(default)]
     pub size_bytes: u64,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -59,6 +61,7 @@ pub struct ExternalTheme {
     pub tagline: String,
     pub author: String,
     pub version: String,
+    pub min_soberano: Option<String>,
     pub tags: Vec<String>,
     pub base_theme_id: u8,
     pub base_preset: u8,
@@ -434,6 +437,7 @@ pub fn parse_theme_toml(
     let mut tagline = String::new();
     let mut author = String::from("Comunidade");
     let mut version = String::from("1.0.0");
+    let mut min_soberano: Option<String> = None;
     let mut tags: Vec<String> = Vec::new();
     let mut base_theme_id: u8 = 1;
     let mut base_preset: u8 = 2;
@@ -648,6 +652,11 @@ pub fn parse_theme_toml(
             "tagline" | "subtitle" => tagline = val.to_string(),
             "author" => author = val.to_string(),
             "version" => version = val.to_string(),
+            "min_soberano" => {
+                if !val.is_empty() {
+                    min_soberano = Some(val.to_string());
+                }
+            }
             "base_theme_id" => {
                 if let Ok(id) = val.parse::<u8>() {
                     if (1..=23).contains(&id) {
@@ -759,6 +768,7 @@ pub fn parse_theme_toml(
         tagline,
         author,
         version,
+        min_soberano,
         tags,
         base_theme_id,
         base_preset,
@@ -834,7 +844,35 @@ pub fn load_external_theme_dir(dir: &Path) -> Result<ExternalTheme, String> {
             .map_err(|e| format!("Falha ao ler {}: {e}", sh_path.display()))?;
         validate_shader_glsl(&sh_raw)?;
     }
+    if let Some(ref req) = ext.min_soberano {
+        let cur = env!("CARGO_PKG_VERSION");
+        if semver_lt(cur, req) {
+            eprintln!(
+                "Aviso: tema '{}' recomenda Soberano v{} ou superior (instalado: v{}). Rode soberano-update para todos os recursos.",
+                ext.slug, req, cur
+            );
+        }
+    }
     Ok(ext)
+}
+
+pub fn semver_lt(current: &str, required: &str) -> bool {
+    let parse = |s: &str| -> (u32, u32, u32) {
+        let clean = s.trim().trim_start_matches('v');
+        let mut parts = clean.split('.').map(|p| {
+            p.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u32>()
+                .unwrap_or(0)
+        });
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        )
+    };
+    parse(current) < parse(required)
 }
 
 pub fn list_installed_external_themes() -> Vec<ExternalTheme> {
@@ -858,7 +896,7 @@ pub fn list_installed_external_themes() -> Vec<ExternalTheme> {
             out.push(ext);
         }
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -1378,5 +1416,22 @@ right = ["volume", "systray"]
             hud_mode = "$(whoami)"
         "#;
         assert!(parse_theme_toml("bad-hud", Path::new("/tmp/bad-hud"), bad_hud).is_err());
+    }
+
+    #[test]
+    fn min_soberano_parses_and_compares_semver() {
+        let raw = r#"
+            slug = "future-test"
+            name = "Future"
+            wallpaper = "wallpaper.webp"
+            min_soberano = "2.1.0"
+        "#;
+        let ext = parse_theme_toml("future-test", Path::new("/tmp/future-test"), raw)
+            .expect("valid manifest with min_soberano");
+        assert_eq!(ext.min_soberano.as_deref(), Some("2.1.0"));
+        assert!(semver_lt("1.9.2", "2.0.0"));
+        assert!(semver_lt("2.0.1", "2.1.0"));
+        assert!(!semver_lt("2.0.1", "2.0.0"));
+        assert!(!semver_lt("v2.0.1", "2.0.1"));
     }
 }

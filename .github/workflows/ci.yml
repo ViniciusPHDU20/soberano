@@ -55,12 +55,12 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel pkgconf rust gtk4 gtk4-layer-shell
 
-      - name: Cargo check all 10 native Rust tools
+      - name: Cargo check & test all 15 Rust crates
         run: |
           set -euo pipefail
-          for dir in tools/*-rs; do
+          for dir in tools/*; do
             [ -f "$dir/Cargo.toml" ] || continue
-            echo "::group::cargo check $dir"
-            (cd "$dir" && cargo check --locked || cargo check)
+            echo "::group::cargo check + test $dir"
+            (cd "$dir" && cargo check --locked && cargo test --locked)
             echo "::endgroup::"
           done

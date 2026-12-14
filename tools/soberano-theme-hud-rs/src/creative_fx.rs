@@ -5,7 +5,7 @@ use std::fs;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const PHI: f64 = 1.618_033_988_749_895;
+pub const PHI: f64 = std::f64::consts::GOLDEN_RATIO;
 
 pub fn unix_secs_f64() -> f64 {
     SystemTime::now()
@@ -114,8 +114,6 @@ pub fn format_rate_compact(kbps: f64) -> String {
     };
     if v >= 1024.0 {
         format!("{:.1}M", v / 1024.0)
-    } else if v >= 100.0 {
-        format!("{:.0}K", v)
     } else if v >= 1.0 {
         format!("{:.0}K", v)
     } else {

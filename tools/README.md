@@ -16,9 +16,9 @@ Catorze crates em Rust que substituem shell web, Electron, Qt WebEngine e daemon
 | [`soberano-hardware-menu-rs`](soberano-hardware-menu-rs/README.md) | Popover CPU/RAM/Disco/Top Processos via `/proc` e `statvfs` | Clique CPU/RAM/Disco na barra Wayle | `scripts/soberano-hardware-menu-rs` |
 | [`soberano-wallpaper-watcher-rs`](soberano-wallpaper-watcher-rs/README.md) | Auto-mute de live wallpaper via `.socket.sock`/`.socket2.sock` | `scripts/soberano-livewallpaper.sh` | `scripts/soberano-wallpaper-watcher-rs` |
 | [`soberano-dashboard-rs`](soberano-dashboard-rs/README.md) | Dashboard adaptativo GTK4 que muda layout, estilo e emblema conforme o tema | Clique no emblema do dashboard na barra Wayle | `scripts/soberano-dashboard-rs` |
-| [`soberano-cursors-gen-rs`](soberano-cursors-gen-rs/README.md) | Gerador nativo paralelo (`Cairo` + Deflate `.hlc`) dos 23 cursores | `soberano-theme-rs`, `autostart.lua` e `migrations/0005` | `scripts/soberano-cursors-gen-rs` |
+| [`soberano-cursors-gen-rs`](soberano-cursors-gen-rs/README.md) | Gerador nativo paralelo (`Cairo` + Deflate `.hlc`) dos 28 cursores (23 nativos + 5 da Loja) | `soberano-theme-rs`, `autostart.lua` e `migrations/0005` | `scripts/soberano-cursors-gen-rs` |
 | [`soberano-sysup-rs`](soberano-sysup-rs/README.md) | Central de atualização e compilação nativa opcional (`fast`, `aur`, `source`) | Clique em Updates / `soberano-sysup` | `scripts/soberano-sysup-rs` |
-| [`soberano-theme-style`](soberano-theme-style/README.md) | Biblioteca interna compartilhada de geometria, texturas e tipografia dos 23 temas (zero deps) | Linkada estaticamente nas 6 ferramentas GTK4 | *(crate lib interno)* |
+| [`soberano-theme-style`](soberano-theme-style/README.md) | Biblioteca interna compartilhada de geometria, texturas e tipografia dos 28 temas (zero deps) | Linkada estaticamente nas 7 ferramentas GTK4 | *(crate lib interno)* |
 
 ## Build
 
@@ -33,7 +33,7 @@ O `build.sh` detecta a microarquitetura da CPU, seleciona automaticamente o link
 
 ## Artefato commitado x build local
 
-- O binário versionado em `scripts/` é **portátil** (`x86-64-v2`, sem instruções AVX-512), para que qualquer cliente consiga abrir a ferramenta logo após o `git pull`.
+- O binário versionado em `scripts/` é **portátil** (`x86-64` baseline, sem instruções AVX2/AVX-512), para que qualquer cliente consiga abrir a ferramenta logo após o `git pull`.
 - Quando a máquina compila localmente, o `build.sh` substitui esse arquivo por um binário nativo. O updater trata todos os catorze como `LOCAL_BINARIES`: não sobrescreve, e recompila se o `--version`/execução falhar.
 - O overview é o único com launcher dedicado (`soberano-overview.sh`), porque precisa derrubar daemon obsoleto e, se o artefato não executar (SIGILL/loader), recompilar sozinho.
 

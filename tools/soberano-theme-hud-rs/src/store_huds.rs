@@ -27,6 +27,7 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_text_centered(
     cr: &cairo::Context,
     cx: f64,
@@ -94,6 +95,7 @@ fn draw_text_centered_face(
     cr.new_path();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_text_right(
     cr: &cairo::Context,
     right_x: f64,
@@ -130,6 +132,7 @@ fn draw_text_right(
     cr.new_path();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_sparkline(
     cr: &cairo::Context,
     x: f64,
@@ -195,6 +198,7 @@ fn draw_sparkline(
     let _ = cr.fill();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_radial_gauge(
     cr: &cairo::Context,
     cx: f64,

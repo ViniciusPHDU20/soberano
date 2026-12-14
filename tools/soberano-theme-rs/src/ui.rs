@@ -1051,7 +1051,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let closer = Rc::clone(&close_window);
         btn.connect_clicked(move |_| {
             closer();
-            spawn_self_detached(&[arg.clone()]);
+            spawn_self_detached(std::slice::from_ref(&arg));
         });
 
         let child = gtk4::FlowBoxChild::new();
@@ -1664,8 +1664,9 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         .into_iter()
         .map(|(key, p, _)| (key, p))
         .collect();
+    type ThumbSlotList = RefCell<Option<Rc<RefCell<Vec<(String, Picture)>>>>>;
     thread_local! {
-        static THUMB_SLOTS: RefCell<Option<Rc<RefCell<Vec<(String, Picture)>>>>> = const { RefCell::new(None) };
+        static THUMB_SLOTS: ThumbSlotList = const { RefCell::new(None) };
     }
     THUMB_SLOTS.with(|cell| *cell.borrow_mut() = Some(Rc::clone(&slots_map)));
 
