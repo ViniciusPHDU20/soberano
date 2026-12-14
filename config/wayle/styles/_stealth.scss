@@ -6,9 +6,6 @@
   font-family: var(--font-mono);
 }
 
-.bar.top menubutton.bar-button > button.toggle image {
-  color: color-mix(in srgb, var(--accent) 62%, var(--fg-muted));
-}
 .bar.top menubutton.bar-button:hover > button.toggle {
   background-color: color-mix(in srgb, var(--accent) 14%, transparent);
 }

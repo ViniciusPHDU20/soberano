@@ -838,6 +838,7 @@ if [ "$INSTALL_PROFILE" = "minimal" ]; then
         python
         gtk4
         gtk4-layer-shell
+        adw-gtk-theme
     )
 else
     SYSTEM_STACK=(
@@ -920,6 +921,7 @@ else
         python
         gtk4
         gtk4-layer-shell
+        adw-gtk-theme
     )
 
     # Respect an existing JACK provider (CachyOS ships jack2 by default; requesting
@@ -1180,6 +1182,50 @@ fi
 # 11. Symlinks & Permissions
 info "Vinculando diretórios em ${CONFIG_DIR}..."
 mkdir -p "$CONFIG_DIR" "$CONFIG_DIR/gtk-3.0" "$CONFIG_DIR/gtk-4.0" "$HOME/.local/bin" "$CONFIG_DIR/systemd/user"
+if [ "$DRY_RUN" != true ]; then
+    GTK_THEME_TARGET="Adwaita-dark"
+    if [ -d "/usr/share/themes/adw-gtk3-dark" ] || [ -d "$HOME/.local/share/themes/adw-gtk3-dark" ]; then
+        GTK_THEME_TARGET="adw-gtk3-dark"
+    fi
+    for _gver in gtk-3.0 gtk-4.0; do
+        _gcss="$CONFIG_DIR/$_gver/gtk.css"
+        if [ ! -f "$_gcss" ]; then
+            printf '@import url("colors.css");\n' > "$_gcss"
+        elif ! grep -q 'colors\.css' "$_gcss" 2>/dev/null; then
+            _tmp_gcss="$(mktemp)"
+            printf '@import url("colors.css");\n' > "$_tmp_gcss"
+            cat "$_gcss" >> "$_tmp_gcss"
+            mv -f "$_tmp_gcss" "$_gcss"
+        fi
+        _gini="$CONFIG_DIR/$_gver/settings.ini"
+        if [ ! -f "$_gini" ]; then
+            printf '[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-theme-name=%s\n' "$GTK_THEME_TARGET" > "$_gini"
+        else
+            grep -q '^\[Settings\]' "$_gini" || sed -i '1i [Settings]' "$_gini"
+            if grep -q '^gtk-application-prefer-dark-theme=' "$_gini"; then
+                sed -i 's/^gtk-application-prefer-dark-theme=.*/gtk-application-prefer-dark-theme=1/' "$_gini"
+            else
+                printf 'gtk-application-prefer-dark-theme=1\n' >> "$_gini"
+            fi
+            if grep -q '^gtk-theme-name=' "$_gini"; then
+                sed -i "s/^gtk-theme-name=Adwaita$/gtk-theme-name=${GTK_THEME_TARGET}/" "$_gini"
+                sed -i "s/^gtk-theme-name=$/gtk-theme-name=${GTK_THEME_TARGET}/" "$_gini"
+            else
+                printf 'gtk-theme-name=%s\n' "$GTK_THEME_TARGET" >> "$_gini"
+            fi
+        fi
+    done
+    if command -v gsettings >/dev/null 2>&1; then
+        gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' >/dev/null 2>&1 || true
+        gsettings set org.gnome.desktop.interface gtk-theme "$GTK_THEME_TARGET" >/dev/null 2>&1 || true
+    fi
+    if command -v xdg-mime >/dev/null 2>&1 && [ -f /usr/share/applications/nemo.desktop ]; then
+        _cur_dir_mime="$(xdg-mime query default inode/directory 2>/dev/null || true)"
+        if [ -z "$_cur_dir_mime" ] || [ "$_cur_dir_mime" = "kitty-open.desktop" ]; then
+            xdg-mime default nemo.desktop inode/directory >/dev/null 2>&1 || true
+        fi
+    fi
+fi
 chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-update.sh" "$HOME/.local/bin/soberano-update"
 ln -sfn "$DOTFILES_DIR/scripts/soberano-theme.sh" "$HOME/.local/bin/soberano-theme"

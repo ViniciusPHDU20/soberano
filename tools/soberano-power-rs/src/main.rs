@@ -63,6 +63,14 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("/tmp"))
 }
 
+fn cache_dir() -> PathBuf {
+    env::var("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home_dir().join(".cache"))
+}
+
+const HELPER_HINT: &str = " • Tuning root pendente (rode 1x: soberano-power --install-helper)";
+
 fn profile_state_path() -> PathBuf {
     runtime_dir().join("soberano_power_profile.state")
 }
@@ -158,17 +166,42 @@ fn invoke_hw_privileged(action: HwAction, dry_run: bool) -> bool {
     false
 }
 
-fn live_engine_running() -> bool {
-    run_quiet("systemctl", &["--user", "is-active", "--quiet", "soberano-livewallpaper"])
-        || run_quiet("pidof", &["linux-wallpaperengine"])
-        || run_quiet("pgrep", &["-f", r"(^|/)linux-wallpaperengine([[:space:]]|$)"])
+fn parse_live_state_target(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) || Path::new(trimmed).exists() {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
 }
 
-fn spawn_restore_wallpaper() {
+fn saved_live_wallpaper_target() -> Option<String> {
+    let raw = fs::read_to_string(cache_dir().join("soberano_livewallpaper.state")).ok()?;
+    parse_live_state_target(&raw)
+}
+
+fn spawn_restore_live_wallpaper(target: &str) -> bool {
+    let picker = home_dir().join("dotfiles/scripts/wallpaper-picker-rs");
+    if picker.is_file() {
+        return Command::new(picker)
+            .args(["--live", target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok();
+    }
+    false
+}
+
+fn spawn_restore_static_wallpaper() {
     let picker = home_dir().join("dotfiles/scripts/wallpaper-picker-rs");
     if picker.is_file() {
         let _ = Command::new(picker)
-            .arg("--restore")
+            .arg("--restore-static")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -210,12 +243,17 @@ fn toggle_gamemode(dry_run: bool) {
         let _ = fs::remove_file(&state);
 
         // 1. Restore desktop FIRST — never depends on root privileges.
+        // Preserve active live wallpaper selection (never wipe soberano_livewallpaper.state).
         run_quiet("hyprctl", &["reload"]);
         run_quiet("systemctl", &["--user", "start", "wayle.service"]);
-        run_quiet("systemctl", &["--user", "start", "awww-daemon.service"]);
-        run_quiet("pkill", &["-CONT", "-f", r"(^|/)linux-wallpaperengine([[:space:]]|$)"]);
-        if !live_engine_running() {
-            spawn_restore_wallpaper();
+        let restored_live = if let Some(live_target) = saved_live_wallpaper_target() {
+            spawn_restore_live_wallpaper(&live_target)
+        } else {
+            false
+        };
+        if !restored_live {
+            run_quiet("systemctl", &["--user", "start", "awww-daemon.service"]);
+            spawn_restore_static_wallpaper();
         }
 
         // 2. Restore hardware & kernel VM tuning
@@ -229,9 +267,14 @@ fn toggle_gamemode(dry_run: bool) {
         set_user_powerprofilesctl(pp_target, false);
         set_user_nvidia_powermizer(0, false);
 
-        let mut body = format!("{cpu} & GPU Dinâmicos • Wayle & Wallpaper Restaurados • Efeitos ON");
+        let wall_label = if restored_live {
+            "Wayle & Live Wallpaper Restaurados"
+        } else {
+            "Wayle & Wallpaper Estático Restaurados"
+        };
+        let mut body = format!("{cpu} & GPU Dinâmicos • {wall_label} • Efeitos ON");
         if !hw_ok {
-            body.push_str(" • Tuning root pulado (sem helper/sudo -n)");
+            body.push_str(HELPER_HINT);
         }
 
         // Wayle just started: retry briefly until org.freedesktop.Notifications is up.
@@ -253,9 +296,14 @@ fn toggle_gamemode(dry_run: bool) {
         // 1. Visual & compositor strip FIRST — never depends on root privileges.
         run_quiet("systemctl", &["--user", "stop", "wayle.service"]);
         run_quiet("systemctl", &["--user", "stop", "soberano-wallpaper-watcher"]);
+        run_quiet("systemctl", &["--user", "reset-failed", "soberano-wallpaper-watcher"]);
         run_quiet("systemctl", &["--user", "stop", "soberano-livewallpaper"]);
+        run_quiet("systemctl", &["--user", "reset-failed", "soberano-livewallpaper"]);
         if !run_quiet("killall", &["-9", "linux-wallpaperengine"]) {
             run_quiet("pkill", &["-9", "-f", r"(^|/)linux-wallpaperengine([[:space:]]|$)"]);
+        }
+        if !run_quiet("killall", &["-9", "mpvpaper"]) {
+            run_quiet("pkill", &["-9", "-x", "mpvpaper"]);
         }
         run_quiet("systemctl", &["--user", "stop", "awww-daemon.service"]);
         if !run_quiet("killall", &["-9", "awww-daemon"]) {
@@ -308,7 +356,7 @@ fn toggle_gamemode(dry_run: bool) {
 
         let mut body = format!("{cpu} Performance • Clocks GPU Travados • Wayle OFF • Tearing ON");
         if !hw_ok {
-            body.push_str(" • Tuning root pulado (sem helper/sudo -n)");
+            body.push_str(HELPER_HINT);
         }
         notify("low", "GameMode", "⚡ GameMode: ESCOVAR BIT ATIVADO", &body, false);
     }
@@ -336,7 +384,7 @@ fn apply_eco(dry_run: bool) {
     let cpu = cpu_name();
     let mut body = format!("{cpu} travado a {min_ghz:.2} GHz • GPU Fria / Min TDP • Zero Ruído");
     if !hw_ok {
-        body.push_str(" • Tuning root pulado (sem helper/sudo -n)");
+        body.push_str(HELPER_HINT);
     }
     notify(
         "low",
@@ -358,7 +406,7 @@ fn apply_balanced(dry_run: bool) {
     let cpu = cpu_name();
     let mut body = format!("{cpu} Dinâmico ({min_ghz:.2}–{max_ghz:.2} GHz) • GPU Auto • Desktop Suave");
     if !hw_ok {
-        body.push_str(" • Tuning root pulado (sem helper/sudo -n)");
+        body.push_str(HELPER_HINT);
     }
     notify("normal", "Soberano Power", "⚖️ Perfil: BALANCEADO", &body, dry_run);
 }
@@ -373,7 +421,7 @@ fn apply_compute(dry_run: bool) {
     let threads = cpu_threads();
     let mut body = format!("{threads} Threads em 100% Performance • GPU Desbloqueada • Desktop Ativo");
     if !hw_ok {
-        body.push_str(" • Tuning root pulado (sem helper/sudo -n)");
+        body.push_str(HELPER_HINT);
     }
     notify("normal", "Soberano Power", "⚡ Perfil: COMPUTAÇÃO BRUTA", &body, dry_run);
 }
@@ -665,5 +713,17 @@ mod tests {
         assert!(third.is_some(), "lock must succeed again after drop");
         drop(third);
         let _ = fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn live_state_parser_accepts_existing_path_and_numeric_id_only() {
+        assert_eq!(parse_live_state_target(""), None);
+        assert_eq!(parse_live_state_target("   \n"), None);
+        assert_eq!(
+            parse_live_state_target("3602252450\n"),
+            Some("3602252450".to_string())
+        );
+        assert_eq!(parse_live_state_target("/nonexistent/soberano/live/path"), None);
+        assert_eq!(parse_live_state_target("/tmp"), Some("/tmp".to_string()));
     }
 }

@@ -31,10 +31,6 @@
   transition: background-color 140ms ease, box-shadow 140ms ease;
 }
 
-.bar.bottom menubutton.bar-button > button.toggle image {
-  color: var(--accent);
-}
-
 .bar.bottom menubutton.bar-button:hover > button.toggle {
   background-color: color-mix(in srgb, var(--accent) 18%, transparent);
 }

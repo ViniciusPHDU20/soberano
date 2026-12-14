@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=%h/dotfiles/scripts/soberano-update.sh --background
-TimeoutStartSec=300
+TimeoutStartSec=1200
 StandardOutput=journal
 StandardError=journal
 

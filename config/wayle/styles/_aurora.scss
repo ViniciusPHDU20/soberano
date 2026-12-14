@@ -18,9 +18,6 @@
 .bar.top menubutton.bar-button > button.toggle {
   border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
 }
-.bar.top menubutton.bar-button > button.toggle image {
-  color: var(--accent);
-}
 
 .bar.top #aurora-stage {
   background-color: color-mix(in srgb, var(--bg-base) 56%, transparent);

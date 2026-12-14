@@ -818,6 +818,349 @@ fn detect_wa_video(target: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_video_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "mp4" | "webm" | "mkv" | "mov" | "avi"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn is_static_image_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "bmp"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Pure-CPU average Rec.709 luminance via gdk-pixbuf (no display server required).
+/// Rejects black fade-in frames (mean luma < 4%) that trigger Matugen's #00daf1 fallback.
+pub(crate) fn is_frame_usable(path: &Path) -> bool {
+    let Ok(pb) = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 32, 32, true) else {
+        return false;
+    };
+    let w = pb.width().max(0) as usize;
+    let h = pb.height().max(0) as usize;
+    let n_ch = pb.n_channels().max(0) as usize;
+    let stride = pb.rowstride().max(0) as usize;
+    if w == 0 || h == 0 || n_ch < 3 || stride < w * n_ch {
+        return false;
+    }
+    // SAFETY: gdk_pixbuf owns a contiguous buffer of at least `h * stride` readable bytes.
+    let pixels = unsafe { pb.pixels() };
+    let mut sum = 0.0_f64;
+    let mut count = 0_u64;
+    for y in 0..h {
+        let row_off = y * stride;
+        for x in 0..w {
+            let idx = row_off + x * n_ch;
+            if idx + 2 >= pixels.len() {
+                break;
+            }
+            let r = pixels[idx] as f64 / 255.0;
+            let g = pixels[idx + 1] as f64 / 255.0;
+            let b = pixels[idx + 2] as f64 / 255.0;
+            sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            count += 1;
+        }
+    }
+    count > 0 && (sum / count as f64) >= 0.04
+}
+
+pub(crate) fn is_matugen_black_fallback(json_out: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_out) else {
+        return false;
+    };
+    let primary = val
+        .pointer("/colors/primary/dark/color")
+        .or_else(|| val.pointer("/colors/primary/default/color"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let surface = val
+        .pointer("/colors/surface/dark/color")
+        .or_else(|| val.pointer("/colors/surface/default/color"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    primary.eq_ignore_ascii_case("#00daf1") && surface.eq_ignore_ascii_case("#091517")
+}
+
+fn matugen_would_fallback_black(img: &Path, scheme_arg: &str, contrast: &str) -> bool {
+    let img_str = img.to_string_lossy().into_owned();
+    let Ok(out) = Command::new("matugen")
+        .args([
+            "image",
+            &img_str,
+            "--source-color-index",
+            "0",
+            "-t",
+            scheme_arg,
+            "-m",
+            "dark",
+            "--prefer",
+            "dominant",
+            "--contrast",
+            contrast,
+            "--dry-run",
+            "-j",
+            "hex",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    is_matugen_black_fallback(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub(crate) fn find_live_video_source(target: &Path, wa_video: Option<&Path>) -> Option<PathBuf> {
+    if let Some(v) = wa_video {
+        if v.is_file() {
+            return Some(v.to_path_buf());
+        }
+    }
+    if target.is_file() && is_video_ext(target) {
+        return Some(target.to_path_buf());
+    }
+    if target.is_dir() {
+        if let Some(rel) = read_json_string_field(&target.join("project.json"), "file") {
+            let cand = target.join(rel);
+            if cand.is_file() && is_video_ext(&cand) {
+                return Some(cand);
+            }
+        }
+        if let Ok(entries) = fs::read_dir(target) {
+            let mut vids: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && is_video_ext(p))
+                .collect();
+            vids.sort();
+            if let Some(first) = vids.into_iter().next() {
+                return Some(first);
+            }
+        }
+    }
+    None
+}
+
+fn extract_video_frame(video: &Path, out_png: &Path) -> bool {
+    let vid_s = video.to_string_lossy().into_owned();
+    let out_s = out_png.to_string_lossy().into_owned();
+    if let Some(p) = out_png.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+
+    if command_exists("ffmpeg") {
+        // Try representative timestamps past black fade-ins, then thumbnail filter
+        let attempts: &[&[&str]] = &[
+            &["-y", "-loglevel", "error", "-ss", "5", "-i", &vid_s, "-frames:v", "1", "-vf", "scale=640:-1", &out_s],
+            &["-y", "-loglevel", "error", "-ss", "2", "-i", &vid_s, "-frames:v", "1", "-vf", "scale=640:-1", &out_s],
+            &["-y", "-loglevel", "error", "-i", &vid_s, "-vf", "thumbnail=24,scale=640:-1", "-frames:v", "1", &out_s],
+        ];
+        for args in attempts {
+            let _ = fs::remove_file(out_png);
+            if run_quiet("timeout", &[&["8", "ffmpeg"][..], args].concat()) && is_frame_usable(out_png) {
+                return true;
+            }
+        }
+    }
+
+    if command_exists("ffmpegthumbnailer") {
+        let _ = fs::remove_file(out_png);
+        if run_quiet(
+            "timeout",
+            &["8", "ffmpegthumbnailer", "-i", &vid_s, "-o", &out_s, "-s", "640", "-t", "25%"],
+        ) && is_frame_usable(out_png)
+        {
+            return true;
+        }
+    }
+    let _ = fs::remove_file(out_png);
+    false
+}
+
+fn extract_gif_midframe(gif: &Path, out_png: &Path) -> bool {
+    let gif_s = gif.to_string_lossy().into_owned();
+    let out_s = out_png.to_string_lossy().into_owned();
+    if let Some(p) = out_png.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+
+    if command_exists("ffmpeg") {
+        let _ = fs::remove_file(out_png);
+        if run_quiet(
+            "timeout",
+            &[
+                "6",
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                &gif_s,
+                "-vf",
+                "thumbnail=24,scale=512:-1",
+                "-frames:v",
+                "1",
+                &out_s,
+            ],
+        ) && is_frame_usable(out_png)
+        {
+            return true;
+        }
+    }
+    if command_exists("magick") {
+        let _ = fs::remove_file(out_png);
+        let gif_mid = format!("{gif_s}[50%]");
+        if run_quiet("timeout", &["6", "magick", &gif_mid, &out_s]) && is_frame_usable(out_png) {
+            return true;
+        }
+    }
+    let _ = fs::remove_file(out_png);
+    false
+}
+
+fn extract_scene_screenshot(target: &Path, out_png: &Path) -> bool {
+    if !is_live_engine_installed() || !target.is_dir() {
+        return false;
+    }
+    let has_scene = target.join("scene.pkg").is_file()
+        || target.join("gifscene.pkg").is_file()
+        || target.join("project.json").is_file();
+    if !has_scene {
+        return false;
+    }
+    if let Some(p) = out_png.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    let _ = fs::remove_file(out_png);
+    let out_s = out_png.to_string_lossy().into_owned();
+    let tgt_s = target.to_string_lossy().into_owned();
+    if run_quiet(
+        "timeout",
+        &[
+            "8",
+            "linux-wallpaperengine",
+            "--silent",
+            "--screenshot",
+            &out_s,
+            "--screenshot-delay",
+            "25",
+            &tgt_s,
+        ],
+    ) && is_frame_usable(out_png)
+    {
+        return true;
+    }
+    let _ = fs::remove_file(out_png);
+    false
+}
+
+fn resolve_live_palette_image(
+    target: &Path,
+    wa_video: Option<&Path>,
+    item_id: &str,
+    cache: &Path,
+) -> Option<PathBuf> {
+    let safe_id: String = item_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let cached_frame = cache
+        .join("soberano_thumbnails")
+        .join(format!("palette_{safe_id}.png"));
+
+    // 1. Reuse already-verified extracted real frame
+    if cached_frame.is_file() && is_frame_usable(&cached_frame) {
+        return Some(cached_frame);
+    }
+
+    // 2. Real frame from video source (Workshop mp4/webm or Wallpaper Animator video)
+    if let Some(vid) = find_live_video_source(target, wa_video) {
+        if extract_video_frame(&vid, &cached_frame) {
+            return Some(cached_frame);
+        }
+    }
+
+    // 3. Static full-res image declared in project.json ("file": "bg.jpg")
+    if target.is_dir() {
+        if let Some(rel) = read_json_string_field(&target.join("project.json"), "file") {
+            let cand = target.join(rel);
+            if cand.is_file() && is_static_image_ext(&cand) && is_frame_usable(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+
+    // 4. Rendered real screenshot for Wallpaper Engine scene.pkg / gifscene.pkg
+    if extract_scene_screenshot(target, &cached_frame) {
+        return Some(cached_frame);
+    }
+
+    // 5. High-res static preview images (skipping animated GIFs)
+    let hires_preview = cache
+        .join("soberano_thumbnails")
+        .join(format!("hires_{item_id}.jpg"));
+    if hires_preview.is_file() && is_frame_usable(&hires_preview) {
+        return Some(hires_preview);
+    }
+    if target.is_dir() {
+        for cand in ["thumb.jpg", "image.png", "preview.jpg", "preview.png", "preview.webp"] {
+            let p = target.join(cand);
+            if p.is_file() && is_frame_usable(&p) {
+                return Some(p);
+            }
+        }
+        // 6. Last resort: extract representative non-black mid-frame from preview.gif (never pass raw GIF!)
+        let gif = target.join("preview.gif");
+        if gif.is_file() && extract_gif_midframe(&gif, &cached_frame) {
+            return Some(cached_frame);
+        }
+    } else if target.is_file() {
+        let parent = target.parent().unwrap_or_else(|| Path::new("/"));
+        for cand in ["thumb.jpg", "image.png", "preview.jpg", "preview.png", "preview.webp"] {
+            let p = parent.join(cand);
+            if p.is_file() && is_frame_usable(&p) {
+                return Some(p);
+            }
+        }
+        if is_static_image_ext(target) && is_frame_usable(target) {
+            return Some(target.to_path_buf());
+        }
+    }
+    None
+}
+
+pub fn restore_wallpaper_smart() -> Result<(), String> {
+    let cache = dirs_or_home_cache();
+    let live_state = cache.join("soberano_livewallpaper.state");
+    if let Ok(raw) = fs::read_to_string(&live_state) {
+        let saved = raw.trim();
+        if !saved.is_empty() {
+            let resolved = resolve_live_target(saved);
+            if resolved.exists()
+                && (detect_wa_video(&resolved).is_some() || is_live_engine_installed())
+            {
+                return apply_live_wallpaper(saved);
+            }
+        }
+    }
+    restore_static_wallpaper()
+}
+
 pub fn apply_live_wallpaper(target_arg: &str) -> Result<(), String> {
     let target = resolve_live_target(target_arg);
     let wa_video = detect_wa_video(&target);
@@ -855,43 +1198,12 @@ pub fn apply_live_wallpaper(target_arg: &str) -> Result<(), String> {
     run_quiet("systemctl", &["--user", "stop", "awww-daemon.service"]);
     kill_procs_by_name("awww-daemon", SIGKILL);
 
-    // 2. Locate preview frame & title
+    // 2. Extract real representative frame for palette & title (never raw black-frame preview.gif)
     let item_id = target
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("live");
-    let hires_preview = cache
-        .join("soberano_thumbnails")
-        .join(format!("hires_{item_id}.jpg"));
-
-    let mut preview: Option<PathBuf> = None;
-    if hires_preview.is_file() {
-        preview = Some(hires_preview);
-    } else if target.is_dir() {
-        for cand in [
-            "thumb.jpg",
-            "image.png",
-            "preview.jpg",
-            "preview.png",
-            "preview.webp",
-            "preview.gif",
-        ] {
-            let p = target.join(cand);
-            if p.is_file() {
-                preview = Some(p);
-                break;
-            }
-        }
-    } else if target.is_file() {
-        let parent = target.parent().unwrap_or_else(|| Path::new("/"));
-        if parent.join("thumb.jpg").is_file() {
-            preview = Some(parent.join("thumb.jpg"));
-        } else if parent.join("image.png").is_file() {
-            preview = Some(parent.join("image.png"));
-        } else {
-            preview = Some(target.clone());
-        }
-    }
+    let palette_img = resolve_live_palette_image(&target, wa_video.as_deref(), item_id, &cache);
 
     let mut title = item_id.to_string();
     if target.is_dir() {
@@ -906,7 +1218,7 @@ pub fn apply_live_wallpaper(target_arg: &str) -> Result<(), String> {
         }
     }
 
-    if let Some(ref prev) = preview {
+    if let Some(ref prev) = palette_img {
         if prev.is_file() {
             let scheme = fs::read_to_string(&scheme_file)
                 .ok()
@@ -918,29 +1230,31 @@ pub fn apply_live_wallpaper(target_arg: &str) -> Result<(), String> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "0.0".to_string());
-            kill_procs_by_name("matugen", SIGTERM);
-            let prev_str = prev.to_string_lossy().into_owned();
             let scheme_arg = format!("scheme-{scheme}");
-            run_quiet(
-                "matugen",
-                &[
-                    "image",
-                    &prev_str,
-                    "--source-color-index",
-                    "0",
-                    "-t",
-                    &scheme_arg,
-                    "-m",
-                    "dark",
-                    "--prefer",
-                    "saturation",
-                    "--contrast",
-                    &contrast,
-                ],
-            );
-            update_wayle_config_wallpaper(&dotfiles, prev);
-            run_quiet("timeout", &["2", "wayle", "wallpaper", "set", &prev_str]);
-            refresh_adaptive_shader(&dotfiles);
+            if !matugen_would_fallback_black(prev, &scheme_arg, &contrast) {
+                kill_procs_by_name("matugen", SIGTERM);
+                let prev_str = prev.to_string_lossy().into_owned();
+                run_quiet(
+                    "matugen",
+                    &[
+                        "image",
+                        &prev_str,
+                        "--source-color-index",
+                        "0",
+                        "-t",
+                        &scheme_arg,
+                        "-m",
+                        "dark",
+                        "--prefer",
+                        "dominant",
+                        "--contrast",
+                        &contrast,
+                    ],
+                );
+                update_wayle_config_wallpaper(&dotfiles, prev);
+                run_quiet("timeout", &["2", "wayle", "wallpaper", "set", &prev_str]);
+                refresh_adaptive_shader(&dotfiles);
+            }
         }
     }
 
@@ -1099,10 +1413,10 @@ pub fn stop_live_wallpaper() -> Result<(), String> {
 
     run_quiet("systemctl", &["--user", "start", "awww-daemon.service"]);
 
-    // Restore static wallpaper asynchronously via self `--restore`
+    // Restore static wallpaper asynchronously via self `--restore-static`
     if let Ok(exe) = env::current_exe() {
         let _ = Command::new(exe)
-            .arg("--restore")
+            .arg("--restore-static")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1320,7 +1634,8 @@ fn print_help() {
            wallpaper-picker-rs                      Abre o Soberano Wallpaper Studio (GTK4)\n\
            wallpaper-picker-rs --apply <arquivo>    Aplica wallpaper estático (awww + Wayle + Matugen)\n\
            wallpaper-picker-rs --random             Aplica um wallpaper estático aleatório\n\
-           wallpaper-picker-rs --restore            Restaura o último wallpaper estático salvo\n\
+           wallpaper-picker-rs --restore            Restaura o último wallpaper salvo (live ou estático)\n\
+           wallpaper-picker-rs --restore-static     Força restauração do último wallpaper estático\n\
            wallpaper-picker-rs --fuzzel             Abre seletor rápido de wallpaper estático via Fuzzel\n\
            wallpaper-picker-rs --live [caminho|id]  Aplica live wallpaper (ou abre menu Fuzzel se omitido)\n\
            wallpaper-picker-rs --live-stop          Encerra live wallpaper e restaura awww estático\n\
@@ -1370,7 +1685,8 @@ pub fn try_handle_cli(args: &[String]) -> Option<i32> {
             finish(apply_static_wallpaper(Path::new(path)))
         }
         "--random" => finish(apply_random_wallpaper()),
-        "--restore" => finish(restore_static_wallpaper()),
+        "--restore" => finish(restore_wallpaper_smart()),
+        "--restore-static" => finish(restore_static_wallpaper()),
         "--fuzzel" => finish(fuzzel_static_menu()),
         "--live" => {
             if let Some(target) = args.get(1) {
@@ -1462,5 +1778,30 @@ Sink Input #219
         assert!(next.contains("wallpaper = \"/home/user/dotfiles/wallpapers/New.webp\""));
         assert!(next.contains("cycling = false"));
         assert!(!next.contains("/old/path.png"));
+    }
+
+    #[test]
+    fn matugen_black_fallback_detector_matches_only_fallback_signature() {
+        let black_json = r##"{"colors":{"primary":{"dark":{"color":"#00daf1"}},"surface":{"dark":{"color":"#091517"}}}}"##;
+        let pink_json = r##"{"colors":{"primary":{"dark":{"color":"#ffade0"}},"surface":{"dark":{"color":"#1b1017"}}}}"##;
+        assert!(is_matugen_black_fallback(black_json));
+        assert!(!is_matugen_black_fallback(pink_json));
+        assert!(!is_matugen_black_fallback("not json"));
+    }
+
+    #[test]
+    fn find_live_video_source_resolves_project_json_file() {
+        let dir = env::temp_dir().join(format!("soberano-live-vid-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Comp 1_3_1.mp4"), b"dummy").unwrap();
+        fs::write(
+            dir.join("project.json"),
+            r#"{"title":"Demo","file":"Comp 1_3_1.mp4","type":"video"}"#,
+        )
+        .unwrap();
+        let found = find_live_video_source(&dir, None);
+        assert_eq!(found, Some(dir.join("Comp 1_3_1.mp4")));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

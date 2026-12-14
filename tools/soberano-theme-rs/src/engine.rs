@@ -438,6 +438,57 @@ pub fn apply_shader(shader_name: &str, dotfiles: &Path) -> Result<(), String> {
 // Icon Theme Synchronization
 // ============================================================================
 
+fn ensure_gtk_dark_and_palette() {
+    let gtk_theme = if Path::new("/usr/share/themes/adw-gtk3-dark").is_dir()
+        || home_dir().join(".local/share/themes/adw-gtk3-dark").is_dir()
+    {
+        "adw-gtk3-dark"
+    } else {
+        "Adwaita-dark"
+    };
+
+    for gver in [".config/gtk-3.0", ".config/gtk-4.0"] {
+        let dir = home_dir().join(gver);
+        let css_path = dir.join("gtk.css");
+        let cur_css = fs::read_to_string(&css_path).unwrap_or_default();
+        if !cur_css.contains("colors.css") {
+            let next_css = if cur_css.trim().is_empty() {
+                "@import url(\"colors.css\");\n".to_string()
+            } else {
+                format!("@import url(\"colors.css\");\n{cur_css}")
+            };
+            let _ = write_file_ensuring_dir(&css_path, &next_css);
+        }
+
+        let ini_path = dir.join("settings.ini");
+        let cur_ini = fs::read_to_string(&ini_path).unwrap_or_default();
+        let next_ini = upsert_ini_key(
+            &cur_ini,
+            "gtk-application-prefer-dark-theme",
+            "1",
+            "=",
+            Some("[Settings]"),
+        );
+        let next_ini = upsert_ini_key(
+            &next_ini,
+            "gtk-theme-name",
+            gtk_theme,
+            "=",
+            Some("[Settings]"),
+        );
+        let _ = write_file_ensuring_dir(&ini_path, &next_ini);
+    }
+
+    run_quiet(
+        "gsettings",
+        &["set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"],
+    );
+    run_quiet(
+        "gsettings",
+        &["set", "org.gnome.desktop.interface", "gtk-theme", gtk_theme],
+    );
+}
+
 fn apply_icon_theme(requested: &str, dotfiles: &Path) {
     let mut theme = requested.to_string();
     let exists = |name: &str| {
@@ -452,6 +503,8 @@ fn apply_icon_theme(requested: &str, dotfiles: &Path) {
             }
         }
     }
+
+    ensure_gtk_dark_and_palette();
 
     for gtk_dir in [".config/gtk-3.0/settings.ini", ".config/gtk-4.0/settings.ini"] {
         let p = home_dir().join(gtk_dir);
@@ -755,7 +808,25 @@ pub fn apply_preset(preset: &PresetSpec, notify: bool) -> Result<(), String> {
     }
 
     if notify {
-        let msg = format!("Layout {} — {} sincronizado", preset.id, preset.title);
+        // Track whether user explicitly mixed a different bar layout onto the current theme
+        let active_theme_id = fs::read_to_string(cache_dir().join("soberano_active_theme.txt"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u8>().ok());
+        let custom_flag = cache_dir().join("soberano_theme_custom.txt");
+        let custom_note = active_theme_id
+            .and_then(|tid| crate::specs::THEMES.iter().find(|t| t.id == tid))
+            .filter(|t| t.wayle_preset != preset.id)
+            .map(|t| t.name);
+        let msg = if let Some(tname) = custom_note {
+            let _ = write_file_ensuring_dir(
+                &custom_flag,
+                &format!("theme={tname}\npreset={}\n", preset.id),
+            );
+            format!("Layout {} — {} (custom sobre {tname})", preset.id, preset.title)
+        } else {
+            let _ = fs::remove_file(&custom_flag);
+            format!("Layout {} — {} sincronizado", preset.id, preset.title)
+        };
         run_quiet(
             "notify-send",
             &["-u", "low", "-a", "Soberano", "󰕮 Wayle & Hyprland", &msg],
@@ -895,6 +966,7 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
     let ui_style = soberano_theme_style::ThemeUiStyle::for_theme(theme.id);
     sync_theme_typography(ui_style.font_family, &dotfiles);
 
+    let _ = fs::remove_file(cache.join("soberano_theme_custom.txt"));
     println!(":: Aplicando Tema Soberano: {}", theme.name);
 
     // 0. Sound chime + icon theme + dual Hyprcursor/Xcursor pack

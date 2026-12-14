@@ -17,9 +17,6 @@
 .bar.top menubutton.bar-button > button.toggle {
   border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
 }
-.bar.top menubutton.bar-button > button.toggle image {
-  color: var(--accent);
-}
 .bar.top menubutton.bar-button:hover > button.toggle {
   background-color: color-mix(in srgb, var(--accent) 22%, transparent);
 }

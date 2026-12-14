@@ -9,9 +9,6 @@
   background-color: color-mix(in srgb, var(--accent) 22%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
 }
-.bar.top menubutton.bar-button.block-prefix .icon-container image {
-  color: var(--accent);
-}
 .bar.top .workspaces {
   border-radius: 999px;
 }

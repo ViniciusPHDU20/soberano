@@ -10,9 +10,6 @@
   background-color: color-mix(in srgb, var(--accent) 18%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
 }
-.bar.top menubutton.bar-button.block-prefix .icon-container image {
-  color: var(--accent);
-}
 .bar.top menubutton.bar-button > button.toggle {
   border: 1px solid color-mix(in srgb, var(--border-subtle) 75%, transparent);
 }

@@ -221,6 +221,182 @@ reexec_if_updater_changed() {
     exec bash "$SCRIPT_PATH" "${args[@]}"
 }
 
+# Garante que apps GTK3/GTK4 (ex.: Nemo) sigam o modo escuro + paleta Matugen
+# e que "Abrir pasta" use o gerenciador de arquivos (e não o terminal Kitty).
+ensure_gtk_and_mime_defaults() {
+    mkdir -p "$CONFIG_DIR/gtk-3.0" "$CONFIG_DIR/gtk-4.0" 2>/dev/null || true
+
+    local gtk_theme="Adwaita-dark"
+    if [ -d "/usr/share/themes/adw-gtk3-dark" ] || [ -d "$HOME/.local/share/themes/adw-gtk3-dark" ]; then
+        gtk_theme="adw-gtk3-dark"
+    fi
+
+    for gver in gtk-3.0 gtk-4.0; do
+        local gcss="$CONFIG_DIR/$gver/gtk.css"
+        if [ ! -f "$gcss" ]; then
+            printf '@import url("colors.css");\n' > "$gcss"
+        elif ! grep -q 'colors\.css' "$gcss" 2>/dev/null; then
+            local tmp_css
+            tmp_css="$(mktemp)"
+            printf '@import url("colors.css");\n' > "$tmp_css"
+            cat "$gcss" >> "$tmp_css"
+            mv -f "$tmp_css" "$gcss"
+        fi
+
+        local gini="$CONFIG_DIR/$gver/settings.ini"
+        if [ ! -f "$gini" ]; then
+            printf '[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-theme-name=%s\n' "$gtk_theme" > "$gini"
+        else
+            grep -q '^\[Settings\]' "$gini" || sed -i '1i [Settings]' "$gini"
+            if grep -q '^gtk-application-prefer-dark-theme=' "$gini"; then
+                sed -i 's/^gtk-application-prefer-dark-theme=.*/gtk-application-prefer-dark-theme=1/' "$gini"
+            else
+                printf 'gtk-application-prefer-dark-theme=1\n' >> "$gini"
+            fi
+            if grep -q '^gtk-theme-name=' "$gini"; then
+                # Atualiza apenas se estava no Adwaita claro padrão ou vazio
+                sed -i "s/^gtk-theme-name=Adwaita$/gtk-theme-name=${gtk_theme}/" "$gini"
+                sed -i "s/^gtk-theme-name=$/gtk-theme-name=${gtk_theme}/" "$gini"
+            else
+                printf 'gtk-theme-name=%s\n' "$gtk_theme" >> "$gini"
+            fi
+        fi
+    done
+
+    if command -v gsettings >/dev/null 2>&1; then
+        gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' >/dev/null 2>&1 || true
+        local cur_gt
+        cur_gt="$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null | tr -d "'" || true)"
+        if [ -z "$cur_gt" ] || [ "$cur_gt" = "Adwaita" ] || [ "$cur_gt" = "Adwaita-dark" -a "$gtk_theme" = "adw-gtk3-dark" ]; then
+            gsettings set org.gnome.desktop.interface gtk-theme "$gtk_theme" >/dev/null 2>&1 || true
+        fi
+    fi
+
+    if command -v xdg-mime >/dev/null 2>&1 && [ -f /usr/share/applications/nemo.desktop ]; then
+        local cur_mime
+        cur_mime="$(xdg-mime query default inode/directory 2>/dev/null || true)"
+        if [ -z "$cur_mime" ] || [ "$cur_mime" = "kitty-open.desktop" ]; then
+            xdg-mime default nemo.desktop inode/directory >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+# Avisa uma única vez se o helper privilegiado de energia ainda não foi instalado
+# (comum em máquinas atualizadas via soberano-update a partir de v2.0.x).
+check_power_helper_notice() {
+    [ -x "$DOTFILES_DIR/scripts/soberano-power-rs" ] || return 0
+    local helper="/usr/local/libexec/soberano-power-helper"
+    if [ -x "$helper" ] && timeout 2 sudo -n -l "$helper" --apply-hw balanced >/dev/null 2>&1; then
+        return 0
+    fi
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    local marker="$STATE_DIR/power-helper-notice-rev"
+    local cur_rev
+    cur_rev="$(git -C "$DOTFILES_DIR" rev-parse --short HEAD 2>/dev/null || echo 'v2')"
+    if [ -f "$marker" ] && [ "$(cat "$marker" 2>/dev/null)" = "$cur_rev" ]; then
+        return 0
+    fi
+    printf '%s\n' "$cur_rev" > "$marker"
+    if [ "$IS_TTY" = true ]; then
+        printf ':: Dica GameMode/Energia: rode 1x "soberano-power --install-helper" para ativar o tuning root sem pedir senha novamente.\n'
+    else
+        notify "GameMode / Energia (1 passo pendente)" \
+            "Rode uma única vez no terminal: soberano-power --install-helper (pede senha só 1x para liberar CPU/GPU sem senha no GameMode)." \
+            "normal"
+    fi
+}
+
+sync_symlinks_and_units() {
+    mkdir -p "$CONFIG_DIR" "$CONFIG_DIR/systemd/user" "$HOME/.local/bin"
+    chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
+
+    # Ensure all config subdirectories are linked into ~/.config
+    local configs=(hypr wayle matugen fuzzel kitty btop fastfetch fish swappy)
+    for dir in "${configs[@]}"; do
+        [ -d "$DOTFILES_DIR/config/$dir" ] || continue
+        local target="${CONFIG_DIR}/${dir}"
+        if [ -L "$target" ]; then
+            if [ "$(readlink -f "$target" 2>/dev/null || true)" != "$(readlink -f "$DOTFILES_DIR/config/$dir")" ]; then
+                ln -sfnT "$DOTFILES_DIR/config/$dir" "$target"
+            fi
+        elif [ ! -e "$target" ]; then
+            ln -sfnT "$DOTFILES_DIR/config/$dir" "$target"
+        fi
+    done
+
+    # Solta links que apontavam para diretórios ou scripts removidos do repo
+    # (ex.: ~/.config/quickshell ou scripts antigos em ~/.local/bin).
+    for dir in "$CONFIG_DIR" "$HOME/.local/bin"; do
+        [ -d "$dir" ] || continue
+        for link in "$dir"/*; do
+            [ -L "$link" ] || continue
+            [ -e "$link" ] && continue
+            case "$(readlink "$link" 2>/dev/null || true)" in
+                "$DOTFILES_DIR"/*) rm -f "$link" ;;
+            esac
+        done
+    done
+
+    # Ensure CLI & binary symlinks in ~/.local/bin stay current
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-update.sh" "$HOME/.local/bin/soberano-update"
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-theme.sh" "$HOME/.local/bin/soberano-theme"
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-sound-ctl.sh" "$HOME/.local/bin/soberano-sounds" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-power-profile.sh" "$HOME/.local/bin/soberano-power-profile"
+    ln -sfn "$DOTFILES_DIR/scripts/display-picker-rs" "$HOME/.local/bin/display-picker-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/display-picker-rs" "$HOME/.local/bin/soberano-monitors" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/display-picker-rs" "$HOME/.local/bin/monitor-select" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/wallpaper-picker-rs" "$HOME/.local/bin/wallpaper-picker-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-cockpit-bar-rs" "$HOME/.local/bin/soberano-cockpit-bar-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-draft-ruler-rs" "$HOME/.local/bin/soberano-draft-ruler-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-theme-hud-rs" "$HOME/.local/bin/soberano-theme-hud-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-theme-rs" "$HOME/.local/bin/soberano-theme-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-keybinds-rs" "$HOME/.local/bin/soberano-keybinds-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-hardware-menu-rs" "$HOME/.local/bin/soberano-hardware-menu-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-wallpaper-watcher-rs" "$HOME/.local/bin/soberano-wallpaper-watcher-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-dashboard-rs" "$HOME/.local/bin/soberano-dashboard-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-dashboard-rs" "$HOME/.local/bin/soberano-dashboard" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-cursors-gen-rs" "$HOME/.local/bin/soberano-cursors-gen-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-rs" "$HOME/.local/bin/soberano-sysup-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-rs" "$HOME/.local/bin/soberano-sysup" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" "$HOME/.local/bin/soberano-sysup-run" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-overview.sh" "$HOME/.local/bin/soberano-overview" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-quickshell.sh" "$HOME/.local/bin/soberano-cleanup-quickshell" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-migrate.sh" "$HOME/.local/bin/soberano-migrate" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-livewallpaper.sh" "$HOME/.local/bin/soberano-livewallpaper" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-livewallpaper.sh" "$HOME/.local/bin/livewallpaper" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-hardware-menu-rs" "$HOME/.local/bin/soberano-hardware-menu" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/soberano-screenshot" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/screenshot" 2>/dev/null || true
+
+    # Sync updated systemd user units (including drop-ins like wayle.service.d/*.conf)
+    local unit_updated=false
+    if [ -d "$DOTFILES_DIR/config/systemd/user" ]; then
+        while IFS= read -r -d '' unit; do
+            local rel_unit="${unit#"$DOTFILES_DIR/config/systemd/user/"}"
+            local dst="$CONFIG_DIR/systemd/user/$rel_unit"
+            local tmp_unit
+            tmp_unit="$(mktemp)"
+            sed "s|%h/dotfiles|${DOTFILES_DIR}|g" "$unit" > "$tmp_unit"
+            mkdir -p "$(dirname "$dst")"
+            if [ ! -f "$dst" ] || ! cmp -s "$tmp_unit" "$dst"; then
+                cp -f "$tmp_unit" "$dst"
+                unit_updated=true
+            fi
+            rm -f "$tmp_unit"
+        done < <(find "$DOTFILES_DIR/config/systemd/user" -type f -print0)
+    fi
+
+    if [ "$unit_updated" = true ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload 2>/dev/null || true
+    fi
+
+    ensure_gtk_and_mime_defaults
+}
+
 # Single-instance lock (prevents systemd timer / Wayle click / CLI collisions)
 LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/soberano-update.lock"
 exec 9>"$LOCK_FILE"
@@ -278,9 +454,12 @@ if [ "$RESUME" = false ]; then
 
     if [ "$BEHIND" -eq 0 ]; then
         SHORT_LOCAL=$(git rev-parse --short HEAD 2>/dev/null || echo "ok")
-        notify "Soberano" "✓ Seu sistema já está na versão mais recente (${SHORT_LOCAL})." "low"
+        # Auto-recuperação barata e idempotente caso um update anterior tenha sido interrompido
+        sync_symlinks_and_units
         run_migrations
         offer_quickshell_retirement
+        check_power_helper_notice
+        notify "Soberano" "✓ Seu sistema já está na versão mais recente (${SHORT_LOCAL})." "low"
         exit 0
     fi
 fi
@@ -429,92 +608,6 @@ restore_runtime_backups() {
     done
 }
 
-sync_symlinks_and_units() {
-    mkdir -p "$CONFIG_DIR" "$CONFIG_DIR/systemd/user" "$HOME/.local/bin"
-
-    # Ensure all config subdirectories are linked into ~/.config
-    local configs=(hypr wayle matugen fuzzel kitty btop fastfetch fish swappy)
-    for dir in "${configs[@]}"; do
-        [ -d "$DOTFILES_DIR/config/$dir" ] || continue
-        local target="${CONFIG_DIR}/${dir}"
-        if [ -L "$target" ]; then
-            if [ "$(readlink -f "$target" 2>/dev/null || true)" != "$(readlink -f "$DOTFILES_DIR/config/$dir")" ]; then
-                ln -sfnT "$DOTFILES_DIR/config/$dir" "$target"
-            fi
-        elif [ ! -e "$target" ]; then
-            ln -sfnT "$DOTFILES_DIR/config/$dir" "$target"
-        fi
-    done
-
-    # Solta links que apontavam para diretórios ou scripts removidos do repo
-    # (ex.: ~/.config/quickshell ou scripts antigos em ~/.local/bin).
-    for dir in "$CONFIG_DIR" "$HOME/.local/bin"; do
-        [ -d "$dir" ] || continue
-        for link in "$dir"/*; do
-            [ -L "$link" ] || continue
-            [ -e "$link" ] && continue
-            case "$(readlink "$link" 2>/dev/null || true)" in
-                "$DOTFILES_DIR"/*) rm -f "$link" ;;
-            esac
-        done
-    done
-
-    # Ensure CLI & binary symlinks in ~/.local/bin stay current
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-update.sh" "$HOME/.local/bin/soberano-update"
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-theme.sh" "$HOME/.local/bin/soberano-theme"
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-sound-ctl.sh" "$HOME/.local/bin/soberano-sounds" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-power-profile.sh" "$HOME/.local/bin/soberano-power-profile"
-    ln -sfn "$DOTFILES_DIR/scripts/display-picker-rs" "$HOME/.local/bin/display-picker-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/display-picker-rs" "$HOME/.local/bin/soberano-monitors" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/display-picker-rs" "$HOME/.local/bin/monitor-select" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/wallpaper-picker-rs" "$HOME/.local/bin/wallpaper-picker-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-cockpit-bar-rs" "$HOME/.local/bin/soberano-cockpit-bar-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-draft-ruler-rs" "$HOME/.local/bin/soberano-draft-ruler-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-theme-hud-rs" "$HOME/.local/bin/soberano-theme-hud-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-theme-rs" "$HOME/.local/bin/soberano-theme-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-keybinds-rs" "$HOME/.local/bin/soberano-keybinds-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-hardware-menu-rs" "$HOME/.local/bin/soberano-hardware-menu-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-wallpaper-watcher-rs" "$HOME/.local/bin/soberano-wallpaper-watcher-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-dashboard-rs" "$HOME/.local/bin/soberano-dashboard-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-dashboard-rs" "$HOME/.local/bin/soberano-dashboard" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-cursors-gen-rs" "$HOME/.local/bin/soberano-cursors-gen-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-rs" "$HOME/.local/bin/soberano-sysup-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-rs" "$HOME/.local/bin/soberano-sysup" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" "$HOME/.local/bin/soberano-sysup-run" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-overview.sh" "$HOME/.local/bin/soberano-overview" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-quickshell.sh" "$HOME/.local/bin/soberano-cleanup-quickshell" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-migrate.sh" "$HOME/.local/bin/soberano-migrate" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-livewallpaper.sh" "$HOME/.local/bin/soberano-livewallpaper" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-livewallpaper.sh" "$HOME/.local/bin/livewallpaper" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-hardware-menu-rs" "$HOME/.local/bin/soberano-hardware-menu" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/soberano-screenshot" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/screenshot" 2>/dev/null || true
-
-    # Sync updated systemd user units (including drop-ins like wayle.service.d/*.conf)
-    local unit_updated=false
-    if [ -d "$DOTFILES_DIR/config/systemd/user" ]; then
-        while IFS= read -r -d '' unit; do
-            local rel_unit="${unit#"$DOTFILES_DIR/config/systemd/user/"}"
-            local dst="$CONFIG_DIR/systemd/user/$rel_unit"
-            local tmp_unit="$BACKUP_DIR/unit_$(echo "$rel_unit" | tr '/' '_')"
-            sed "s|%h/dotfiles|${DOTFILES_DIR}|g" "$unit" > "$tmp_unit"
-            mkdir -p "$(dirname "$dst")"
-            if [ ! -f "$dst" ] || ! cmp -s "$tmp_unit" "$dst"; then
-                cp -f "$tmp_unit" "$dst"
-                unit_updated=true
-            fi
-        done < <(find "$DOTFILES_DIR/config/systemd/user" -type f -print0)
-    fi
-
-    if [ "$unit_updated" = true ] && command -v systemctl >/dev/null 2>&1; then
-        systemctl --user daemon-reload 2>/dev/null || true
-    fi
-}
-
 # 4. Pull Upstream Updates
 # A cauda pós-pull vive em post_pull(), definida abaixo: o caminho de re-exec
 # (updater novo chegou no pull) e o caminho normal chamam a mesma sequência.
@@ -522,6 +615,16 @@ sync_symlinks_and_units() {
 post_pull() {
     # Fix permissions
     chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
+
+    # Respeita o perfil escolhido na instalação (binary vs source).
+    # Em modo binary, binários pré-compilados recém-puxados no git pull que já
+    # passam no teste --help (0 AVX-512 / sem SIGILL) não precisam ser recompilados.
+    local build_mode="binary"
+    if [ -f "$CONFIG_DIR/soberano/build-profile.env" ]; then
+        local bm_line
+        bm_line="$(grep -m1 '^BUILD_MODE=' "$CONFIG_DIR/soberano/build-profile.env" 2>/dev/null | cut -d= -f2 | tr -d '"' || true)"
+        [ "$bm_line" = "source" ] && build_mode="source"
+    fi
 
     # 1. Selectively compile changed/missing/broken Rust crates FIRST so newly linked
     # tools and preset HUD daemons already run native code before restarting desktop UI.
@@ -534,12 +637,29 @@ post_pull() {
         else
             rc=127
         fi
+        _bin_broken=false
+        if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -eq 132 ] || [ "$rc" -eq 139 ]; then
+            _bin_broken=true
+        fi
         _needs_theme_style=false
         if grep -q 'soberano-theme-style' "$DOTFILES_DIR/tools/$crate/Cargo.toml" 2>/dev/null && printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/soberano-theme-style/"; then
             _needs_theme_style=true
         fi
-        if printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/$crate/" || [ "$_needs_theme_style" = true ] || [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -eq 132 ] || [ "$rc" -eq 139 ]; then
+        _src_changed=false
+        if printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/$crate/" || [ "$_needs_theme_style" = true ]; then
+            _src_changed=true
+        fi
+        _prebuilt_arrived=false
+        if printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/$crate$"; then
+            _prebuilt_arrived=true
+        fi
+
+        if [ "$_bin_broken" = true ]; then
             CRATES_TO_BUILD+=("$crate")
+        elif [ "$_src_changed" = true ]; then
+            if [ "$build_mode" = "source" ] || [ "$_prebuilt_arrived" = false ]; then
+                CRATES_TO_BUILD+=("$crate")
+            fi
         fi
     done
 
@@ -655,6 +775,7 @@ post_pull() {
 
     run_migrations
     offer_quickshell_retirement
+    check_power_helper_notice
 
     NEW_REV=$(git rev-parse --short HEAD 2>/dev/null || echo "revisão recente")
     if [ "$STASH_CONFLICT" = true ]; then

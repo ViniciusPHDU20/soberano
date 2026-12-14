@@ -17,9 +17,6 @@
   padding: 2px 10px 4px 10px;
 }
 
-.bar.top menubutton.bar-button > button.toggle image {
-  color: var(--accent);
-}
 .bar.top menubutton.bar-button:hover > button.toggle {
   background-color: color-mix(in srgb, var(--accent) 18%, transparent);
 }

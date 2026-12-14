@@ -725,6 +725,14 @@ fi
 if [ "$store_ok" -ne 1 ]; then
     bad=1
 fi
+# Visual verification capture: Theme 3 (Velvet / Preset 1 Pilula) + Nemo GTK3 dark check
+systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-theme.sh 3 >/dev/null 2>&1 || true
+sleep 1.4
+setsid -f nemo ~/dotfiles >/dev/null 2>&1 || true
+sleep 1.8
+grim /tmp/qa-shots/nemo-wayle-velvet.png 2>/dev/null || true
+pkill -x nemo 2>/dev/null || true
+sleep 0.3
 exit $bad
 REMOTE_SH
 ) && {
@@ -856,18 +864,32 @@ if [ -n "$hud_pid" ]; then
     hud_gpu_fds=$(ls -l "/proc/$hud_pid/fd" 2>/dev/null | grep -icE "nvidia|dri/render|dma_buf" || true)
 fi
 
-printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM_OFF(swap=%s wayle=%s stuck=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s HUD_GPU_FDS=%s IPC=(%s)\n" \
+# 6. Verify autoupdate TimeoutStartSec >= 900, GTK3/GTK4 dark + Matugen import, and Nemo MIME default
+au_timeout=$(grep -m1 "^TimeoutStartSec=" ~/.config/systemd/user/soberano-autoupdate.service 2>/dev/null | cut -d= -f2 || echo 0)
+gtk_ok=0
+if grep -q "colors\.css" ~/.config/gtk-3.0/gtk.css 2>/dev/null \
+    && grep -q "colors\.css" ~/.config/gtk-4.0/gtk.css 2>/dev/null \
+    && grep -q "theme_bg_color" ~/.config/gtk-3.0/colors.css 2>/dev/null \
+    && grep -q "gtk-application-prefer-dark-theme=1" ~/.config/gtk-3.0/settings.ini 2>/dev/null \
+    && grep -q "adw-gtk3-dark" ~/.config/gtk-3.0/settings.ini 2>/dev/null; then
+    gtk_ok=1
+fi
+dir_mime=$(xdg-mime query default inode/directory 2>/dev/null || echo NONE)
+
+printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM_OFF(swap=%s wayle=%s stuck=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s HUD_GPU_FDS=%s AU_TO=%s GTK_DARK=%s MIME=%s IPC=(%s)\n" \
     "$generic_sudo_rc" "$bad_rc" \
     "$gm_on_state" "$gm_on_swap" "$gm_on_wayle" "$gm_on_stuck" \
     "$gm_off_swap" "$gm_off_wayle" "$gm_off_stuck" \
-    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt" "$snd_log_ok" "$hud_gpu_fds" "$ipc_bench"
+    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt" "$snd_log_ok" "$hud_gpu_fds" "$au_timeout" "$gtk_ok" "$dir_mime" "$ipc_bench"
 
 [ "$generic_sudo_rc" -ne 0 ] && [ "$bad_rc" -ne 0 ] \
     && [ "$gm_on_state" = "1" ] && [ "$gm_on_swap" = "10" ] && [ "$gm_on_wayle" != "active" ] && [ "$gm_on_stuck" = "0" ] \
     && [ "$gm_off_swap" = "60" ] && [ "$gm_off_wayle" = "active" ] && [ "$gm_off_stuck" = "0" ] \
     && [ "$sh_v" = "vibrance" ] && [ "$sh_off" = "off" ] && [ "$sh_back" = "vibrance" ] \
     && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" = "10" ] \
-    && [ "$snd_log_ok" = "1" ] && [ "$hud_gpu_fds" = "0" ] && echo "$ipc_bench" | grep -q "mediana"
+    && [ "$snd_log_ok" = "1" ] && [ "$hud_gpu_fds" = "0" ] \
+    && [ "${au_timeout:-0}" -ge 900 ] && [ "$gtk_ok" = "1" ] && [ "$dir_mime" = "nemo.desktop" ] \
+    && echo "$ipc_bench" | grep -q "mediana"
 ' 2>&1) && {
     printf "%s\n" "$TOOLS_REPORT"
     pass "Rust power-helper (sem NOPASSWD:ALL), GameMode, shader-manager, livewallpaper e sounds-gen-rs validados ao vivo"

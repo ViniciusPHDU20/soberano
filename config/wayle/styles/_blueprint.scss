@@ -65,10 +65,6 @@
   letter-spacing: 0.04em;
 }
 
-.bar.bottom menubutton.bar-button > button.toggle image {
-  color: var(--accent);
-}
-
 // ----------------------------------------------------------------- Index -----
 .bar.bottom menubutton.bp-compass > button.toggle {
   background-color: color-mix(in srgb, var(--accent) 14%, transparent);
