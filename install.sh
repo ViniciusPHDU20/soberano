@@ -435,7 +435,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
             --radiolist \
 "Escolha o tamanho do sistema e o quanto compilar localmente para $CPU_ARCH (-j$SAFE_JOBS):" \
             16 78 4 \
-            "FULL_BIN"    "Completo + Rápido (Stack total • pacotes repo/AUR + 10 tools Rust locais)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
+            "FULL_BIN"    "Completo + Rápido (Stack total • pacotes repo/AUR + 16 tools Rust portáteis)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
             "FULL_SRC"    "Completo + Compilado (Compila Wayle, Matugen, Hyprland/core e Rust na CPU)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "source" ] && echo "on" || echo "off")" \
             "MINIMAL_BIN" "Minimal Enxuto (~500MB menor • núcleo Hyprland + Wayle + Rust rápido)" "$([ "$INSTALL_PROFILE" = "minimal" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
             "MINIMAL_SRC" "Minimal + Compilado (Enxuto ao extremo e 100% compilado na sua máquina)" "$([ "$INSTALL_PROFILE" = "minimal" ] && [ "$BUILD_MODE" = "source" ] && echo "on" || echo "off")" \
@@ -1149,8 +1149,8 @@ if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
         info "Compilando suíte nativa de ferramentas Rust otimizadas para o processador do cliente ($CPU_ARCH)..."
         bash "$DOTFILES_DIR/tools/build.sh" --force --clean || warn "Compilação de ferramentas retornou aviso, utilizando binários existentes."
     else
-        info "Verificando ferramentas Rust nativas (recompilando apenas se necessário para esta CPU)..."
-        bash "$DOTFILES_DIR/tools/build.sh" --if-stale --clean || warn "Verificação de ferramentas retornou aviso, utilizando binários existentes."
+        info "Verificando ferramentas Rust portáteis (recompilando apenas se incompatível com esta CPU/arquitetura)..."
+        bash "$DOTFILES_DIR/tools/build.sh" --if-broken --clean || warn "Verificação de ferramentas retornou aviso, utilizando binários existentes."
     fi
 fi
 
@@ -1264,7 +1264,7 @@ for bin_name in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs so
     if [ -x "$bin_path" ]; then
         rc=0
         WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$bin_path" --help >/dev/null 2>&1 || rc=$?
-        if [ $rc -eq 132 ] || [ $rc -eq 139 ] || [ $rc -eq 127 ]; then
+        if [ $rc -eq 126 ] || [ $rc -eq 127 ] || [ $rc -eq 132 ] || [ $rc -eq 139 ]; then
             warn "Binário $bin_name é incompatível com as instruções da CPU atual (exit $rc)."
             warn "Recomenda-se compilar com 'cargo build --release' caso utilize uma CPU legada sem suporte a AVX2."
         fi

@@ -29,6 +29,13 @@ fn main() -> glib::ExitCode {
         println!("soberano-cockpit-bar-rs");
         return glib::ExitCode::SUCCESS;
     }
+    // Thin 2D status strip + Cairo gauges: skip NVIDIA/AMD/Intel Vulkan & GL driver stacks.
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        std::env::set_var("GSK_RENDERER", "cairo");
+    }
+    if std::env::var_os("GDK_DISABLE").is_none() {
+        std::env::set_var("GDK_DISABLE", "vulkan,gl,dmabuf");
+    }
     let app = Application::builder().application_id(APP_ID).build();
 
     app.connect_activate(build_ui);

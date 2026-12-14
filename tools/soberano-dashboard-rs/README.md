@@ -1,9 +1,9 @@
 # soberano-dashboard-rs
 
-Native Rust + GTK4 + `gtk4-layer-shell` adaptive Dashboard menu for Soberano Linux (`left-click` on the Wayle dashboard module).
+Native Rust + GTK4 + `gtk4-layer-shell` adaptive Dashboard menu for **Soberano** (`left-click` on the Wayle dashboard module).
 
 ## Features
-- Adapts internal layout, border geometry, transparency, typography, emblem icon and badge header to the active Soberano theme (`1..15`)
+- Adapts internal layout, border geometry, transparency, typography, emblem icon and badge header to the active Soberano theme (`1..23` + GitHub Store external themes)
 - Automatically anchors below, above, or beside the active Wayle bar preset (`top`, `bottom`, `left`, `dock`, `notch`, `cockpit`)
 - Direct quick-launchers (Themes, Wallpapers, Keybinds, Monitors, Shaders, Power Profile, Game Mode, UI Sounds)
 - Live PipeWire volume slider (`wpctl`), MPRIS media controls (`playerctl`), `/proc` telemetry, and session power bar (`Lock`, `Logout`, `Reboot`, `Poweroff`)

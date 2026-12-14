@@ -1,13 +1,14 @@
 //! Soberano Native Interactive Sound Daemon (`soberano-soundd-rs`)
 //!
-//! Drop-in Rust replacement for `soberano-soundd.py`:
-//! - Direct Unix socket queries to Hyprland `.socket.sock` (no hyprctl fork/exec)
+//! Pure-Rust event-driven interactive sound daemon:
+//! - Event-push via Hyprland `.socket2.sock` (0 wakeups/s in idle, <1 ms reaction)
+//! - Direct Unix socket `.socket.sock` fullscreen guard (no hyprctl fork/exec)
 //! - In-memory state, config, theme resolution, fullscreen guard, and debounce
 //! - Single-instance `flock` on `$XDG_RUNTIME_DIR/soberano-sound/daemon.lock`
 //!   (100% compatible with `soberano-sound-ctl.sh status`)
 //! - D-Bus notification monitor thread (`org.freedesktop.Notifications.Notify`)
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -19,7 +20,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MIN_GAP: Duration = Duration::from_millis(60);
 const NOTIFY_MIN_GAP: Duration = Duration::from_millis(250);
 const DEFAULT_DEBOUNCE_MS: u64 = 110;
@@ -189,6 +189,12 @@ impl SharedState {
 
         *self.sock_cache.lock().unwrap() = best.clone();
         best
+    }
+
+    fn find_socket2(&self) -> Option<PathBuf> {
+        let sock1 = self.find_socket()?;
+        let sock2 = sock1.parent()?.join(".socket2.sock");
+        sock2.exists().then_some(sock2)
     }
 
     fn query_hypr(&self, cmd: &str) -> Option<serde_json::Value> {
@@ -413,65 +419,98 @@ fn play_audio_file(sound: &str, vol_str: &str, volume: f32) {
         .status();
 }
 
-fn snapshot(state: &SharedState) -> Option<(HashSet<String>, Option<i64>)> {
-    let clients = state.query_hypr("clients")?;
-    let arr = clients.as_array()?;
-    let mut addrs = HashSet::with_capacity(arr.len());
-    for c in arr {
-        if let Some(a) = c.get("address").and_then(|v| v.as_str()) {
-            addrs.insert(a.to_string());
-        }
+fn classify_hypr_event(line: &str) -> Option<&'static str> {
+    if line.starts_with("openwindow>>") {
+        Some("open")
+    } else if line.starts_with("closewindow>>") {
+        Some("close")
+    } else if line.starts_with("workspace>>") {
+        // Ignore workspacev2>> which Hyprland emits right after workspace>> for the same switch.
+        Some("workspace")
+    } else if line.starts_with("urgent>>") {
+        Some("error")
+    } else {
+        None
     }
-    let ws_id = state
-        .query_hypr("activeworkspace")
-        .and_then(|w| w.get("id").and_then(|v| v.as_i64()));
-    Some((addrs, ws_id))
 }
 
 fn watch_windows(state: Arc<SharedState>) {
-    let (mut prev_addr, mut prev_ws) = loop {
-        if let Some(snap) = snapshot(&state) {
-            break snap;
-        }
-        thread::sleep(Duration::from_secs(1));
-    };
-
-    state.log(&format!(
-        "baseline {} janelas, workspace {:?}",
-        prev_addr.len(),
-        prev_ws
-    ));
-
     let mut last_fire = Instant::now() - MIN_GAP;
+
     loop {
-        thread::sleep(POLL_INTERVAL);
-        let Some((addr, ws)) = snapshot(&state) else {
+        let Some(sock2) = state.find_socket2() else {
+            thread::sleep(Duration::from_secs(1));
             continue;
         };
 
-        let mut events: Vec<&'static str> = Vec::with_capacity(3);
-        if addr.iter().any(|a| !prev_addr.contains(a)) {
-            events.push("open");
-        }
-        if prev_addr.iter().any(|a| !addr.contains(a)) {
-            events.push("close");
-        }
-        if ws != prev_ws && ws.is_some() {
-            events.push("workspace");
-        }
+        let Ok(stream) = UnixStream::connect(&sock2) else {
+            *state.sock_cache.lock().unwrap() = None;
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        };
 
-        prev_addr = addr;
-        prev_ws = ws;
-
-        let now = Instant::now();
-        for ev in events {
-            if now.duration_since(last_fire) < MIN_GAP {
+        state.log(&format!("event-push conectado em {}", sock2.display()));
+        let reader = BufReader::new(stream);
+        for line in reader.lines() {
+            let Ok(line) = line else {
                 break;
+            };
+            let Some(ev) = classify_hypr_event(&line) else {
+                continue;
+            };
+            let now = Instant::now();
+            if now.duration_since(last_fire) < MIN_GAP {
+                continue;
             }
             last_fire = now;
             state.play_event(ev);
         }
+
+        // Socket closed (Hyprland reload/exit): clear cached path and wait before reconnecting.
+        *state.sock_cache.lock().unwrap() = None;
+        thread::sleep(Duration::from_secs(1));
     }
+}
+
+fn run_bench_ipc(samples: usize) -> i32 {
+    let state = SharedState::new(Paths::resolve());
+    let Some(sock_path) = state.find_socket() else {
+        println!("N/A (sem sessão Hyprland)");
+        return 0;
+    };
+    let n = samples.clamp(1, 200);
+    let mut times_ms = Vec::with_capacity(n);
+    let mut buf = Vec::with_capacity(4096);
+    for _ in 0..n {
+        let t0 = Instant::now();
+        let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+            continue;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        if stream.write_all(b"j/activeworkspace").is_err() {
+            continue;
+        }
+        buf.clear();
+        if stream.read_to_end(&mut buf).is_ok() {
+            times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    if times_ms.is_empty() {
+        println!("N/A (falha na conexão IPC)");
+        return 1;
+    }
+    times_ms.sort_by(|a, b| a.total_cmp(b));
+    let mid = times_ms.len() / 2;
+    let median = if times_ms.len() % 2 == 1 {
+        times_ms[mid]
+    } else {
+        (times_ms[mid - 1] + times_ms[mid]) * 0.5
+    };
+    let min = times_ms[0];
+    let max = *times_ms.last().unwrap_or(&min);
+    println!("mediana {median:.2} ms (min {min:.2} ms, max {max:.2} ms)");
+    0
 }
 
 fn watch_notifications(state: Arc<SharedState>) {
@@ -531,9 +570,22 @@ fn acquire_lock(runtime_dir: &Path) -> Option<File> {
 }
 
 fn main() {
-    if env::args().any(|a| a == "-h" || a == "--help") {
-        println!("soberano-soundd-rs — Soberano Native Interactive Sound Daemon");
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("soberano-soundd-rs — Soberano Native Interactive Sound Daemon (event-driven .socket2.sock)");
+        println!("Uso: soberano-soundd-rs [--bench-ipc [N] | --help | --version]");
         return;
+    }
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!("soberano-soundd-rs {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--bench-ipc") {
+        let n = args
+            .get(pos + 1)
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(20);
+        std::process::exit(run_bench_ipc(n));
     }
 
     let paths = Paths::resolve();
@@ -543,14 +595,29 @@ fn main() {
     };
 
     let state = Arc::new(SharedState::new(paths));
-    state.log("start (rust)");
+    state.log("start (rust event-driven)");
     match state.find_socket() {
         Some(p) => state.log(&format!("socket {}", p.display())),
-        None => state.log("socket indisponível, usando hyprctl"),
+        None => state.log("socket indisponível, aguardando Hyprland"),
     }
 
     let notify_state = Arc::clone(&state);
     thread::spawn(move || watch_notifications(notify_state));
 
     watch_windows(state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_hypr_event;
+
+    #[test]
+    fn classifies_hyprland_socket2_events_without_duplicates() {
+        assert_eq!(classify_hypr_event("openwindow>>55f,1,kitty,Terminal"), Some("open"));
+        assert_eq!(classify_hypr_event("closewindow>>55f"), Some("close"));
+        assert_eq!(classify_hypr_event("workspace>>3"), Some("workspace"));
+        assert_eq!(classify_hypr_event("workspacev2>>3,3"), None);
+        assert_eq!(classify_hypr_event("urgent>>55f"), Some("error"));
+        assert_eq!(classify_hypr_event("activewindow>>kitty,bash"), None);
+    }
 }

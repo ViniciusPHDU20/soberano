@@ -270,7 +270,7 @@ fn main() {
         let (lock, cvar) = &*notify_pair;
         let guard = lock.lock().unwrap();
         if *guard == last_seq {
-            let (new_guard, _) = cvar.wait_timeout(guard, Duration::from_millis(500)).unwrap();
+            let (new_guard, _) = cvar.wait_timeout(guard, Duration::from_secs(4)).unwrap();
             last_seq = *new_guard;
         } else {
             last_seq = *guard;

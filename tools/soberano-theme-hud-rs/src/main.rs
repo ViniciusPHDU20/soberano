@@ -2491,6 +2491,14 @@ fn main() -> glib::ExitCode {
         .map(String::as_str)
         .unwrap_or("cyberpunk");
 
+    // Pure Cairo 2D edge HUD: skip NVIDIA/AMD/Intel Vulkan & GL driver stacks (~30-55 MB RAM + VRAM).
+    if env::var_os("GSK_RENDERER").is_none() {
+        env::set_var("GSK_RENDERER", "cairo");
+    }
+    if env::var_os("GDK_DISABLE").is_none() {
+        env::set_var("GDK_DISABLE", "vulkan,gl,dmabuf");
+    }
+
     let mode = HudMode::from_str(mode_str).unwrap_or(HudMode::Cyberpunk);
     let app_id = format!("{APP_PREFIX}.{}", mode.slug());
     let app = Application::builder().application_id(app_id).build();

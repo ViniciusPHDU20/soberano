@@ -381,30 +381,34 @@ restore_runtime_backups() {
         esac
 
         if [ "$rel" = "config/wayle/config.toml" ] && [ "$wayle_upstream_changed" = true ] && [ -f "$DOTFILES_DIR/config/wayle/config.toml" ]; then
-            # Keep new upstream Wayle schema/modules while preserving client wallpaper, theme & location
-            python3 - "$BACKUP_DIR/config/wayle/config.toml" "$DOTFILES_DIR/config/wayle/config.toml" "$DOTFILES_DIR" <<'PY' || true
-import re, sys
-
-old_path, new_path, dotfiles_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(old_path, "r", encoding="utf-8", errors="ignore") as f:
-    old_txt = f.read()
-with open(new_path, "r", encoding="utf-8", errors="ignore") as f:
-    new_txt = f.read()
-
-for key in ("wallpaper", "cycling-directory", "matugen-scheme", "theming-monitor", "location", "icon-override"):
-    m = re.search(rf'^({re.escape(key)}\s*=\s*"[^"]*")', old_txt, flags=re.MULTILINE)
-    if m:
-        new_txt = re.sub(rf'^{re.escape(key)}\s*=\s*"[^"]*"', lambda _: m.group(1), new_txt, count=1, flags=re.MULTILINE)
-
-m_contrast = re.search(r'^(matugen-contrast\s*=\s*-?[0-9.]+)', old_txt, flags=re.MULTILINE)
-if m_contrast:
-    new_txt = re.sub(r'^matugen-contrast\s*=\s*-?[0-9.]+', lambda _: m_contrast.group(1), new_txt, count=1, flags=re.MULTILINE)
-
-new_txt = re.sub(r"/home/[^/\"]*/dotfiles", dotfiles_dir, new_txt)
-
-with open(new_path, "w", encoding="utf-8") as f:
-    f.write(new_txt)
-PY
+            # Keep new upstream Wayle schema/modules while preserving client wallpaper, theme & location (pure awk, zero Python)
+            _tmp_wayle=$(mktemp)
+            if awk -v dotfiles_dir="$DOTFILES_DIR" '
+                NR == FNR {
+                    if ($0 ~ /^(wallpaper|cycling-directory|matugen-scheme|theming-monitor|location|icon-override)[[:space:]]*=[[:space:]]*"[^"]*"/) {
+                        split($0, a, "="); k = a[1]; gsub(/[[:space:]]/, "", k)
+                        if (!(k in saved)) saved[k] = $0
+                    } else if ($0 ~ /^matugen-contrast[[:space:]]*=[[:space:]]*-?[0-9.]+/) {
+                        if (!("matugen-contrast" in saved)) saved["matugen-contrast"] = $0
+                    }
+                    next
+                }
+                {
+                    line = $0
+                    if (line ~ /^(wallpaper|cycling-directory|matugen-scheme|theming-monitor|location|icon-override)[[:space:]]*=[[:space:]]*"[^"]*"/) {
+                        split(line, a, "="); k = a[1]; gsub(/[[:space:]]/, "", k)
+                        if ((k in saved) && !(k in done)) { line = saved[k]; done[k] = 1 }
+                    } else if (line ~ /^matugen-contrast[[:space:]]*=[[:space:]]*-?[0-9.]+/) {
+                        if (("matugen-contrast" in saved) && !("matugen-contrast" in done)) { line = saved["matugen-contrast"]; done["matugen-contrast"] = 1 }
+                    }
+                    gsub(/\/home\/[^\/"]*\/dotfiles/, dotfiles_dir, line)
+                    print line
+                }
+            ' "$BACKUP_DIR/config/wayle/config.toml" "$DOTFILES_DIR/config/wayle/config.toml" > "$_tmp_wayle" && [ -s "$_tmp_wayle" ]; then
+                mv -f "$_tmp_wayle" "$DOTFILES_DIR/config/wayle/config.toml"
+            else
+                rm -f "$_tmp_wayle"
+            fi
             continue
         fi
 
@@ -534,7 +538,7 @@ post_pull() {
         if grep -q 'soberano-theme-style' "$DOTFILES_DIR/tools/$crate/Cargo.toml" 2>/dev/null && printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/soberano-theme-style/"; then
             _needs_theme_style=true
         fi
-        if printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/$crate/" || [ "$_needs_theme_style" = true ] || [ "$rc" -eq 127 ] || [ "$rc" -eq 132 ] || [ "$rc" -eq 139 ]; then
+        if printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/$crate/" || [ "$_needs_theme_style" = true ] || [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -eq 132 ] || [ "$rc" -eq 139 ]; then
             CRATES_TO_BUILD+=("$crate")
         fi
     done
@@ -624,7 +628,7 @@ post_pull() {
         if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet soberano-cockpit-bar 2>/dev/null; then
             systemctl --user stop soberano-cockpit-bar 2>/dev/null || true
             systemctl --user reset-failed soberano-cockpit-bar 2>/dev/null || true
-            systemd-run --user --unit=soberano-cockpit-bar "$HOME/.local/bin/soberano-cockpit-bar-rs" >/dev/null 2>&1 || true
+            systemd-run --user --collect --setenv=__GLX_VENDOR_LIBRARY_NAME= --setenv=GDK_BACKEND=wayland --setenv=GSK_RENDERER=cairo --setenv=GDK_DISABLE=vulkan,gl,dmabuf --unit=soberano-cockpit-bar "$HOME/.local/bin/soberano-cockpit-bar-rs" >/dev/null 2>&1 || true
         fi
     fi
 
@@ -632,7 +636,7 @@ post_pull() {
         if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet soberano-draft-ruler 2>/dev/null; then
             systemctl --user stop soberano-draft-ruler 2>/dev/null || true
             systemctl --user reset-failed soberano-draft-ruler 2>/dev/null || true
-            systemd-run --user --collect --unit=soberano-draft-ruler "$DOTFILES_DIR/scripts/soberano-draft-ruler-rs" >/dev/null 2>&1 || true
+            systemd-run --user --collect --setenv=__GLX_VENDOR_LIBRARY_NAME= --setenv=GDK_BACKEND=wayland --setenv=GSK_RENDERER=cairo --setenv=GDK_DISABLE=vulkan,gl,dmabuf --unit=soberano-draft-ruler "$DOTFILES_DIR/scripts/soberano-draft-ruler-rs" >/dev/null 2>&1 || true
         fi
     fi
 

@@ -3,7 +3,7 @@
 # Soberano System Updater & Multi-CPU Native Source Compiler
 # Supports choosing per-update between:
 #   - fast   : binary pacman -Syu + AUR + dotfiles
-#   - aur    : pacman -Syu + rebuild AUR packages & all 10 Rust tools for host CPU
+#   - aur    : pacman -Syu + rebuild AUR packages & all 16 Rust tools for host CPU
 #   - source : Gentoo-style makepkg native source compilation via pkgctl/ABS + AUR + Rust
 # ==============================================================================
 set -euo pipefail

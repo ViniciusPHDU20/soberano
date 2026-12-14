@@ -21,6 +21,7 @@ const LOCK_NB: i32 = 4;
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
     fn geteuid() -> u32;
+    fn isatty(fd: i32) -> i32;
 }
 
 fn is_root() -> bool {
@@ -446,6 +447,68 @@ fn show_menu(dry_run: bool) {
     }
 }
 
+fn install_hardened_helper() -> i32 {
+    // Explicit interactive CLI setup only — never invoked by keybinds.
+    if !is_root() && unsafe { isatty(0) == 0 } {
+        eprintln!("Erro: --install-helper requer um terminal interativo (TTY) ou execução como root.");
+        return 1;
+    }
+
+    let src = env::current_exe()
+        .ok()
+        .and_then(|p| fs::canonicalize(p).ok())
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| home_dir().join("dotfiles/scripts/soberano-power-rs"));
+    if !src.is_file() {
+        eprintln!("Erro: binário soberano-power-rs não encontrado em {}", src.display());
+        return 1;
+    }
+
+    let sudoers_content = "\
+# Soberano Power & GameMode Helper (root-owned binary, zero wildcards)
+# Installed by soberano-power-rs --install-helper — permits ONLY the 6 fixed hardware tuning profiles.
+%wheel ALL=(root) NOPASSWD: \
+/usr/local/libexec/soberano-power-helper --apply-hw eco, \
+/usr/local/libexec/soberano-power-helper --apply-hw balanced, \
+/usr/local/libexec/soberano-power-helper --apply-hw compute, \
+/usr/local/libexec/soberano-power-helper --apply-hw game-on, \
+/usr/local/libexec/soberano-power-helper --apply-hw game-off, \
+/usr/local/libexec/soberano-power-helper --apply-hw game-off-eco
+";
+    let tmp_path = env::temp_dir().join(format!("soberano-sudoers-{}", process::id()));
+    if let Err(e) = fs::write(&tmp_path, sudoers_content) {
+        eprintln!("Erro ao criar arquivo temporário sudoers: {e}");
+        return 1;
+    }
+
+    let run_root = |prog: &str, args: &[&str]| -> bool {
+        if is_root() {
+            Command::new(prog).args(args).status().map(|s| s.success()).unwrap_or(false)
+        } else {
+            Command::new("sudo") /* interactive-setup-only */ .arg(prog).args(args).status().map(|s| s.success()).unwrap_or(false)
+        }
+    };
+
+    let src_s = src.to_string_lossy().into_owned();
+    let tmp_s = tmp_path.to_string_lossy().into_owned();
+
+    let ok = run_root("mkdir", &["-p", "/usr/local/libexec"])
+        && run_root("install", &["-o", "root", "-g", "root", "-m", "0755", &src_s, HARDENED_HELPER_PATH])
+        && run_root("chmod", &["0440", &tmp_s])
+        && run_root("visudo", &["-cf", &tmp_s])
+        && run_root("install", &["-o", "root", "-g", "root", "-m", "0440", &tmp_s, "/etc/sudoers.d/50-soberano-power"]);
+
+    let _ = fs::remove_file(&tmp_path);
+
+    if ok {
+        println!("✓ Helper root instalado em {HARDENED_HELPER_PATH} (0755) e /etc/sudoers.d/50-soberano-power validado com visudo.");
+        0
+    } else {
+        eprintln!("✗ Falha ao instalar helper root ou validar sudoers.");
+        1
+    }
+}
+
 fn print_help() {
     println!(
         "soberano-power-rs {} — Motor nativo de Perfis de Energia e GameMode\n\
@@ -461,6 +524,7 @@ fn print_help() {
            soberano-power-rs --status          Exibe perfil atual (eco|balanced|compute|game)\n\
            soberano-power-rs --probe           Exibe diagnóstico completo de CPU/GPU/cpufreq\n\
            soberano-power-rs --dry-run [modo]  Simula ações de hardware sem aplicar\n\
+           soberano-power-rs --install-helper  Instala helper root + regra sudoers segura (interativo)\n\
            soberano-power-rs --apply-hw <ação> Ação privilegiada restrita (eco|balanced|compute|game-on|game-off)",
         env!("CARGO_PKG_VERSION")
     );
@@ -515,6 +579,7 @@ fn main() {
         }
         "--status" | "status" => println!("{}", get_current_profile()),
         "--probe" | "probe" => print_probe(&get_current_profile()),
+        "--install-helper" => process::exit(install_hardened_helper()),
         "--menu" | "menu" => show_menu(dry_run),
         _ => show_menu(dry_run),
     }

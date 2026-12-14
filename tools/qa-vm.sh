@@ -133,7 +133,8 @@ for f in "$REPO_DIR/scripts/GameMode.sh" "$REPO_DIR/scripts/soberano-power-profi
     fi
 done
 if [ -d "$REPO_DIR/tools/soberano-power-rs/src" ]; then
-    bad_rs=$(grep -rn '"sudo"' "$REPO_DIR/tools/soberano-power-rs/src" | grep -v '"-n"' || true)
+    # Every sudo invocation in keybind paths MUST carry "-n"; only TTY-guarded --install-helper is exempt.
+    bad_rs=$(grep -rn '"sudo"' "$REPO_DIR/tools/soberano-power-rs/src" | grep -v '"-n"' | grep -v 'interactive-setup-only' || true)
     if [ -n "$bad_rs" ]; then
         fail "sudo interativo (sem -n) em soberano-power-rs: $bad_rs"
         sudo_bad=1
@@ -163,12 +164,14 @@ else
     fail "install.sh sem guarda pacman -T para jack/rust/NVIDIA-MODULE (risco de conflito --noconfirm no CachyOS)"
 fi
 
-# 1.9 Zero Python source files in scripts/ and tools/ (100% Rust native runtime + generators)
-py_files=$(find "$REPO_DIR/scripts" "$REPO_DIR/tools" -maxdepth 3 -type f -name '*.py' 2>/dev/null || true)
-if [ -z "$py_files" ]; then
-    pass "Zero arquivos Python em scripts/ e tools/ (100% Rust nativo)"
+# 1.9 Zero Python source files, shebangs, or inline python3 calls in scripts/, tools/ and bench/
+py_files=$(find "$REPO_DIR/scripts" "$REPO_DIR/tools" "$REPO_DIR/bench" -maxdepth 3 -type f -name '*.py' 2>/dev/null || true)
+py_shebangs=$(grep -rlE '^#!.*python' "$REPO_DIR/scripts" "$REPO_DIR/tools" "$REPO_DIR/bench" --exclude-dir=.target 2>/dev/null || true)
+py_inline=$(grep -rnE '^[[:space:]]*[^#]*\bpython3?\b' "$REPO_DIR/scripts" "$REPO_DIR/bench" 2>/dev/null || true)
+if [ -z "$py_files" ] && [ -z "$py_shebangs" ] && [ -z "$py_inline" ]; then
+    pass "Zero arquivos, shebangs ou chamadas python3 em scripts/, tools/ e bench/ (100% Rust nativo)"
 else
-    fail "Arquivos Python remanescentes encontrados: $py_files"
+    fail "Python remanescente detectado: files=[$py_files] shebangs=[$py_shebangs] inline=[$py_inline]"
 fi
 
 if [ "$STATIC_ONLY" = true ]; then
@@ -841,17 +844,30 @@ rm -rf /tmp/qa-snd-test
 snd_cnt=$(ls -1 /tmp/qa-snd-test/cyberpunk-glow/*.opus 2>/dev/null | wc -l)
 rm -rf /tmp/qa-snd-test
 
-printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM_OFF(swap=%s wayle=%s stuck=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s\n" \
+# 5. Verify event-driven soberano-soundd-rs (.socket2.sock) & Cairo-GSK HUD (0 GPU FDs)
+snd_log_ok=0
+if grep -q "event-push conectado" "$XDG_RUNTIME_DIR/soberano-sound/daemon.log" 2>/dev/null; then
+    snd_log_ok=1
+fi
+ipc_bench=$(~/dotfiles/scripts/soberano-soundd-rs --bench-ipc 10 2>/dev/null || echo "FAIL")
+hud_gpu_fds=0
+hud_pid=$(pgrep -f "soberano-theme-hud-rs --hud" | head -n1 || true)
+if [ -n "$hud_pid" ]; then
+    hud_gpu_fds=$(ls -l "/proc/$hud_pid/fd" 2>/dev/null | grep -icE "nvidia|dri/render|dma_buf" || true)
+fi
+
+printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM_OFF(swap=%s wayle=%s stuck=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s HUD_GPU_FDS=%s IPC=(%s)\n" \
     "$generic_sudo_rc" "$bad_rc" \
     "$gm_on_state" "$gm_on_swap" "$gm_on_wayle" "$gm_on_stuck" \
     "$gm_off_swap" "$gm_off_wayle" "$gm_off_stuck" \
-    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt"
+    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt" "$snd_log_ok" "$hud_gpu_fds" "$ipc_bench"
 
 [ "$generic_sudo_rc" -ne 0 ] && [ "$bad_rc" -ne 0 ] \
     && [ "$gm_on_state" = "1" ] && [ "$gm_on_swap" = "10" ] && [ "$gm_on_wayle" != "active" ] && [ "$gm_on_stuck" = "0" ] \
     && [ "$gm_off_swap" = "60" ] && [ "$gm_off_wayle" = "active" ] && [ "$gm_off_stuck" = "0" ] \
     && [ "$sh_v" = "vibrance" ] && [ "$sh_off" = "off" ] && [ "$sh_back" = "vibrance" ] \
-    && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" = "10" ]
+    && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" = "10" ] \
+    && [ "$snd_log_ok" = "1" ] && [ "$hud_gpu_fds" = "0" ] && echo "$ipc_bench" | grep -q "mediana"
 ' 2>&1) && {
     printf "%s\n" "$TOOLS_REPORT"
     pass "Rust power-helper (sem NOPASSWD:ALL), GameMode, shader-manager, livewallpaper e sounds-gen-rs validados ao vivo"

@@ -369,7 +369,7 @@ fn run_cli() -> glib::ExitCode {
     );
     println!("Escolha o modo:");
     println!("  [1] Rápido (pacman -Syu binário + AUR + dotfiles)");
-    println!("  [2] Híbrido Nativo (AUR + 10 tools Rust compilados para sua CPU)");
+    println!("  [2] Híbrido Nativo (AUR + 16 ferramentas Rust compiladas para sua CPU)");
     println!("  [3] Compilação Máxima (Source ABS/PKGBUILD + AUR + Rust -march=native)");
     print!("Opção [padrão {}]: ", def_mode.as_str());
     let _ = std::io::stdout().flush();
@@ -517,7 +517,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
             UpdateMode::Aur,
             "󱘗  Híbrido Nativo (AUR + Tools Rust)",
             "5–15 min",
-            "pacman -Syu + recompila Wayle, Matugen, AUR e todas as 14 tools Rust na sua CPU.",
+            "pacman -Syu + recompila Wayle, Matugen, AUR e todas as 16 ferramentas Rust na sua CPU.",
         ),
         (
             UpdateMode::Source,

@@ -428,6 +428,10 @@ struct CaptureJob {
     targets: Vec<Target>,
 }
 
+thread_local! {
+    static OVERVIEW_STATE: RefCell<Option<Rc<AppState>>> = const { RefCell::new(None) };
+}
+
 struct AppState {
     provider: CssProvider,
     panels: RefCell<Vec<Panel>>,
@@ -436,7 +440,6 @@ struct AppState {
     generation: Cell<u64>,
     capture_tx: mpsc::Sender<CaptureJob>,
     targets: RefCell<Vec<Target>>,
-    last_capture: Cell<Option<std::time::Instant>>,
     idle_ticks: Cell<u32>,
 }
 
@@ -534,6 +537,48 @@ impl AppState {
 
         self.targets.replace(targets);
         self.send_capture();
+
+        // Refresh live previews every 700 ms ONLY while this open generation remains visible
+        // (zero timers / zero wakeups while hidden).
+        let active_gen = generation;
+        glib::timeout_add_local(Duration::from_millis(700), move || {
+            OVERVIEW_STATE.with(|slot| {
+                let Some(st) = slot.borrow().as_ref().cloned() else {
+                    return glib::ControlFlow::Break;
+                };
+                if st.generation.get() != active_gen {
+                    return glib::ControlFlow::Break;
+                }
+                let visible = st.panels.borrow().iter().any(|p| p.window.is_visible());
+                if !visible {
+                    return glib::ControlFlow::Break;
+                }
+                st.send_capture();
+                glib::ControlFlow::Continue
+            })
+        });
+    }
+
+    fn apply_preview(&self, generation: u64, address: String, preview: Preview) {
+        let open = self.open.borrow();
+        if generation != open.generation {
+            return;
+        }
+        let pictures = open.pictures.borrow();
+        let Some(list) = pictures.get(&address) else {
+            return;
+        };
+        let bytes = glib::Bytes::from(&preview.bytes[..]);
+        let texture = gdk::MemoryTexture::new(
+            preview.width,
+            preview.height,
+            gdk::MemoryFormat::B8g8r8a8,
+            &bytes,
+            (preview.width * 4) as usize,
+        );
+        for picture in list {
+            picture.set_paintable(Some(&texture));
+        }
     }
 
     fn send_capture(&self) {
@@ -544,7 +589,6 @@ impl AppState {
         if job.targets.is_empty() {
             return;
         }
-        self.last_capture.set(Some(std::time::Instant::now()));
         let _ = self.capture_tx.send(job);
     }
 
@@ -994,7 +1038,7 @@ fn attach_gestures(
     preview.add_controller(motion);
 }
 
-fn listen_for_toggle(sender: mpsc::Sender<()>) {
+fn listen_for_toggle() {
     std::thread::spawn(move || {
         let path = socket_path();
         let _ = std::fs::remove_file(&path);
@@ -1005,20 +1049,20 @@ fn listen_for_toggle(sender: mpsc::Sender<()>) {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let mut command = String::new();
-            if stream.read_to_string(&mut command).is_ok()
-                && command.trim() == "toggle"
-                && sender.send(()).is_err()
-            {
-                break;
+            if stream.read_to_string(&mut command).is_ok() && command.trim() == "toggle" {
+                glib::MainContext::default().invoke(|| {
+                    OVERVIEW_STATE.with(|slot| {
+                        if let Some(st) = slot.borrow().as_ref().cloned() {
+                            st.toggle();
+                        }
+                    });
+                });
             }
         }
     });
 }
 
-fn capture_worker(
-    jobs: mpsc::Receiver<CaptureJob>,
-    results: mpsc::Sender<(u64, String, Preview)>,
-) {
+fn capture_worker(jobs: mpsc::Receiver<CaptureJob>) {
     let mut capturer: Option<Capturer> = None;
     while let Ok(mut job) = jobs.recv() {
         // Descarta pedidos vencidos: só o mais recente interessa.
@@ -1044,12 +1088,15 @@ fn capture_worker(
                 .map(|t| t.identifier.clone());
             let Some(identifier) = identifier else { continue };
             if let Some(preview) = capturer.capture(&identifier, target.width, target.height) {
-                if results
-                    .send((job.generation, target.address.clone(), preview))
-                    .is_err()
-                {
-                    return;
-                }
+                let generation = job.generation;
+                let address = target.address.clone();
+                glib::MainContext::default().invoke(move || {
+                    OVERVIEW_STATE.with(|slot| {
+                        if let Some(st) = slot.borrow().as_ref().cloned() {
+                            st.apply_preview(generation, address, preview);
+                        }
+                    });
+                });
             }
         }
     }
@@ -1147,8 +1194,7 @@ fn build_ui(app: &Application) {
     };
 
     let (jobs_tx, jobs_rx) = mpsc::channel::<CaptureJob>();
-    let (previews_tx, previews_rx) = mpsc::channel::<(u64, String, Preview)>();
-    std::thread::spawn(move || capture_worker(jobs_rx, previews_tx));
+    std::thread::spawn(move || capture_worker(jobs_rx));
 
     let state = Rc::new(AppState {
         provider,
@@ -1161,8 +1207,11 @@ fn build_ui(app: &Application) {
         generation: Cell::new(0),
         capture_tx: jobs_tx,
         targets: RefCell::new(Vec::new()),
-        last_capture: Cell::new(None),
         idle_ticks: Cell::new(0),
+    });
+
+    OVERVIEW_STATE.with(|slot| {
+        *slot.borrow_mut() = Some(state.clone());
     });
 
     // Clique no fundo fecha, como o HyprlandFocusGrab do Quickshell.
@@ -1190,69 +1239,7 @@ fn build_ui(app: &Application) {
         child.add_controller(click);
     }
 
-    let (sender, receiver) = mpsc::channel::<()>();
-    listen_for_toggle(sender);
-
-    // Previews chegam da thread de captura; viram textura aqui.
-    let poll_state = state.clone();
-    glib::timeout_add_local(Duration::from_millis(30), move || {
-        let mut pending = Vec::new();
-        while let Ok(item) = previews_rx.try_recv() {
-            pending.push(item);
-        }
-        if !pending.is_empty() {
-            let open = poll_state.open.borrow();
-            let pictures = open.pictures.borrow_mut();
-            for (generation, address, preview) in pending {
-                if generation != open.generation {
-                    continue;
-                }
-                let Some(list) = pictures.get(&address) else { continue };
-                let bytes = glib::Bytes::from(&preview.bytes[..]);
-                let texture = gdk::MemoryTexture::new(
-                    preview.width,
-                    preview.height,
-                    gdk::MemoryFormat::B8g8r8a8,
-                    &bytes,
-                    (preview.width * 4) as usize,
-                );
-                for picture in list {
-                    picture.set_paintable(Some(&texture));
-                }
-            }
-        }
-        glib::ControlFlow::Continue
-    });
-
-    // Enquanto aberto, re-captura a cada ~700 ms (o ScreencopyView do QML é live).
-    let refresh_state = state.clone();
-    glib::timeout_add_local(Duration::from_millis(200), move || {
-        let visible = refresh_state
-            .panels
-            .borrow()
-            .iter()
-            .any(|panel| panel.window.is_visible());
-        if !visible {
-            return glib::ControlFlow::Continue;
-        }
-        let due = refresh_state
-            .last_capture
-            .get()
-            .map(|last| last.elapsed() >= Duration::from_millis(700))
-            .unwrap_or(true);
-        if due {
-            refresh_state.send_capture();
-        }
-        glib::ControlFlow::Continue
-    });
-
-    let toggle_state = state.clone();
-    glib::timeout_add_local(Duration::from_millis(120), move || {
-        while receiver.try_recv().is_ok() {
-            toggle_state.toggle();
-        }
-        glib::ControlFlow::Continue
-    });
+    listen_for_toggle();
 
     // Daemon ocioso custa ~79 MB. Depois de SOBERANO_OVERVIEW_IDLE segundos
     // fechado (padrão 120, 0 desliga), encerra; o launcher sobe de novo no

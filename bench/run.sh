@@ -39,28 +39,14 @@ proc_mem() {
     fi
 }
 
-# Measure Hyprland command socket round-trip latency (20 iterations, median ms)
+# Measure Hyprland command socket round-trip latency (20 iterations, median ms, pure Rust)
 measure_ipc() {
-    python3 - <<'PY'
-import os, glob, socket, time, statistics
-base = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "hypr")
-socks = glob.glob(os.path.join(base, "*", ".socket.sock"))
-if not socks:
-    print("N/A (sem sessão Hyprland)")
-    raise SystemExit(0)
-sock_path = max(socks, key=os.path.getmtime)
-samples = []
-for _ in range(20):
-    t0 = time.perf_counter()
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(0.5)
-        s.connect(sock_path)
-        s.sendall(b"j/activeworkspace")
-        while s.recv(65536):
-            pass
-    samples.append((time.perf_counter() - t0) * 1000.0)
-print(f"mediana {statistics.median(samples):.2f} ms (min {min(samples):.2f} ms, max {max(samples):.2f} ms)")
-PY
+    local bin="$DOTFILES_DIR/scripts/soberano-soundd-rs"
+    if [ -x "$bin" ]; then
+        "$bin" --bench-ipc 20 2>/dev/null || echo "N/A (sem sessão Hyprland)"
+    else
+        echo "N/A (soberano-soundd-rs ausente)"
+    fi
 }
 
 COMPONENTS=(

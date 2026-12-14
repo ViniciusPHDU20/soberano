@@ -5,7 +5,7 @@
 # Flags: -C target-cpu=native (Cargo.toml release: opt-level=3, lto, strip)
 #
 # Usage:
-#   build.sh [--force|-f] [--if-stale] [--no-sudo] [--clean] [--portable] [--only crate1[,crate2...]]
+#   build.sh [--force|-f] [--if-stale] [--if-broken] [--no-sudo] [--clean] [--portable] [--only crate1[,crate2...]]
 # ==============================================================================
 set -euo pipefail
 
@@ -29,6 +29,7 @@ log_err()     { printf "${C_RED}✗${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1" >&2;
 ALL_CRATES=("wallpaper-picker-rs" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs")
 FORCE=false
 IF_STALE=false
+IF_BROKEN=false
 NO_SUDO=false
 CLEAN_AFTER=false
 PORTABLE=false
@@ -41,6 +42,9 @@ while [ $# -gt 0 ]; do
             ;;
         --if-stale)
             IF_STALE=true
+            ;;
+        --if-broken)
+            IF_BROKEN=true
             ;;
         --no-sudo)
             NO_SUDO=true
@@ -74,7 +78,7 @@ done
 # Default mode: interactive terminal rebuilds all; non-interactive defaults to --if-stale
 if [ ${#SELECTED_CRATES[@]} -eq 0 ]; then
     SELECTED_CRATES=("${ALL_CRATES[@]}")
-    if [ "$FORCE" = false ] && [ "$IF_STALE" = false ]; then
+    if [ "$FORCE" = false ] && [ "$IF_STALE" = false ] && [ "$IF_BROKEN" = false ]; then
         if [ ! -t 0 ] || [ ! -t 1 ]; then
             IF_STALE=true
         else
@@ -82,8 +86,8 @@ if [ ${#SELECTED_CRATES[@]} -eq 0 ]; then
         fi
     fi
 else
-    # Explicit --only always builds the requested crates unless --if-stale was also passed
-    if [ "$IF_STALE" = false ]; then
+    # Explicit --only always builds the requested crates unless --if-stale/--if-broken was also passed
+    if [ "$IF_STALE" = false ] && [ "$IF_BROKEN" = false ]; then
         FORCE=true
     fi
 fi
@@ -95,8 +99,9 @@ is_binary_broken() {
     fi
     local rc=0
     WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$bin_path" --help >/dev/null 2>&1 || rc=$?
-    # 132 = SIGILL (incompatible CPU instructions), 139 = SIGSEGV, 127 = missing loader/lib
-    if [ "$rc" -eq 132 ] || [ "$rc" -eq 139 ] || [ "$rc" -eq 127 ]; then
+    # 126 = Exec format error (e.g. x86-64 ELF on aarch64), 127 = missing loader/lib,
+    # 132 = SIGILL (incompatible CPU instructions), 139 = SIGSEGV
+    if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -eq 132 ] || [ "$rc" -eq 139 ]; then
         return 0
     fi
     return 1
@@ -113,6 +118,11 @@ crate_needs_build() {
     fi
     if is_binary_broken "$bin_path"; then
         return 0
+    fi
+    # In --if-broken mode (used by install.sh --binary), trust healthy precompiled binaries
+    # even if git checkout wrote tools/*/src milliseconds after scripts/*-rs.
+    if [ "$IF_BROKEN" = true ]; then
+        return 1
     fi
     # Check if any source or manifest file is newer than the compiled binary
     if find "$src_dir/src" "$src_dir/Cargo.toml" "$src_dir/Cargo.lock" -maxdepth 4 -type f -newer "$bin_path" 2>/dev/null | grep -q .; then
