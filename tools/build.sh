@@ -26,7 +26,7 @@ log_success() { printf "${C_GREEN}✓${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1"; }
 log_warn()    { printf "${C_YELLOW}!${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1"; }
 log_err()     { printf "${C_RED}✗${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1" >&2; }
 
-ALL_CRATES=("wallpaper-picker-rs" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs")
+ALL_CRATES=("wallpaper-picker-rs" "soberano-lwe-mouse-shim" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs")
 FORCE=false
 IF_STALE=false
 IF_BROKEN=false
@@ -107,16 +107,28 @@ is_binary_broken() {
     return 1
 }
 
+crate_output_path() {
+    local crate="$1"
+    if [ "$crate" = "soberano-lwe-mouse-shim" ]; then
+        printf '%s/scripts/libsoberano_lwe_mouse.so' "$DOTFILES_DIR"
+    else
+        printf '%s/scripts/%s' "$DOTFILES_DIR" "$crate"
+    fi
+}
+
 crate_needs_build() {
     local crate="$1"
     local src_dir="$SCRIPT_DIR/$crate"
-    local bin_path="$DOTFILES_DIR/scripts/$crate"
+    local bin_path
+    bin_path="$(crate_output_path "$crate")"
 
     [ -d "$src_dir" ] || return 1
     if [ "$FORCE" = true ]; then
         return 0
     fi
-    if is_binary_broken "$bin_path"; then
+    if [ "$crate" = "soberano-lwe-mouse-shim" ]; then
+        [ -s "$bin_path" ] || return 0
+    elif is_binary_broken "$bin_path"; then
         return 0
     fi
     # In --if-broken mode (used by install.sh --binary), trust healthy precompiled binaries
@@ -139,6 +151,7 @@ crate_needs_build() {
 
 link_crate_binaries() {
     local crate="$1"
+    [ "$crate" = "soberano-lwe-mouse-shim" ] && return 0
     local bin_path="$DOTFILES_DIR/scripts/$crate"
     [ -x "$bin_path" ] || return 0
     ln -sf "$bin_path" "$HOME/.local/bin/$crate"
@@ -249,10 +262,16 @@ for crate in "${TO_BUILD[@]}"; do
             cd "$src_dir"
             cargo build --release --quiet
         )
-        _tmp_bin="$DOTFILES_DIR/scripts/.${crate}.tmp.$$"
-        install -m 0755 "$SHARED_TARGET_DIR/release/$crate" "$_tmp_bin"
-        mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/$crate"
-        link_crate_binaries "$crate"
+        if [ "$crate" = "soberano-lwe-mouse-shim" ]; then
+            _tmp_bin="$DOTFILES_DIR/scripts/.libsoberano_lwe_mouse.so.tmp.$$"
+            install -m 0755 "$SHARED_TARGET_DIR/release/libsoberano_lwe_mouse.so" "$_tmp_bin"
+            mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/libsoberano_lwe_mouse.so"
+        else
+            _tmp_bin="$DOTFILES_DIR/scripts/.${crate}.tmp.$$"
+            install -m 0755 "$SHARED_TARGET_DIR/release/$crate" "$_tmp_bin"
+            mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/$crate"
+            link_crate_binaries "$crate"
+        fi
         log_success "$crate compilado e instalado com sucesso."
     fi
 done

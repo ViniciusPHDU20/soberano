@@ -539,6 +539,7 @@ RUNTIME_FILES=(
 LOCAL_BINARIES=(
     "scripts/display-picker-rs"
     "scripts/wallpaper-picker-rs"
+    "scripts/libsoberano_lwe_mouse.so"
     "scripts/soberano-cockpit-bar-rs"
     "scripts/soberano-draft-ruler-rs"
     "scripts/soberano-theme-hud-rs"
@@ -714,6 +715,17 @@ post_pull() {
             fi
         fi
     done
+
+    # Also ensure the Hyprland live-wallpaper mouse shim (.so) stays healthy/updated
+    if [ -d "$DOTFILES_DIR/tools/soberano-lwe-mouse-shim" ]; then
+        if [ ! -s "$DOTFILES_DIR/scripts/libsoberano_lwe_mouse.so" ]; then
+            CRATES_TO_BUILD+=("soberano-lwe-mouse-shim")
+        elif printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/soberano-lwe-mouse-shim/"; then
+            if [ "$build_mode" = "source" ] || ! printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/libsoberano_lwe_mouse.so$"; then
+                CRATES_TO_BUILD+=("soberano-lwe-mouse-shim")
+            fi
+        fi
+    fi
 
     if [ ${#CRATES_TO_BUILD[@]} -gt 0 ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
         ONLY_ARG=$(IFS=','; echo "${CRATES_TO_BUILD[*]}")
