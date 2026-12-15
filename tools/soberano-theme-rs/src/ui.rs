@@ -30,6 +30,7 @@ use crate::engine::{
     cache_dir, dotfiles_dir, home_dir, read_active_preset_id, read_active_theme_id, runtime_dir,
     spawn_self_detached,
 };
+use crate::preview::{draw_preset_preview, PreviewPalette};
 use crate::specs::{resolve_preset, PRESETS, THEMES};
 use crate::store::{
     download_store_preview, fetch_registry, format_size_mb, install_store_theme,
@@ -684,7 +685,7 @@ fn build_css(theme_id: u8) -> String {
             background-color: alpha(@card_bg_color, 0.76);
             border: 1px solid alpha(@window_fg_color, 0.14);
             border-radius: {card_radius}px;
-            padding: 10px 12px;
+            padding: 8px;
             box-shadow: inset 0 1px 0 alpha(white, 0.05), 0 3px 10px rgba(0, 0, 0, 0.24);
             outline-color: alpha(@accent_color, 0.72);
         }}
@@ -1149,13 +1150,14 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     stack.add_named(&theme_scroll, Some("themes"));
 
     // --- Tab 2: 26 Wayle Bar Presets Grid ---
+    let preview_palette = PreviewPalette::from_css(&load_matugen_css());
     let preset_flow = FlowBox::new();
     preset_flow.set_valign(gtk4::Align::Start);
-    preset_flow.set_max_children_per_line(2);
-    preset_flow.set_min_children_per_line(2);
+    preset_flow.set_max_children_per_line(3);
+    preset_flow.set_min_children_per_line(3);
     preset_flow.set_homogeneous(true);
     preset_flow.set_column_spacing(10);
-    preset_flow.set_row_spacing(8);
+    preset_flow.set_row_spacing(10);
     preset_flow.set_selection_mode(gtk4::SelectionMode::None);
 
     let mut preset_cards: Vec<(String, gtk4::FlowBoxChild)> = Vec::with_capacity(PRESETS.len());
@@ -1167,11 +1169,26 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         }
 
         let col = GtkBox::new(Orientation::Vertical, 5);
+
+        let thumb_wrap = GtkBox::new(Orientation::Vertical, 0);
+        thumb_wrap.add_css_class("ts-thumb-wrap");
+        thumb_wrap.set_overflow(gtk4::Overflow::Hidden);
+        let canvas = gtk4::DrawingArea::new();
+        canvas.set_content_width(THUMB_W);
+        canvas.set_content_height(THUMB_H);
+        canvas.set_hexpand(true);
+        canvas.set_draw_func(move |_area, cr, w, h| {
+            draw_preset_preview(cr, w as f64, h as f64, p, preview_palette);
+        });
+        thumb_wrap.append(&canvas);
+        col.append(&thumb_wrap);
+
         let row1 = GtkBox::new(Orientation::Horizontal, 6);
         let lbl = Label::new(Some(&format!("#{:02} · {}", p.id, p.title)));
         lbl.add_css_class("ts-card-name");
         lbl.set_halign(gtk4::Align::Start);
         lbl.set_hexpand(true);
+        lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         row1.append(&lbl);
         if p.id == active_preset {
             row1.append(&make_chip("ATIVO", true));
@@ -1184,7 +1201,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         col.append(&desc);
 
-        let chips = GtkBox::new(Orientation::Horizontal, 4);
+        let chips = GtkBox::new(Orientation::Horizontal, 3);
         chips.append(&make_chip(p.location.label_pt(), true));
         chips.append(&make_chip(p.hud_companion.badge(), false));
         chips.append(&make_chip(&format!("R:{}px", p.hypr.rounding), false));

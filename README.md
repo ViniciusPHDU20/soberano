@@ -198,7 +198,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ---
 
-## Fluxo do Projeto (Arquitetura v2.1.6)
+## Fluxo do Projeto (Arquitetura v2.1.7)
 
 Apenas **4 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs` e `soberano-wallpaper-watcher-rs`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
@@ -233,6 +233,10 @@ flowchart LR
   Hypr -->|Super + A / K / G / Shift + Q| O
   BootInstall --> Boot
 ```
+
+### Destaques da Versão `v2.1.7`
+- **Pré-visualização visual ao vivo para as 26 barras (`Barras · 26`)**: a aba de barras do estúdio GTK4 `soberano-theme-rs` passa a exibir grade de 3 colunas com mini-desktop vetorial Cairo (`264×132`) em tempo real na paleta Matugen ativa para cada um dos **26 presets Wayle**, ilustrando posição exata (`Topo`, `Base`, `Vertical`), ilhas vs barra contínua vs *notch*, opacidade translúcida, arredondamento e gaps de janelas no Hyprland, espectro CAVA e HUD secundário acompanhante (*Cockpit Dual*, *Régua CAD* ou *HUD Cairo*).
+- **Auditoria completa de métricas, Loja `v3.2.0` e site**: alinhamento exato das capturas reais da aba `Barras · 26` e da Loja reconstruída (`25` temas em `ViniciusPHDU20/soberano-themes`), além de contagem exata dos 16 binários nativos, 48 fontes/cursores, 480 áudios `.opus` e 201 wallpapers em todos os pontos do projeto e do site oficial.
 
 ### Destaques da Versão `v2.1.6`
 - **Catálogo Onda 2 `v3.2.0` reconstruído do zero (`48/48` fontes + `48/48` cursores + `48/48` packs DSP)**: substituídos todos os clones repetitivos por **20 arquiteturas radicalmente distintas**, incluindo 7 temas claros/papel/esmalte reais via `matugen_light` (`matugen -m light` + `adw-gtk3` + `Papirus-Light`: *Yamanote Shinjuku*, *Ruled Looseleaf*, *Teenage Field*, *E-Ink Broadsheet*, *Celadon Porcelain*, *Alpine Sunlit*, *Acrylic Studio Clean*), 6 universos Valve dedicados (*City 17 Citadel*, *Aperture Overgrown*, *Black Mesa HEV*, *Counter-Strike Tactical*, *Dota Ancients*, *Mann Co. TF2*) e 7 temas analógicos/minerais/CRT (*Cassette Deck 80s*, *Cyanotype CAD Pro*, *Amber VFD Rack*, *Copper Astrolabe*, *Phosphor P39 Matrix*, *Terracotta Clay*, *Arctic Hydrophone*).

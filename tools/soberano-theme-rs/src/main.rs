@@ -1,4 +1,5 @@
 mod engine;
+mod preview;
 mod specs;
 mod store;
 mod toml_edit;
