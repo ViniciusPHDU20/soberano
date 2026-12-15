@@ -67,6 +67,7 @@ pub struct ExternalTheme {
     pub base_preset: u8,
     pub matugen_scheme: String,
     pub matugen_contrast: String,
+    pub matugen_light: bool,
     pub anim_profile: String,
     pub sound_slug: String,
     pub icon_theme: String,
@@ -370,26 +371,26 @@ pub fn is_valid_hud_mode(s: &str) -> bool {
             | "lframe-rail"
             | "bezel-pill"
             | "editorial-ticker"
+            | "yamanote-station"
+            | "ruled-marginalia"
+            | "op1-scope"
+            | "eink-folio"
+            | "celadon-seal"
+            | "alpine-compass"
             | "combine-citadel"
             | "aperture-overgrown"
             | "hev-biosuit"
             | "cs-tactical"
             | "ancient-battle"
             | "mannco-brass"
-            | "saferoom-stash"
-            | "xen-resonance"
-            | "ink-marginalia"
             | "cassette-deck"
             | "cad-schematic"
-            | "orbital-orrery"
-            | "bauhaus-poster"
-            | "tachometer-arc"
-            | "runic-monolith"
-            | "crt-waveform"
-            | "herbarium-arch"
-            | "foundry-crucible"
+            | "vfd-spectrum"
+            | "copper-astrolabe"
+            | "acrylic-rings"
+            | "phosphor-matrix"
+            | "terracotta-sundial"
             | "hydrophone-strip"
-            | "vinyl-plinth"
             | "cyberpunk"
             | "swiss"
             | "retro"
@@ -463,6 +464,7 @@ pub fn parse_theme_toml(
     let mut base_preset: u8 = 2;
     let mut matugen_scheme = String::from("tonal-spot");
     let mut matugen_contrast = String::from("0.0");
+    let mut matugen_light = false;
     let mut anim_profile = String::from("2. Smooth-Fluid");
     let mut sound_slug = String::from("nordic");
     let mut icon_theme = String::from("Papirus-Dark");
@@ -698,6 +700,11 @@ pub fn parse_theme_toml(
                 }
             }
             "matugen_contrast" => matugen_contrast = val.to_string(),
+            "matugen_light" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    matugen_light = b;
+                }
+            }
             "anim_profile" => anim_profile = val.to_string(),
             "sound_slug" => sound_slug = val.to_string(),
             "icon_theme" => icon_theme = val.to_string(),
@@ -794,6 +801,7 @@ pub fn parse_theme_toml(
         base_preset,
         matugen_scheme,
         matugen_contrast,
+        matugen_light,
         anim_profile,
         sound_slug,
         icon_theme,
@@ -1437,26 +1445,26 @@ right = ["volume", "systray"]
         "#;
         assert!(parse_theme_toml("bad-hud", Path::new("/tmp/bad-hud"), bad_hud).is_err());
         for mode in [
+            "yamanote-station",
+            "ruled-marginalia",
+            "op1-scope",
+            "eink-folio",
+            "celadon-seal",
+            "alpine-compass",
             "combine-citadel",
             "aperture-overgrown",
             "hev-biosuit",
             "cs-tactical",
             "ancient-battle",
             "mannco-brass",
-            "saferoom-stash",
-            "xen-resonance",
-            "ink-marginalia",
             "cassette-deck",
             "cad-schematic",
-            "orbital-orrery",
-            "bauhaus-poster",
-            "tachometer-arc",
-            "runic-monolith",
-            "crt-waveform",
-            "herbarium-arch",
-            "foundry-crucible",
+            "vfd-spectrum",
+            "copper-astrolabe",
+            "acrylic-rings",
+            "phosphor-matrix",
+            "terracotta-sundial",
             "hydrophone-strip",
-            "vinyl-plinth",
         ] {
             assert!(is_valid_hud_mode(mode), "missing hud_mode {mode}");
         }

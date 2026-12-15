@@ -1921,6 +1921,7 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
     };
 
     let scheme_arg = format!("scheme-{scheme}");
+    let mode_flag = matugen_mode_flag(&cache);
     run_quiet(
         "matugen",
         &[
@@ -1931,7 +1932,7 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
             "-t",
             &scheme_arg,
             "-m",
-            "dark",
+            mode_flag,
             "--prefer",
             "saturation",
             "--contrast",
@@ -2249,7 +2250,15 @@ pub(crate) fn is_matugen_black_fallback(json_out: &str) -> bool {
     primary.eq_ignore_ascii_case("#00daf1") && surface.eq_ignore_ascii_case("#091517")
 }
 
-fn matugen_would_fallback_black(img: &Path, scheme_arg: &str, contrast: &str) -> bool {
+fn matugen_mode_flag(cache: &Path) -> &'static str {
+    let is_light = fs::read_to_string(cache.join("soberano_matugen_light.txt"))
+        .ok()
+        .map(|s| s.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if is_light { "light" } else { "dark" }
+}
+
+fn matugen_would_fallback_black(img: &Path, scheme_arg: &str, contrast: &str, mode_flag: &str) -> bool {
     let img_str = img.to_string_lossy().into_owned();
     let Ok(out) = Command::new("matugen")
         .args([
@@ -2260,7 +2269,7 @@ fn matugen_would_fallback_black(img: &Path, scheme_arg: &str, contrast: &str) ->
             "-t",
             scheme_arg,
             "-m",
-            "dark",
+            mode_flag,
             "--prefer",
             "dominant",
             "--contrast",
@@ -2620,7 +2629,8 @@ pub fn sync_live_palette_async(
         .unwrap_or_else(|| "0.0".to_string());
     let scheme_arg = format!("scheme-{scheme}");
 
-    if matugen_would_fallback_black(&prev, &scheme_arg, &contrast) {
+    let mode_flag = matugen_mode_flag(&cache);
+    if matugen_would_fallback_black(&prev, &scheme_arg, &contrast, mode_flag) {
         return Ok(());
     }
     if !is_live_target_current(&state_file, target_str) {
@@ -2639,7 +2649,7 @@ pub fn sync_live_palette_async(
             "-t",
             &scheme_arg,
             "-m",
-            "dark",
+            mode_flag,
             "--prefer",
             "dominant",
             "--contrast",

@@ -61,7 +61,7 @@ O **Soberano** foi desenvolvido com um motor de temas responsivo integrado ao Ma
 | <img src="assets/screenshots/tema-biolum-reef.webp" width="100%"> | <img src="assets/screenshots/ferramenta-temas.webp" width="100%"> |
 
 > [!TIP]
-> **São 23 bundles nativos + Loja GitHub oficial (`ViniciusPHDU20/soberano-themes` · `v3.1.0`) com 25 arquiteturas multi-edge sob demanda verificadas por SHA-256 — 48 fontes oficiais distintas do Arch e zero asset reaproveitado; todas as capturas são da sessão real, sem mockup.**
+> **São 23 bundles nativos + Loja GitHub oficial (`ViniciusPHDU20/soberano-themes` · `v3.2.0`) com 25 arquiteturas multi-edge sob demanda verificadas por SHA-256 — 48 fontes oficiais distintas do Arch, 48 pacotes de cursor vetorial exclusivos (`Hyprcursor` + `Xcursor`) e zero asset reaproveitado; todas as capturas são da sessão real, sem mockup.**
 > Alterne com **`Super + Ctrl + B`** ou **`soberano-theme`** no terminal (estúdio GTK4 nativo `soberano-theme-rs`, abas **Temas**, **Barras · 26** e **Loja · GitHub**). Cada tema aplica wallpaper, geometria da barra Wayle (26 presets + bordas customizadas), tipografia própria sincronizada em barra/GTK4/HUD/Fuzzel/Kitty, dashboard e esquema Matugen, shaders GLSL 300 es adaptativos, curva de animação, cursor vetorial (`Hyprcursor` + `Xcursor`), emblema SVG e pack de 10 sons DSP em Opus — de uma vez, sem Python residente.
 
 ### Som interativo por tema
@@ -198,7 +198,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ---
 
-## Fluxo do Projeto (Arquitetura v2.1.5)
+## Fluxo do Projeto (Arquitetura v2.1.6)
 
 Apenas **4 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs` e `soberano-wallpaper-watcher-rs`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
@@ -233,6 +233,10 @@ flowchart LR
   Hypr -->|Super + A / K / G / Shift + Q| O
   BootInstall --> Boot
 ```
+
+### Destaques da Versão `v2.1.6`
+- **Catálogo Onda 2 `v3.2.0` reconstruído do zero (`48/48` fontes + `48/48` cursores + `48/48` packs DSP)**: substituídos todos os clones repetitivos por **20 arquiteturas radicalmente distintas**, incluindo 7 temas claros/papel/esmalte reais via `matugen_light` (`matugen -m light` + `adw-gtk3` + `Papirus-Light`: *Yamanote Shinjuku*, *Ruled Looseleaf*, *Teenage Field*, *E-Ink Broadsheet*, *Celadon Porcelain*, *Alpine Sunlit*, *Acrylic Studio Clean*), 6 universos Valve dedicados (*City 17 Citadel*, *Aperture Overgrown*, *Black Mesa HEV*, *Counter-Strike Tactical*, *Dota Ancients*, *Mann Co. TF2*) e 7 temas analógicos/minerais/CRT (*Cassette Deck 80s*, *Cyanotype CAD Pro*, *Amber VFD Rack*, *Copper Astrolabe*, *Phosphor P39 Matrix*, *Terracotta Clay*, *Arctic Hydrophone*).
+- **HUDs Cairo não-obstrutivos (`Layer::Bottom`)**: estampa, osciloscópios, medidores HEV/radar e selos de desktop sem `exclusive_zone` agora operam estritamente em `Layer::Bottom` (ocultando automaticamente em tela cheia), garantindo que janelas abertas nunca fiquem cobertas por widgets flutuantes; `Layer::Top` fica restrito a barras finas contínuas reservadas (`26–42px`).
 
 ### Destaques da Versão `v2.1.5`
 - **20 novos temas multi-edge exclusivos na Loja (`soberano-themes` · total 25 na Loja / 48 temas)**: inclui 8 arquiteturas inspiradas no universo Valve (*City 17 Combine*, *Aperture Sector 7*, *Black Mesa HEV*, *CS2 Tactical*, *Dota Ancients*, *Mann Co. Badlands*, *Quarantine Parish*, *Zenith Xen*) e 12 arquiteturas inéditas (*Ink Notebook*, *Cassette 80s*, *Master CAD Schematic*, *Vortex Observatory*, *Brutalist Bauhaus*, *Akira Neo-Tokyo*, *Valkyrie Basalt*, *Amber Oscilloscope*, *Botanical Herbarium*, *Magma Foundry*, *Arctic Hydrophone* e *Velvet Vinyl Lounge*) — cada um com HUD Cairo exclusivo em `soberano-theme-hud-rs`, cursor dual dedicado, pack próprio de 10 sons DSP `.opus` (total 250 sons na Loja), emblema SVG e 48/48 fontes oficiais distintas do Arch.

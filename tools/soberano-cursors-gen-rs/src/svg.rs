@@ -279,25 +279,88 @@ fn pointer_geometry(spec: &CursorSpec, mirror_x: bool) -> (String, String) {
                 ),
             )
         }
-        PointerStyle::City17Combine | PointerStyle::CadBlueprint => {
+        PointerStyle::YamanoteShinjuku => {
+            // Enamel Tokyo railway signage arrow: wide crisp white plate, black border, Yamanote red line + green dot
+            let base = "M3.5 2.4 L18.2 11.4 L12.8 12.6 L15.6 19.6 L12.8 20.8 L9.8 13.8 L5.2 17.6 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}" transform="translate(1.1,1.1)"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.8" stroke-linejoin="miter"/><rect x="5.4" y="6.8" width="5.2" height="2.2" fill="{ac}"/><circle cx="12.0" cy="18.2" r="1.4" fill="{a2}" stroke="{st}" stroke-width="0.8"/>"#
+                ),
+            )
+        }
+        PointerStyle::RuledLooseleaf => {
+            // Inked fountain-pen nib pointer
+            let base = "M3.4 2.4 L17.6 11.0 L13.2 13.0 L15.8 19.6 L13.0 21.0 L9.8 14.2 L5.6 17.6 L4.6 11.6 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.65" stroke-linejoin="miter"/><path d="M3.8 2.8 L10.2 11.4" stroke="{st}" stroke-width="1.25"/><circle cx="10.2" cy="11.4" r="1.45" fill="{ac}"/><circle cx="6.2" cy="14.4" r="1.0" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::TeenageField => {
+            // Hardware matte anodized wedge + Braun signal orange dot
+            let base = "M3.4 2.6 L18.2 11.8 L11.8 12.6 L15.0 19.8 L12.4 21.0 L9.2 13.8 L4.6 17.8 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.55" stroke-linejoin="miter"/><path d="M5.4 4.8 L14.6 11.0 L10.2 11.6 L6.0 14.8 Z" fill="{f2}"/><circle cx="8.8" cy="10.4" r="2.2" fill="{ac}"/><rect x="12.2" y="18.0" width="2.2" height="2.2" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::EinkBroadsheet => {
+            // High-contrast crisp editorial quill pointer with 1px inner ink line
+            let base = "M3.5 2.3 L17.2 10.6 L12.2 12.2 L14.8 19.8 L12.4 20.8 L9.6 13.2 L5.2 16.8 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.75" stroke-linejoin="miter"/><path d="M5.2 5.2 L11.2 10.8 M7.4 12.2 L12.2 19.6" stroke="{ac}" stroke-width="1.0"/><path d="M8.6 8.8 L10.2 10.4 L8.6 12.0 L7.0 10.4 Z" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::CeladonPorcelain => {
+            // Curved jade porcelain petal pointer
+            let base = "M3.6 2.5 C9.4 4.2 15.2 8.4 17.6 12.2 C14.6 13.0 12.4 13.2 11.2 13.8 L14.0 20.0 L11.6 21.0 L8.8 14.4 C6.6 15.8 5.2 17.4 4.2 18.6 C3.4 13.2 3.2 7.4 3.6 2.5 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.5" stroke-linejoin="round"/><path d="M5.2 4.8 Q9.0 9.0 10.4 12.2" fill="none" stroke="{ac}" stroke-width="1.35" stroke-linecap="round"/><circle cx="7.4" cy="9.2" r="1.4" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::AlpineSunlit => {
+            // Alpine directional arrow with bold triangular chevron insert
+            let base = "M3.4 2.4 L18.8 11.6 L12.6 12.6 L15.6 19.8 L13.0 21.0 L9.8 13.8 L4.8 17.8 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.75" stroke-linejoin="miter"/><path d="M5.6 5.0 L14.4 10.8 L8.6 12.8 Z" fill="{ac}" stroke="{st}" stroke-width="0.8"/><path d="M10.8 14.2 L13.6 19.6" stroke="{a2}" stroke-width="1.8" stroke-linecap="square"/>"#
+                ),
+            )
+        }
+        PointerStyle::City17Combine => {
+            // Brutalist Overwatch bracket wedge
             let base = "M3.5 2.5 L18.5 11.4 L12.6 12.6 L15.6 19.8 L13.0 21.0 L9.8 13.9 L5.2 17.6 Z";
             (
                 format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
                 format!(
-                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.5" stroke-linejoin="miter"/><path d="M5.2 4.8 L15.2 11.0 L10.6 12.0 L6.4 15.0 Z" fill="{f2}"/><path d="M4.8 4.4 L10.8 12.2" stroke="{ac}" stroke-width="1.25"/><circle cx="13.6" cy="19.0" r="1.1" fill="{a2}"/>"#
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.5" stroke-linejoin="miter"/><path d="M5.2 4.8 L15.2 11.0 L10.6 12.0 L6.4 15.0 Z" fill="{f2}"/><path d="M4.8 4.4 L10.8 12.2" stroke="{ac}" stroke-width="1.4"/><circle cx="13.6" cy="19.0" r="1.1" fill="{a2}"/>"#
                 ),
             )
         }
-        PointerStyle::ApertureOvergrown | PointerStyle::VortexAstro => {
+        PointerStyle::ApertureOvergrown => {
+            // Aperture circular optic lens ring insert
             let base = "M3.5 2.5 L18.2 11.8 L12.2 12.8 L15.4 19.6 L12.8 20.9 L9.5 13.8 L5.0 17.8 Z";
             (
                 format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
                 format!(
-                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.45" stroke-linejoin="round"/><circle cx="9.2" cy="10.4" r="2.7" fill="{f2}" stroke="{ac}" stroke-width="1.2"/><circle cx="9.2" cy="10.4" r="1.0" fill="{a2}"/>"#
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.45" stroke-linejoin="round"/><circle cx="9.2" cy="10.4" r="2.7" fill="{f2}" stroke="{ac}" stroke-width="1.25"/><circle cx="9.2" cy="10.4" r="1.0" fill="{a2}"/>"#
                 ),
             )
         }
-        PointerStyle::BlackMesaHev | PointerStyle::AmberOscilloscope | PointerStyle::MagmaFoundry => {
+        PointerStyle::BlackMesaHev => {
+            // Beveled HEV chevron dart
             let base = "M3.5 2.5 L18.4 12.0 L12.0 13.0 L15.2 19.8 L12.4 21.0 L9.2 14.0 L4.6 18.0 Z";
             (
                 format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
@@ -306,7 +369,8 @@ fn pointer_geometry(spec: &CursorSpec, mirror_x: bool) -> (String, String) {
                 ),
             )
         }
-        PointerStyle::CsTactical | PointerStyle::QuarantineL4d2 | PointerStyle::ArcticSonar => {
+        PointerStyle::CsTactical => {
+            // Tactical crosshair dart with 4 micro reticle wings
             let base = "M3.5 2.5 L18.6 11.8 L12.4 12.8 L15.8 19.8 L13.1 21.0 L9.8 13.8 L5.0 17.8 L4.2 13.4 Z";
             (
                 format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
@@ -315,7 +379,8 @@ fn pointer_geometry(spec: &CursorSpec, mirror_x: bool) -> (String, String) {
                 ),
             )
         }
-        PointerStyle::DotaAncients | PointerStyle::ZenithXen | PointerStyle::ValkyrieNord => {
+        PointerStyle::DotaAncients => {
+            // Faceted Ancient diamond gauntlet blade
             let base = "M3.5 2.5 L17.8 11.4 L13.4 12.6 L16.2 19.8 L13.2 21.0 L10.0 14.2 L5.4 18.2 L4.0 13.6 Z";
             (
                 format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
@@ -324,31 +389,93 @@ fn pointer_geometry(spec: &CursorSpec, mirror_x: bool) -> (String, String) {
                 ),
             )
         }
-        PointerStyle::ManncoTf2 | PointerStyle::BrutalistBauhaus | PointerStyle::AkiraKaneda | PointerStyle::Cassette80s => {
+        PointerStyle::ManncoTf2 => {
+            // 1968 heavy riveted plate wedge
             let base = "M3.5 2.5 L18.4 12.2 L12.2 13.0 L15.4 19.8 L12.6 21.0 L9.4 14.0 L4.8 18.0 Z";
             (
                 format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
                 format!(
-                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.6" stroke-linejoin="miter"/><path d="M5.2 4.6 L14.8 11.2 L10.6 12.0 L6.0 15.2 Z" fill="{f2}"/><rect x="7.8" y="9.2" width="3.0" height="3.0" fill="{ac}"/><circle cx="13.4" cy="19.0" r="1.0" fill="{a2}"/>"#
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.65" stroke-linejoin="miter"/><path d="M5.2 4.6 L14.8 11.2 L10.6 12.0 L6.0 15.2 Z" fill="{f2}"/><rect x="7.6" y="9.0" width="3.2" height="3.2" fill="{ac}"/><circle cx="13.4" cy="19.0" r="1.05" fill="{a2}"/>"#
                 ),
             )
         }
-        PointerStyle::InkNotebook => {
-            // Architectural Fountain Pen Nib Pointer
-            let base = "M3.5 2.5 L17.6 11.2 L13.4 13.2 L15.6 19.8 L13.0 21.0 L10.0 14.4 L5.8 17.6 L4.6 11.8 Z";
+        PointerStyle::Cassette80s => {
+            // Dual-slot analog magnetic deck pointer
+            let base = "M3.4 2.4 L18.4 11.6 L12.4 12.4 L15.6 19.8 L12.8 21.0 L9.6 13.8 L4.8 17.8 Z";
             (
                 format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
                 format!(
-                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.6" stroke-linejoin="miter"/><path d="M3.8 2.8 L10.4 11.6" stroke="{st}" stroke-width="1.2"/><circle cx="10.4" cy="11.6" r="1.45" fill="{ac}"/><circle cx="3.8" cy="2.8" r="1.0" fill="{a2}"/>"#
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.55" stroke-linejoin="miter"/><rect x="6.4" y="8.2" width="4.8" height="2.2" fill="{ac}"/><line x1="6.4" y1="11.6" x2="11.8" y2="11.6" stroke="{a2}" stroke-width="1.2"/>"#
                 ),
             )
         }
-        PointerStyle::BotanicalHerbarium | PointerStyle::VelvetVinyl => {
-            let base = "M3.5 2.5 C9.0 4.4 15.2 8.8 17.8 12.4 C14.6 13.0 12.6 13.0 11.4 13.5 L14.4 19.8 L12.0 21.0 L8.8 14.3 C6.6 15.8 5.2 17.4 4.2 18.5 C3.4 13.2 3.2 7.6 3.5 2.5 Z";
+        PointerStyle::CyanotypeCadPro => {
+            // Precision CAD T-square drafting crosshair tip + open frame
+            let base = "M3.5 2.5 L18.6 11.4 L12.6 12.6 L15.8 19.8 L13.2 21.0 L9.8 13.8 L5.2 17.6 Z";
             (
                 format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
                 format!(
-                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.55" stroke-linejoin="round"/><path d="M5.0 4.6 Q8.8 9.2 10.6 12.2" fill="none" stroke="{ac}" stroke-width="1.25" stroke-linecap="round"/><circle cx="10.6" cy="12.2" r="1.2" fill="{a2}"/>"#
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.35" stroke-linejoin="miter"/><path d="M5.4 5.0 L14.4 10.6 L10.0 11.6 L6.2 14.4 Z" fill="none" stroke="{ac}" stroke-width="1.0"/><path d="M1.4 2.5 H3.0 M3.5 0.5 V2.0" stroke="{a2}" stroke-width="1.1"/>"#
+                ),
+            )
+        }
+        PointerStyle::AmberVfdRack => {
+            // VFD hollow glowing filament chevron
+            let base = "M3.4 2.4 L18.0 11.6 L12.2 12.8 L15.2 19.6 L12.4 20.8 L9.4 13.8 L4.8 17.4 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.45" stroke-linejoin="miter"/><path d="M5.8 5.2 L12.8 10.4 M6.0 8.8 L11.0 12.0" stroke="{ac}" stroke-width="1.25"/><circle cx="4.6" cy="4.2" r="1.0" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::CopperAstrolabe => {
+            // Engraved copper astrolabe twin-ring pointer
+            let base = "M3.5 2.5 L18.0 11.2 L12.4 12.6 L15.2 19.8 L12.6 21.0 L9.6 13.8 L4.8 17.6 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.45" stroke-linejoin="round"/><circle cx="9.0" cy="10.4" r="3.0" fill="none" stroke="{ac}" stroke-width="1.0"/><circle cx="9.0" cy="10.4" r="1.15" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::AcrylicStudioClean => {
+            // Soft rounded alabaster translucent studio spear
+            let base = "M3.6 2.6 Q11.0 6.8 18.0 11.6 L12.2 12.8 L15.0 19.8 Q13.4 20.8 12.2 20.8 L9.4 13.8 L5.2 17.6 Q4.0 10.2 3.6 2.6 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}" opacity="0.24"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.35" stroke-linejoin="round"/><path d="M5.2 4.8 L13.8 11.0 L9.8 12.2 L6.2 14.8 Z" fill="{f2}" opacity="0.8"/><circle cx="8.4" cy="9.8" r="1.35" fill="{ac}"/>"#
+                ),
+            )
+        }
+        PointerStyle::PhosphorMatrix => {
+            // Pure CRT wireframe vector trace pointer
+            let base = "M3.4 2.4 L18.4 11.6 L12.4 12.8 L15.4 19.6 L12.8 20.8 L9.6 14.0 L5.0 17.6 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.5" stroke-linejoin="miter"/><path d="M4.2 3.8 L13.0 10.6 M7.2 8.2 H11.2 M9.2 6.2 V10.2" stroke="{ac}" stroke-width="1.05"/><circle cx="4.0" cy="3.6" r="0.85" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::TerracottaClay => {
+            // Warm curved terracotta organic leaf arrow
+            let base = "M3.5 2.5 C8.8 4.4 15.0 8.8 17.8 12.4 C14.6 13.0 12.4 13.0 11.2 13.6 L14.2 19.8 L11.8 21.0 L8.8 14.2 C6.6 15.8 5.2 17.4 4.2 18.5 C3.4 13.2 3.2 7.6 3.5 2.5 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.55" stroke-linejoin="round"/><path d="M5.2 4.8 Q8.6 9.0 10.4 12.0" fill="none" stroke="{ac}" stroke-width="1.3" stroke-linecap="round"/><circle cx="10.4" cy="12.0" r="1.3" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::ArcticSonar => {
+            // Deep abyssal hydrophone ice facet pointer
+            let base = "M3.5 2.5 L18.4 11.4 L12.0 12.8 L15.4 19.8 L12.6 21.0 L9.4 13.8 L4.6 17.8 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.45" stroke-linejoin="miter"/><path d="M6.4 6.2 L12.8 11.0 L9.0 11.8 L6.2 14.2 Z" fill="{f2}"/><path d="M8.6 10.4 A2.4 2.4 0 0 1 11.0 12.8" fill="none" stroke="{ac}" stroke-width="1.2"/><circle cx="8.6" cy="10.4" r="1.0" fill="{a2}"/>"#
                 ),
             )
         }

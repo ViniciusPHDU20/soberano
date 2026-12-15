@@ -860,7 +860,7 @@ else
         playerctl
         pavucontrol
 
-        # Nerd Fonts, Icons & 28-Theme Typography Suite (official Arch extra)
+        # Nerd Fonts, Icons & 48-Theme Typography Suite (official Arch extra)
         ttf-jetbrains-mono-nerd
         ttf-meslo-nerd
         noto-fonts
@@ -895,6 +895,26 @@ else
         ttf-crimson-pro
         ttf-gentium-plus
         ttf-hack
+        otf-ipaexfont
+        ttf-iawriter-nerd
+        otf-geist-mono-nerd
+        ttf-caladea
+        otf-junicode
+        otf-overpass
+        ttf-ibm-plex
+        ttf-arimo-nerd
+        ttf-3270-nerd
+        ttf-charis
+        ttf-carlito
+        ttf-0xproto-nerd
+        ttf-bigblueterminal-nerd
+        otf-commit-mono-nerd
+        otf-hasklig-nerd
+        otf-hermit-nerd
+        ttf-victor-mono-nerd
+        ttf-d2coding-nerd
+        otf-monaspace
+        ttf-go-nerd
 
         # Desktop Apps (bound in variables.lua)
         nemo

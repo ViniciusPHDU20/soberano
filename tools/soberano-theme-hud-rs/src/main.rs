@@ -48,20 +48,20 @@ enum HudMode {
     CsTactical,
     AncientBattle,
     ManncoBrass,
-    SaferoomStash,
-    XenResonance,
-    InkMarginalia,
+    YamanoteStation,
+    RuledMarginalia,
+    Op1Scope,
+    EinkFolio,
+    CeladonSeal,
+    AlpineCompass,
     CassetteDeck,
     CadSchematic,
-    OrbitalOrrery,
-    BauhausPoster,
-    TachometerArc,
-    RunicMonolith,
-    CrtWaveform,
-    HerbariumArch,
-    FoundryCrucible,
+    VfdSpectrum,
+    CopperAstrolabe,
+    AcrylicRings,
+    PhosphorMatrix,
+    TerracottaSundial,
     HydrophoneStrip,
-    VinylPlinth,
 }
 
 impl HudMode {
@@ -86,26 +86,26 @@ impl HudMode {
             "lframe-rail" | "lframe" => Some(Self::LFrameRail),
             "bezel-pill" | "bezel" => Some(Self::BezelPill),
             "editorial-ticker" | "ticker" => Some(Self::EditorialTicker),
+            "yamanote-station" => Some(Self::YamanoteStation),
+            "ruled-marginalia" => Some(Self::RuledMarginalia),
+            "op1-scope" => Some(Self::Op1Scope),
+            "eink-folio" => Some(Self::EinkFolio),
+            "celadon-seal" => Some(Self::CeladonSeal),
+            "alpine-compass" => Some(Self::AlpineCompass),
             "combine-citadel" => Some(Self::CombineCitadel),
             "aperture-overgrown" => Some(Self::ApertureOvergrown),
             "hev-biosuit" => Some(Self::HevBiosuit),
             "cs-tactical" => Some(Self::CsTactical),
             "ancient-battle" => Some(Self::AncientBattle),
             "mannco-brass" => Some(Self::ManncoBrass),
-            "saferoom-stash" => Some(Self::SaferoomStash),
-            "xen-resonance" => Some(Self::XenResonance),
-            "ink-marginalia" => Some(Self::InkMarginalia),
             "cassette-deck" => Some(Self::CassetteDeck),
             "cad-schematic" => Some(Self::CadSchematic),
-            "orbital-orrery" => Some(Self::OrbitalOrrery),
-            "bauhaus-poster" => Some(Self::BauhausPoster),
-            "tachometer-arc" => Some(Self::TachometerArc),
-            "runic-monolith" => Some(Self::RunicMonolith),
-            "crt-waveform" => Some(Self::CrtWaveform),
-            "herbarium-arch" => Some(Self::HerbariumArch),
-            "foundry-crucible" => Some(Self::FoundryCrucible),
+            "vfd-spectrum" => Some(Self::VfdSpectrum),
+            "copper-astrolabe" => Some(Self::CopperAstrolabe),
+            "acrylic-rings" => Some(Self::AcrylicRings),
+            "phosphor-matrix" => Some(Self::PhosphorMatrix),
+            "terracotta-sundial" => Some(Self::TerracottaSundial),
             "hydrophone-strip" => Some(Self::HydrophoneStrip),
-            "vinyl-plinth" => Some(Self::VinylPlinth),
             _ => None,
         }
     }
@@ -131,26 +131,26 @@ impl HudMode {
             Self::LFrameRail => "lframe_rail",
             Self::BezelPill => "bezel_pill",
             Self::EditorialTicker => "editorial_ticker",
+            Self::YamanoteStation => "yamanote_station",
+            Self::RuledMarginalia => "ruled_marginalia",
+            Self::Op1Scope => "op1_scope",
+            Self::EinkFolio => "eink_folio",
+            Self::CeladonSeal => "celadon_seal",
+            Self::AlpineCompass => "alpine_compass",
             Self::CombineCitadel => "combine_citadel",
             Self::ApertureOvergrown => "aperture_overgrown",
             Self::HevBiosuit => "hev_biosuit",
             Self::CsTactical => "cs_tactical",
             Self::AncientBattle => "ancient_battle",
             Self::ManncoBrass => "mannco_brass",
-            Self::SaferoomStash => "saferoom_stash",
-            Self::XenResonance => "xen_resonance",
-            Self::InkMarginalia => "ink_marginalia",
             Self::CassetteDeck => "cassette_deck",
             Self::CadSchematic => "cad_schematic",
-            Self::OrbitalOrrery => "orbital_orrery",
-            Self::BauhausPoster => "bauhaus_poster",
-            Self::TachometerArc => "tachometer_arc",
-            Self::RunicMonolith => "runic_monolith",
-            Self::CrtWaveform => "crt_waveform",
-            Self::HerbariumArch => "herbarium_arch",
-            Self::FoundryCrucible => "foundry_crucible",
+            Self::VfdSpectrum => "vfd_spectrum",
+            Self::CopperAstrolabe => "copper_astrolabe",
+            Self::AcrylicRings => "acrylic_rings",
+            Self::PhosphorMatrix => "phosphor_matrix",
+            Self::TerracottaSundial => "terracotta_sundial",
             Self::HydrophoneStrip => "hydrophone_strip",
-            Self::VinylPlinth => "vinyl_plinth",
         }
     }
 }
@@ -179,6 +179,7 @@ pub(crate) struct HudState {
     pub(crate) accent: (f64, f64, f64),
     pub(crate) fg: (f64, f64, f64),
     pub(crate) err: (f64, f64, f64),
+    pub(crate) bg: (f64, f64, f64),
     pub(crate) audio_bands: [f64; 14],
     pub(crate) audio_peak: f64,
     pub(crate) hora_hour: i32,
@@ -217,6 +218,7 @@ impl Default for HudState {
             accent: (0.655, 0.784, 1.0),
             fg: (0.89, 0.90, 0.93),
             err: (1.0, 0.35, 0.35),
+            bg: (0.07, 0.08, 0.10),
             audio_bands: [0.0; 14],
             audio_peak: 0.0,
             hora_hour: -1,
@@ -286,12 +288,13 @@ fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
     Some((r, g, b))
 }
 
-type HudPalette = ((f64, f64, f64), (f64, f64, f64), (f64, f64, f64));
+type HudPalette = ((f64, f64, f64), (f64, f64, f64), (f64, f64, f64), (f64, f64, f64));
 
 fn load_palette() -> HudPalette {
     let mut accent = (0.655, 0.784, 1.0);
     let mut fg = (0.89, 0.90, 0.93);
     let mut err = (1.0, 0.35, 0.35);
+    let mut bg = (0.07, 0.08, 0.10);
     let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let gtk_colors = PathBuf::from(&home).join(".config/gtk-4.0/colors.css");
     if let Ok(txt) = fs::read_to_string(gtk_colors) {
@@ -304,6 +307,10 @@ fn load_palette() -> HudPalette {
                 if let Some(c) = parse_hex_rgb(rest.trim_end_matches(';')) {
                     fg = c;
                 }
+            } else if let Some(rest) = line.strip_prefix("@define-color window_bg_color ") {
+                if let Some(c) = parse_hex_rgb(rest.trim_end_matches(';')) {
+                    bg = c;
+                }
             } else if let Some(rest) = line.strip_prefix("@define-color destructive_color ") {
                 if let Some(c) = parse_hex_rgb(rest.trim_end_matches(';')) {
                     err = c;
@@ -311,7 +318,11 @@ fn load_palette() -> HudPalette {
             }
         }
     }
-    (accent, fg, err)
+    (accent, fg, err, bg)
+}
+
+pub(crate) fn is_light_bg(bg: (f64, f64, f64)) -> bool {
+    0.299 * bg.0 + 0.587 * bg.1 + 0.114 * bg.2 > 0.45
 }
 
 fn read_cpu_pair() -> (u64, u64) {
@@ -389,10 +400,11 @@ fn read_load_and_uptime() -> (String, String) {
 }
 
 fn query_hypr_into(dir: &std::path::Path, st: &mut HudState) {
-    let (accent, fg, err) = load_palette();
+    let (accent, fg, err, bg) = load_palette();
     st.accent = accent;
     st.fg = fg;
     st.err = err;
+    st.bg = bg;
 
     if let Some(Value::Array(arr)) = query_hypr_json(dir, b"j/monitors") {
         let mon = arr
@@ -1762,26 +1774,26 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
         HudMode::LFrameRail => store_huds::draw_lframe_rail(cr, w, h, st),
         HudMode::BezelPill => store_huds::draw_bezel_pill(cr, w, h, st),
         HudMode::EditorialTicker => store_huds::draw_editorial_ticker(cr, w, h, st),
+        HudMode::YamanoteStation => store_huds_creative::draw_yamanote_station(cr, w, h, st),
+        HudMode::RuledMarginalia => store_huds_creative::draw_ruled_marginalia(cr, w, h, st),
+        HudMode::Op1Scope => store_huds_creative::draw_op1_scope(cr, w, h, st),
+        HudMode::EinkFolio => store_huds_creative::draw_eink_folio(cr, w, h, st),
+        HudMode::CeladonSeal => store_huds_creative::draw_celadon_seal(cr, w, h, st),
+        HudMode::AlpineCompass => store_huds_creative::draw_alpine_compass(cr, w, h, st),
         HudMode::CombineCitadel => store_huds_valve::draw_combine_citadel(cr, w, h, st),
         HudMode::ApertureOvergrown => store_huds_valve::draw_aperture_overgrown(cr, w, h, st),
         HudMode::HevBiosuit => store_huds_valve::draw_hev_biosuit(cr, w, h, st),
         HudMode::CsTactical => store_huds_valve::draw_cs_tactical(cr, w, h, st),
         HudMode::AncientBattle => store_huds_valve::draw_ancient_battle(cr, w, h, st),
         HudMode::ManncoBrass => store_huds_valve::draw_mannco_brass(cr, w, h, st),
-        HudMode::SaferoomStash => store_huds_valve::draw_saferoom_stash(cr, w, h, st),
-        HudMode::XenResonance => store_huds_valve::draw_xen_resonance(cr, w, h, st),
-        HudMode::InkMarginalia => store_huds_creative::draw_ink_marginalia(cr, w, h, st),
         HudMode::CassetteDeck => store_huds_creative::draw_cassette_deck(cr, w, h, st),
         HudMode::CadSchematic => store_huds_creative::draw_cad_schematic(cr, w, h, st),
-        HudMode::OrbitalOrrery => store_huds_creative::draw_orbital_orrery(cr, w, h, st),
-        HudMode::BauhausPoster => store_huds_creative::draw_bauhaus_poster(cr, w, h, st),
-        HudMode::TachometerArc => store_huds_creative::draw_tachometer_arc(cr, w, h, st),
-        HudMode::RunicMonolith => store_huds_creative::draw_runic_monolith(cr, w, h, st),
-        HudMode::CrtWaveform => store_huds_creative::draw_crt_waveform(cr, w, h, st),
-        HudMode::HerbariumArch => store_huds_creative::draw_herbarium_arch(cr, w, h, st),
-        HudMode::FoundryCrucible => store_huds_creative::draw_foundry_crucible(cr, w, h, st),
+        HudMode::VfdSpectrum => store_huds_creative::draw_vfd_spectrum(cr, w, h, st),
+        HudMode::CopperAstrolabe => store_huds_creative::draw_copper_astrolabe(cr, w, h, st),
+        HudMode::AcrylicRings => store_huds_creative::draw_acrylic_rings(cr, w, h, st),
+        HudMode::PhosphorMatrix => store_huds_creative::draw_phosphor_matrix(cr, w, h, st),
+        HudMode::TerracottaSundial => store_huds_creative::draw_terracotta_sundial(cr, w, h, st),
         HudMode::HydrophoneStrip => store_huds_creative::draw_hydrophone_strip(cr, w, h, st),
-        HudMode::VinylPlinth => store_huds_creative::draw_vinyl_plinth(cr, w, h, st),
     }
 }
 
@@ -2092,7 +2104,8 @@ fn build_ui(app: &Application, mode: HudMode) {
             area.set_hexpand(true);
         }
         HudMode::Viewfinder => {
-            window.set_layer(Layer::Top);
+            // Non-exclusive desktop ornament -> keep on Layer::Bottom so windows never sit underneath.
+            window.set_layer(Layer::Bottom);
             window.set_anchor(Edge::Bottom, true);
             window.set_anchor(Edge::Left, true);
             window.set_anchor(Edge::Right, true);
@@ -2128,9 +2141,8 @@ fn build_ui(app: &Application, mode: HudMode) {
             area.set_vexpand(true);
         }
         HudMode::BezelPill => {
-            // Anchored ONLY to Right edge -> compositor vertically centers the floating capsule;
-            // all 4 screen corners remain completely bare.
-            window.set_layer(Layer::Top);
+            // Non-exclusive desktop capsule -> Layer::Bottom guarantees opened windows stay above it.
+            window.set_layer(Layer::Bottom);
             window.set_anchor(Edge::Right, true);
             window.set_margin(Edge::Right, 12);
             window.set_exclusive_zone(0);
@@ -2149,201 +2161,211 @@ fn build_ui(app: &Application, mode: HudMode) {
             area.set_content_height(38);
             area.set_hexpand(true);
         }
-        HudMode::CombineCitadel => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Right, true);
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Bottom, true);
-            window.set_exclusive_zone(0);
-            area.set_content_width(390);
-            area.set_vexpand(true);
-        }
-        HudMode::ApertureOvergrown => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Bottom, 10);
-            window.set_exclusive_zone(0);
-            area.set_content_height(88);
-            area.set_hexpand(true);
-        }
-        HudMode::HevBiosuit => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Bottom, 10);
-            window.set_exclusive_zone(0);
-            area.set_content_height(74);
-            area.set_hexpand(true);
-        }
-        HudMode::CsTactical => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Top, 10);
-            window.set_exclusive_zone(0);
-            area.set_content_height(136);
-            area.set_hexpand(true);
-        }
-        HudMode::AncientBattle => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Bottom, 8);
-            window.set_exclusive_zone(0);
-            area.set_content_height(88);
-            area.set_hexpand(true);
-        }
-        HudMode::ManncoBrass => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Top, 10);
-            window.set_exclusive_zone(0);
-            area.set_content_height(66);
-            area.set_hexpand(true);
-        }
-        HudMode::SaferoomStash => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Bottom, 10);
-            window.set_exclusive_zone(0);
-            area.set_content_height(70);
-            area.set_hexpand(true);
-        }
-        HudMode::XenResonance => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Left, true);
-            window.set_margin(Edge::Left, 12);
-            window.set_exclusive_zone(0);
-            area.set_content_width(76);
-            area.set_content_height(310);
-        }
-        HudMode::InkMarginalia => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Bottom, 10);
-            window.set_exclusive_zone(0);
-            area.set_content_height(70);
-            area.set_hexpand(true);
-        }
-        HudMode::CassetteDeck => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Bottom, 8);
-            window.set_margin(Edge::Right, 88);
-            window.set_exclusive_zone(0);
-            area.set_content_height(56);
-            area.set_hexpand(true);
-        }
-        HudMode::CadSchematic => {
+        HudMode::YamanoteStation => {
+            // Continuous top railway signboard strip: reserved exclusive zone, zero window occlusion.
             window.set_layer(Layer::Top);
             window.set_anchor(Edge::Top, true);
             window.set_anchor(Edge::Left, true);
             window.set_anchor(Edge::Right, true);
             window.set_margin(Edge::Top, 0);
             window.auto_exclusive_zone_enable();
-            area.set_content_height(30);
+            area.set_content_height(42);
             area.set_hexpand(true);
         }
-        HudMode::OrbitalOrrery => {
-            window.set_layer(Layer::Top);
+        HudMode::RuledMarginalia => {
+            window.set_layer(Layer::Bottom);
             window.set_anchor(Edge::Bottom, true);
             window.set_anchor(Edge::Right, true);
             window.set_margin(Edge::Bottom, 12);
             window.set_margin(Edge::Right, 14);
             window.set_exclusive_zone(0);
-            area.set_content_width(252);
-            area.set_content_height(144);
+            area.set_content_width(270);
+            area.set_content_height(74);
         }
-        HudMode::BauhausPoster => {
-            window.set_layer(Layer::Top);
+        HudMode::Op1Scope => {
+            window.set_layer(Layer::Bottom);
             window.set_anchor(Edge::Top, true);
             window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Top, 12);
-            window.set_margin(Edge::Right, 14);
+            window.set_margin(Edge::Top, 14);
+            window.set_margin(Edge::Right, 16);
             window.set_exclusive_zone(0);
-            area.set_content_width(256);
-            area.set_content_height(106);
-        }
-        HudMode::TachometerArc => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Left, true);
-            window.set_margin(Edge::Top, 12);
-            window.set_margin(Edge::Left, 14);
-            window.set_exclusive_zone(0);
-            area.set_content_width(236);
-            area.set_content_height(98);
-        }
-        HudMode::RunicMonolith => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Left, true);
-            window.set_margin(Edge::Left, 10);
-            window.set_exclusive_zone(0);
-            area.set_content_width(60);
-            area.set_content_height(308);
-        }
-        HudMode::CrtWaveform => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Bottom, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Bottom, 12);
-            window.set_margin(Edge::Right, 14);
-            window.set_exclusive_zone(0);
-            area.set_content_width(278);
-            area.set_content_height(96);
-        }
-        HudMode::HerbariumArch => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Top, 12);
-            window.set_margin(Edge::Right, 14);
-            window.set_exclusive_zone(0);
-            area.set_content_width(246);
-            area.set_content_height(92);
-        }
-        HudMode::FoundryCrucible => {
-            window.set_layer(Layer::Top);
-            window.set_anchor(Edge::Top, true);
-            window.set_anchor(Edge::Right, true);
-            window.set_margin(Edge::Top, 12);
-            window.set_margin(Edge::Right, 14);
-            window.set_exclusive_zone(0);
-            area.set_content_width(248);
+            area.set_content_width(286);
             area.set_content_height(86);
         }
-        HudMode::HydrophoneStrip => {
+        HudMode::EinkFolio => {
+            // Continuous slim E-Ink bottom colophon rule: exclusive zone.
             window.set_layer(Layer::Top);
             window.set_anchor(Edge::Bottom, true);
             window.set_anchor(Edge::Left, true);
             window.set_anchor(Edge::Right, true);
             window.set_margin(Edge::Bottom, 0);
             window.auto_exclusive_zone_enable();
-            area.set_content_height(34);
+            area.set_content_height(26);
             area.set_hexpand(true);
         }
-        HudMode::VinylPlinth => {
-            window.set_layer(Layer::Top);
+        HudMode::CeladonSeal => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Top, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Top, 14);
+            window.set_margin(Edge::Right, 16);
+            window.set_exclusive_zone(0);
+            area.set_content_width(212);
+            area.set_content_height(84);
+        }
+        HudMode::AlpineCompass => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Bottom, 14);
+            window.set_margin(Edge::Right, 14);
+            window.set_exclusive_zone(0);
+            area.set_content_width(250);
+            area.set_content_height(74);
+        }
+        HudMode::CombineCitadel => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Bottom, 12);
+            window.set_margin(Edge::Right, 14);
+            window.set_exclusive_zone(0);
+            area.set_content_width(286);
+            area.set_content_height(58);
+        }
+        HudMode::ApertureOvergrown => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Bottom, 12);
+            window.set_margin(Edge::Right, 14);
+            window.set_exclusive_zone(0);
+            area.set_content_width(268);
+            area.set_content_height(68);
+        }
+        HudMode::HevBiosuit => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Left, true);
+            window.set_margin(Edge::Bottom, 12);
+            window.set_margin(Edge::Left, 14);
+            window.set_exclusive_zone(0);
+            area.set_content_width(276);
+            area.set_content_height(68);
+        }
+        HudMode::CsTactical => {
+            window.set_layer(Layer::Bottom);
             window.set_anchor(Edge::Top, true);
             window.set_anchor(Edge::Left, true);
             window.set_margin(Edge::Top, 12);
             window.set_margin(Edge::Left, 14);
             window.set_exclusive_zone(0);
-            area.set_content_width(248);
+            area.set_content_width(236);
+            area.set_content_height(84);
+        }
+        HudMode::AncientBattle => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Bottom, 12);
+            window.set_margin(Edge::Right, 14);
+            window.set_exclusive_zone(0);
+            area.set_content_width(264);
+            area.set_content_height(70);
+        }
+        HudMode::ManncoBrass => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Top, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Top, 12);
+            window.set_margin(Edge::Right, 14);
+            window.set_exclusive_zone(0);
+            area.set_content_width(256);
+            area.set_content_height(74);
+        }
+        HudMode::CassetteDeck => {
+            // Full-span slim analog cassette transport strip: exclusive bottom zone.
+            window.set_layer(Layer::Top);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Left, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Bottom, 0);
+            window.auto_exclusive_zone_enable();
+            area.set_content_height(28);
+            area.set_hexpand(true);
+        }
+        HudMode::CadSchematic => {
+            // Full-span slim cyanotype engineering title strip: exclusive top zone.
+            window.set_layer(Layer::Top);
+            window.set_anchor(Edge::Top, true);
+            window.set_anchor(Edge::Left, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Top, 0);
+            window.auto_exclusive_zone_enable();
+            area.set_content_height(26);
+            area.set_hexpand(true);
+        }
+        HudMode::VfdSpectrum => {
+            // Full-span 80s HI-FI vacuum fluorescent spectrum deck: exclusive bottom zone.
+            window.set_layer(Layer::Top);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Left, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Bottom, 0);
+            window.auto_exclusive_zone_enable();
+            area.set_content_height(28);
+            area.set_hexpand(true);
+        }
+        HudMode::CopperAstrolabe => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Bottom, 12);
+            window.set_margin(Edge::Right, 14);
+            window.set_exclusive_zone(0);
+            area.set_content_width(264);
+            area.set_content_height(90);
+        }
+        HudMode::AcrylicRings => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Bottom, 14);
+            window.set_margin(Edge::Right, 16);
+            window.set_exclusive_zone(0);
+            area.set_content_width(232);
+            area.set_content_height(80);
+        }
+        HudMode::PhosphorMatrix => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Top, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Top, 14);
+            window.set_margin(Edge::Right, 16);
+            window.set_exclusive_zone(0);
+            area.set_content_width(274);
             area.set_content_height(88);
+        }
+        HudMode::TerracottaSundial => {
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Bottom, 12);
+            window.set_margin(Edge::Right, 14);
+            window.set_exclusive_zone(0);
+            area.set_content_width(252);
+            area.set_content_height(86);
+        }
+        HudMode::HydrophoneStrip => {
+            // Full-span Arctic sub-glacial hydrophone strip: exclusive bottom zone.
+            window.set_layer(Layer::Top);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Left, true);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Bottom, 0);
+            window.auto_exclusive_zone_enable();
+            area.set_content_height(26);
+            area.set_hexpand(true);
         }
     }
 
@@ -2417,27 +2439,27 @@ fn build_ui(app: &Application, mode: HudMode) {
                 | HudMode::LFrameRail
                 | HudMode::BezelPill
                 | HudMode::EditorialTicker
+                | HudMode::YamanoteStation
+                | HudMode::Op1Scope
                 | HudMode::CombineCitadel
                 | HudMode::ApertureOvergrown
                 | HudMode::CsTactical
                 | HudMode::AncientBattle
-                | HudMode::XenResonance
                 | HudMode::CassetteDeck
-                | HudMode::OrbitalOrrery
-                | HudMode::TachometerArc
-                | HudMode::RunicMonolith
-                | HudMode::CrtWaveform
+                | HudMode::VfdSpectrum
+                | HudMode::CopperAstrolabe
+                | HudMode::PhosphorMatrix
                 | HudMode::HydrophoneStrip
-                | HudMode::VinylPlinth
         );
         let interval_ms = if smooth_tick { 1000 } else { 2000 };
         glib::timeout_add_local(std::time::Duration::from_millis(interval_ms), move || {
             let mut cur = st_tick.borrow_mut();
             let prev_val = cur.clone();
-            let (acc, fgc, errc) = load_palette();
+            let (acc, fgc, errc, bgc) = load_palette();
             cur.accent = acc;
             cur.fg = fgc;
             cur.err = errc;
+            cur.bg = bgc;
             cur.font_primary = load_active_font();
             if track_sys {
                 let mut pc = prev_ref.borrow_mut();
@@ -2453,7 +2475,7 @@ fn build_ui(app: &Application, mode: HudMode) {
         });
     }
 
-    // Live PipeWire audio spectrum analyzer for Aurora, Tape & Store multi-edge instruments
+    // Live PipeWire audio spectrum analyzer for Aurora, Tape & audio-reactive Store instruments
     if matches!(
         mode,
         HudMode::Aurora
@@ -2461,13 +2483,12 @@ fn build_ui(app: &Application, mode: HudMode) {
             | HudMode::Viewfinder
             | HudMode::TelemetryTower
             | HudMode::BezelPill
+            | HudMode::Op1Scope
             | HudMode::ApertureOvergrown
-            | HudMode::XenResonance
             | HudMode::CassetteDeck
-            | HudMode::TachometerArc
-            | HudMode::CrtWaveform
+            | HudMode::VfdSpectrum
+            | HudMode::PhosphorMatrix
             | HudMode::HydrophoneStrip
-            | HudMode::VinylPlinth
     ) {
         spawn_aurora_audio_monitor();
     }
@@ -2503,6 +2524,7 @@ fn build_ui(app: &Application, mode: HudMode) {
                                 merged.accent = snapshot.accent;
                                 merged.fg = snapshot.fg;
                                 merged.err = snapshot.err;
+                                merged.bg = snapshot.bg;
                                 if *cur != merged {
                                     *cur = merged;
                                     da_ui.queue_draw();
@@ -2753,7 +2775,7 @@ fn run_watch(mode_str: &str) -> i32 {
 fn main() -> glib::ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("soberano-theme-hud-rs [--hud <cyberpunk|swiss|retro|crimson|stealth|zen|aurora|portal|baphomet|chronos|sonar|origami|tape|biolum|viewfinder|telemetry-tower|lframe-rail|bezel-pill|editorial-ticker|combine-citadel|aperture-overgrown|hev-biosuit|cs-tactical|ancient-battle|mannco-brass|saferoom-stash|xen-resonance|ink-marginalia|cassette-deck|cad-schematic|orbital-orrery|bauhaus-poster|tachometer-arc|runic-monolith|crt-waveform|herbarium-arch|foundry-crucible|hydrophone-strip|vinyl-plinth>] [--watch <cyber|retro|eclipse|portal|baphomet|chronos|sonar|origami|tape|biolum>]");
+        println!("soberano-theme-hud-rs [--hud <cyberpunk|swiss|retro|crimson|stealth|zen|aurora|portal|baphomet|chronos|sonar|origami|tape|biolum|viewfinder|telemetry-tower|lframe-rail|bezel-pill|editorial-ticker|yamanote-station|ruled-marginalia|op1-scope|eink-folio|celadon-seal|alpine-compass|combine-citadel|aperture-overgrown|hev-biosuit|cs-tactical|ancient-battle|mannco-brass|cassette-deck|cad-schematic|vfd-spectrum|copper-astrolabe|acrylic-rings|phosphor-matrix|terracotta-sundial|hydrophone-strip>] [--watch <cyber|retro|eclipse|portal|baphomet|chronos|sonar|origami|tape|biolum>]");
         return glib::ExitCode::SUCCESS;
     }
 

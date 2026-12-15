@@ -8,6 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const THEME_COUNT: u8 = 23;
+pub const MATERIAL_COUNT: u8 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThemeUiStyle {
@@ -96,6 +97,27 @@ pub fn map_font_preset(preset: &str) -> Option<&'static str> {
         "crimson-pro" => Some("'Crimson Pro', 'Noto Serif', serif"),
         "gentium" => Some("'Gentium Plus', 'Noto Serif', serif"),
         "hack" => Some("'Hack', 'JetBrainsMono Nerd Font', monospace"),
+        // Wave-2 Store exclusive typography (48/48 total distinct Arch extra families)
+        "ipaex" | "ipaexgothic" => Some("'IPAexGothic', 'Noto Sans CJK JP', sans-serif"),
+        "iawriter" | "iawriter-duo" => Some("'iMWritingDuo Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "geist-mono" | "geist" => Some("'GeistMono Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "caladea" => Some("'Caladea', 'Noto Serif', serif"),
+        "junicode" => Some("'Junicode', 'Noto Serif', serif"),
+        "overpass" => Some("'Overpass', 'Noto Sans', sans-serif"),
+        "ibm-plex" | "plex-mono" => Some("'IBM Plex Mono', 'JetBrainsMono Nerd Font', monospace"),
+        "arimo" => Some("'Arimo Nerd Font', 'Noto Sans', sans-serif"),
+        "3270" | "ibm3270" => Some("'3270 Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "charis" => Some("'Charis', 'Noto Serif', serif"),
+        "carlito" => Some("'Carlito', 'Noto Sans', sans-serif"),
+        "0xproto" => Some("'0xProto Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "bigblue" | "bigblue437" => Some("'BigBlueTerm437 Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "commit-mono" => Some("'CommitMono Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "hasklig" | "hasklug" => Some("'Hasklug Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "hermit" | "hurmit" => Some("'Hurmit Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "victor-mono" => Some("'VictorMono Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "d2coding" => Some("'D2KodingLigature Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "monaspace" | "monaspace-argon" => Some("'Monaspace Argon', 'JetBrainsMono Nerd Font', monospace"),
+        "gomono" | "go-mono" => Some("'GoMono Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
         _ => None,
     }
 }
@@ -194,7 +216,7 @@ impl ThemeUiStyle {
             match key {
                 "texture_preset" => {
                     if let Ok(id) = val.parse::<u8>() {
-                        if (1..=THEME_COUNT).contains(&id) {
+                        if (1..=MATERIAL_COUNT).contains(&id) {
                             self.theme_id = id;
                         }
                     }
@@ -854,6 +876,85 @@ impl ThemeUiStyle {
                 }}\n\
                 {card_sel} {{ background-image: linear-gradient(155deg, alpha({accent}, 0.10), alpha({fg}, 0.02) 72%); }}"
             ),
+            // 24: Japanese Railway Enamel Signage (hard ink edge, solid zero-blur offset shadow)
+            24 => format!(
+                "{shell_sel} {{ \
+                    border-top: 4px solid {accent}; \
+                    box-shadow: 6px 6px 0 alpha({fg}, 0.88), inset 0 -2px 0 alpha({fg}, 0.18); \
+                }}\n\
+                {card_sel} {{ \
+                    border: 2px solid alpha({fg}, 0.85); \
+                    box-shadow: 3px 3px 0 alpha({accent}, 0.82); \
+                }}"
+            ),
+            // 25: Ruled Notebook Paper (light ruled horizontal lines + left margin ink rule)
+            25 => format!(
+                "{shell_sel} {{ \
+                    background-image: \
+                        linear-gradient(90deg, transparent 34px, alpha({accent}, 0.32) 34px, alpha({accent}, 0.32) 35px, transparent 35px), \
+                        repeating-linear-gradient(0deg, alpha({fg}, 0.10) 0px, alpha({fg}, 0.10) 1px, transparent 1px, transparent 22px); \
+                    box-shadow: 5px 5px 0 alpha({fg}, 0.82); \
+                }}\n\
+                {card_sel} {{ border: 2px solid alpha({fg}, 0.82); box-shadow: 3px 3px 0 alpha({fg}, 0.25); }}"
+            ),
+            // 26: OP-1 / Dieter Rams Matte Anodized Hardware
+            26 => format!(
+                "{shell_sel} {{ \
+                    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.18), inset 0 2px 0 alpha(white, 0.65), inset 0 -2px 0 alpha({fg}, 0.10); \
+                }}\n\
+                {card_sel} {{ \
+                    border: 1px solid alpha({fg}, 0.20); \
+                    box-shadow: inset 0 1px 0 alpha(white, 0.55), 0 2px 4px rgba(0, 0, 0, 0.06); \
+                }}"
+            ),
+            // 27: E-Ink Broadsheet Paper (zero blur, hairline newsprint column rules)
+            27 => format!(
+                "{shell_sel} {{ \
+                    border-top: 3px solid {fg}; \
+                    border-bottom: 1px solid alpha({fg}, 0.72); \
+                    box-shadow: none; \
+                }}\n\
+                {card_sel} {{ border: none; border-bottom: 1px solid alpha({fg}, 0.35); box-shadow: none; }}"
+            ),
+            // 28: Celadon Porcelain Glaze (double ceramic inset rim + subtle celadon lustre)
+            28 => format!(
+                "{shell_sel} {{ \
+                    background-image: radial-gradient(circle at 18% 12%, alpha(white, 0.45), transparent 52%); \
+                    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.14), inset 0 0 0 3px alpha({accent}, 0.22), inset 0 1px 0 alpha(white, 0.70); \
+                }}\n\
+                {card_sel} {{ border: 1px solid alpha({accent}, 0.45); }}"
+            ),
+            // 29: Frosted Alabaster Acrylic (bright airy daylight refraction)
+            29 => format!(
+                "{shell_sel} {{ \
+                    background-image: linear-gradient(142deg, alpha(white, 0.45), alpha({accent}, 0.08) 55%, alpha(white, 0.18)); \
+                    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.14), inset 0 1px 0 alpha(white, 0.85); \
+                }}\n\
+                {card_sel} {{ background-image: linear-gradient(155deg, alpha(white, 0.36), alpha({accent}, 0.05)); }}"
+            ),
+            // 30: CRT P39 Vector Phosphor (pure black housing, crisp phosphor raster beam)
+            30 => format!(
+                "{shell_sel} {{ \
+                    background-image: repeating-linear-gradient(0deg, alpha({accent}, 0.07) 0px, alpha({accent}, 0.07) 1px, transparent 1px, transparent 3px); \
+                    box-shadow: 0 20px 58px rgba(0, 0, 0, 0.90), 0 0 24px alpha({accent}, 0.24), inset 0 0 0 1px alpha({accent}, 0.48); \
+                }}\n\
+                {card_sel} {{ border: 1px solid alpha({accent}, 0.56); }}"
+            ),
+            // 31: Oxidized Copper & Brass (double engraved metallic bezel)
+            31 => format!(
+                "{shell_sel} {{ \
+                    background-image: linear-gradient(160deg, alpha({accent}, 0.12), transparent 44%, alpha({fg}, 0.03) 100%); \
+                    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), inset 0 0 0 1px alpha({accent}, 0.46), inset 0 0 0 4px alpha({fg}, 0.08); \
+                }}\n\
+                {card_sel} {{ border-left: 3px solid alpha({accent}, 0.82); }}"
+            ),
+            // 32: Matte Warm Clay / Sandstone (zero gloss architectural matte)
+            32 => format!(
+                "{shell_sel} {{ \
+                    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.58), inset 0 2px 0 alpha({accent}, 0.24); \
+                }}\n\
+                {card_sel} {{ border-bottom: 2px solid alpha({accent}, 0.55); }}"
+            ),
             _ => String::new(),
         }
     }
@@ -964,7 +1065,7 @@ mod tests {
     }
 
     #[test]
-    fn all_23_builtins_and_5_store_presets_have_28_distinct_fonts() {
+    fn all_23_builtins_and_25_store_presets_have_48_distinct_fonts() {
         let mut fonts = HashSet::new();
         for id in 1..=THEME_COUNT {
             let st = ThemeUiStyle::for_theme(id);
@@ -976,7 +1077,14 @@ mod tests {
             );
         }
         assert_eq!(fonts.len(), 23);
-        for preset in ["source-code-pro", "fira-code", "crimson-pro", "gentium", "hack"] {
+        let store_presets = [
+            "source-code-pro", "fira-code", "crimson-pro", "gentium", "hack",
+            "ipaex", "iawriter", "geist-mono", "caladea", "junicode",
+            "overpass", "ibm-plex", "arimo", "3270", "charis",
+            "carlito", "0xproto", "bigblue", "commit-mono", "hasklig",
+            "hermit", "victor-mono", "d2coding", "monaspace", "gomono",
+        ];
+        for preset in store_presets {
             let stack = map_font_preset(preset).expect("valid store font preset");
             let primary = primary_font_name(stack);
             assert!(
@@ -984,6 +1092,15 @@ mod tests {
                 "store font preset '{preset}' ('{primary}') duplicates an existing theme font"
             );
         }
-        assert_eq!(fonts.len(), 28);
+        assert_eq!(fonts.len(), 48);
+
+        // Ensure new material presets 24..=32 compile cleanly with zero hardcoded hex
+        let base = ThemeUiStyle::for_theme(1);
+        for mat in 24..=MATERIAL_COUNT {
+            let morphed = base.with_override_toml(&format!("texture_preset = {mat}\n"));
+            assert_eq!(morphed.theme_id, mat);
+            let tex = morphed.texture_css(".shell", ".card");
+            assert!(!tex.is_empty() && !tex.contains('#'), "material {mat} leaked hex or empty: {tex}");
+        }
     }
 }

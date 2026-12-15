@@ -158,6 +158,11 @@ pub fn apply_matugen_scheme(scheme: &str, dotfiles: &Path) -> Result<(), String>
             run_quiet("timeout", &["2", "wayle", "wallpaper", "set", &img_s]);
         }
         let scheme_arg = format!("scheme-{scheme}");
+        let is_light = fs::read_to_string(cache.join("soberano_matugen_light.txt"))
+            .ok()
+            .map(|s| s.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let mode_arg = if is_light { "light" } else { "dark" };
         run_quiet(
             "matugen",
             &[
@@ -168,7 +173,7 @@ pub fn apply_matugen_scheme(scheme: &str, dotfiles: &Path) -> Result<(), String>
                 "-t",
                 &scheme_arg,
                 "-m",
-                "dark",
+                mode_arg,
                 "--prefer",
                 "saturation",
                 "--contrast",
@@ -714,14 +719,25 @@ pub fn apply_shader(shader_name: &str, dotfiles: &Path) -> Result<(), String> {
 // Icon Theme Synchronization
 // ============================================================================
 
-fn ensure_gtk_dark_and_palette() {
-    let gtk_theme = if Path::new("/usr/share/themes/adw-gtk3-dark").is_dir()
+fn ensure_gtk_palette(is_light: bool) {
+    let want_light = is_light
+        && (Path::new("/usr/share/themes/adw-gtk3").is_dir()
+            || home_dir().join(".local/share/themes/adw-gtk3").is_dir());
+    let gtk_theme = if is_light {
+        if want_light {
+            "adw-gtk3"
+        } else {
+            "Adwaita"
+        }
+    } else if Path::new("/usr/share/themes/adw-gtk3-dark").is_dir()
         || home_dir().join(".local/share/themes/adw-gtk3-dark").is_dir()
     {
         "adw-gtk3-dark"
     } else {
         "Adwaita-dark"
     };
+    let prefer_dark_val = if is_light { "0" } else { "1" };
+    let color_scheme_val = if is_light { "prefer-light" } else { "prefer-dark" };
 
     for gver in [".config/gtk-3.0", ".config/gtk-4.0"] {
         let dir = home_dir().join(gver);
@@ -741,7 +757,7 @@ fn ensure_gtk_dark_and_palette() {
         let next_ini = upsert_ini_key(
             &cur_ini,
             "gtk-application-prefer-dark-theme",
-            "1",
+            prefer_dark_val,
             "=",
             Some("[Settings]"),
         );
@@ -757,7 +773,7 @@ fn ensure_gtk_dark_and_palette() {
 
     run_quiet(
         "gsettings",
-        &["set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"],
+        &["set", "org.gnome.desktop.interface", "color-scheme", color_scheme_val],
     );
     run_quiet(
         "gsettings",
@@ -765,14 +781,19 @@ fn ensure_gtk_dark_and_palette() {
     );
 }
 
-fn apply_icon_theme(requested: &str, dotfiles: &Path) {
+fn apply_icon_theme(requested: &str, dotfiles: &Path, is_light: bool) {
     let mut theme = requested.to_string();
     let exists = |name: &str| {
         Path::new("/usr/share/icons").join(name).is_dir()
             || home_dir().join(".local/share/icons").join(name).is_dir()
     };
     if !exists(&theme) {
-        for cand in ["Papirus-Dark", "Papirus", "breeze-dark", "Adwaita", "hicolor"] {
+        let fallback_list = if is_light {
+            ["Papirus-Light", "Papirus", "Adwaita", "hicolor", "Papirus-Dark"]
+        } else {
+            ["Papirus-Dark", "Papirus", "breeze-dark", "Adwaita", "hicolor"]
+        };
+        for cand in fallback_list {
             if exists(cand) {
                 theme = cand.to_string();
                 break;
@@ -780,7 +801,7 @@ fn apply_icon_theme(requested: &str, dotfiles: &Path) {
         }
     }
 
-    ensure_gtk_dark_and_palette();
+    ensure_gtk_palette(is_light);
 
     for gtk_dir in [".config/gtk-3.0/settings.ini", ".config/gtk-4.0/settings.ini"] {
         let p = home_dir().join(gtk_dir);
@@ -1287,6 +1308,7 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
     write_file_ensuring_dir(&cache.join("soberano_active_theme.txt"), &format!("{}\n", theme.id))?;
     write_file_ensuring_dir(&cache.join("soberano_matugen_scheme.txt"), &format!("{}\n", theme.matugen_scheme))?;
     write_file_ensuring_dir(&cache.join("soberano_matugen_contrast.txt"), &format!("{}\n", theme.matugen_contrast))?;
+    write_file_ensuring_dir(&cache.join("soberano_matugen_light.txt"), "false\n")?;
     write_file_ensuring_dir(&cache.join("soberano_active_sound.txt"), &format!("{}\n", theme.sound_slug))?;
 
     let ui_style = soberano_theme_style::ThemeUiStyle::for_theme(theme.id);
@@ -1315,7 +1337,7 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
                 .spawn();
         }
     }
-    apply_icon_theme(theme.icon_theme, &dotfiles);
+    apply_icon_theme(theme.icon_theme, &dotfiles, false);
 
     let cursor_bin = dotfiles.join("scripts/soberano-cursors-gen-rs");
     if cursor_bin.is_file() {
@@ -1337,6 +1359,7 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
             &[
                 ("matugen-scheme", &scheme_val),
                 ("matugen-contrast", theme.matugen_contrast),
+                ("matugen-light", "false"),
             ],
         );
         next = update_toml_table(&next, "modules.dashboard", &[("icon-override", &icon_val)]);
@@ -1460,6 +1483,10 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
         &format!("{}\n", ext.matugen_contrast),
     )?;
     write_file_ensuring_dir(
+        &cache.join("soberano_matugen_light.txt"),
+        if ext.matugen_light { "true\n" } else { "false\n" },
+    )?;
+    write_file_ensuring_dir(
         &cache.join("soberano_active_sound.txt"),
         &format!("{}\n", ext.sound_slug),
     )?;
@@ -1490,7 +1517,7 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
                 .spawn();
         }
     }
-    apply_icon_theme(&ext.icon_theme, &dotfiles);
+    apply_icon_theme(&ext.icon_theme, &dotfiles, ext.matugen_light);
 
     let cursor_bin = dotfiles.join("scripts/soberano-cursors-gen-rs");
     if cursor_bin.is_file() {
@@ -1523,6 +1550,7 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
             &[
                 ("matugen-scheme", &scheme_val),
                 ("matugen-contrast", &ext.matugen_contrast),
+                ("matugen-light", if ext.matugen_light { "true" } else { "false" }),
             ],
         );
         next = update_toml_table(&next, "modules.dashboard", &[("icon-override", &icon_val)]);
