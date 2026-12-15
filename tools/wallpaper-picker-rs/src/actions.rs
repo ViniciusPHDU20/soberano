@@ -119,6 +119,370 @@ pub fn get_config_file() -> PathBuf {
     dirs_or_home_config().join("soberano/livewallpaper.json")
 }
 
+pub fn get_props_file() -> PathBuf {
+    dirs_or_home_config().join("soberano/livewallpaper_props.json")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComboOption {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum WallpaperPropertyKind {
+    Bool {
+        default: bool,
+    },
+    Slider {
+        default: f64,
+        min: f64,
+        max: f64,
+        step: f64,
+        fraction: bool,
+    },
+    Combo {
+        default: String,
+        options: Vec<ComboOption>,
+    },
+    Color {
+        default: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WallpaperProperty {
+    pub key: String,
+    pub label: String,
+    pub order: i64,
+    pub kind: WallpaperPropertyKind,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WallpaperSceneMeta {
+    pub supports_audio_processing: bool,
+    pub properties: Vec<WallpaperProperty>,
+}
+
+pub fn wallpaper_prop_id(target: &Path) -> String {
+    target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("live")
+        .to_string()
+}
+
+pub(crate) fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                if !out.ends_with(' ') && !out.is_empty() {
+                    out.push(' ');
+                }
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace("&quot;", "\"");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn parse_rgb_string(s: &str) -> (f32, f32, f32) {
+    let nums: Vec<f32> = s
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|tok| !tok.is_empty())
+        .filter_map(|tok| tok.parse::<f32>().ok())
+        .collect();
+    if nums.len() >= 3 {
+        let max_v = nums[0].max(nums[1]).max(nums[2]);
+        let scale = if max_v > 1.0 { 255.0 } else { 1.0 };
+        (
+            (nums[0] / scale).clamp(0.0, 1.0),
+            (nums[1] / scale).clamp(0.0, 1.0),
+            (nums[2] / scale).clamp(0.0, 1.0),
+        )
+    } else {
+        (1.0, 1.0, 1.0)
+    }
+}
+
+pub fn format_rgb_string(r: f32, g: f32, b: f32) -> String {
+    format!(
+        "{:.3} {:.3} {:.3}",
+        r.clamp(0.0, 1.0),
+        g.clamp(0.0, 1.0),
+        b.clamp(0.0, 1.0)
+    )
+}
+
+pub fn format_slider_value(val: f64, fraction: bool) -> String {
+    if !val.is_finite() {
+        return "0".to_string();
+    }
+    if !fraction {
+        return format!("{}", val.round() as i64);
+    }
+    let s = format!("{val:.3}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-0" {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn parse_wallpaper_scene_meta(project_json: &str) -> WallpaperSceneMeta {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(project_json) else {
+        return WallpaperSceneMeta::default();
+    };
+    let Some(general) = root.get("general").and_then(|v| v.as_object()) else {
+        return WallpaperSceneMeta::default();
+    };
+
+    let supports_audio_processing = general
+        .get("supportsaudioprocessing")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let mut items: Vec<(i64, i64, WallpaperProperty)> = Vec::new();
+    if let Some(props) = general.get("properties").and_then(|v| v.as_object()) {
+        for (key, val) in props {
+            if key.eq_ignore_ascii_case("schemecolor") || key.trim().is_empty() {
+                continue;
+            }
+            let Some(obj) = val.as_object() else {
+                continue;
+            };
+            let Some(ptype) = obj.get("type").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let order = obj.get("order").and_then(|v| v.as_i64()).unwrap_or(1000);
+            let index = obj.get("index").and_then(|v| v.as_i64()).unwrap_or(1000);
+            let raw_text = obj
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or(key.as_str());
+            let clean_label = strip_html_tags(raw_text);
+            let label = if clean_label.is_empty() || clean_label.starts_with("ui_browse_") {
+                key.replace('_', " ")
+            } else {
+                clean_label
+            };
+
+            let kind = match ptype.to_ascii_lowercase().as_str() {
+                "bool" => {
+                    let default = obj
+                        .get("value")
+                        .map(|v| {
+                            v.as_bool().unwrap_or_else(|| {
+                                v.as_i64().map(|n| n != 0).unwrap_or_else(|| {
+                                    v.as_str()
+                                        .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                                        .unwrap_or(false)
+                                })
+                            })
+                        })
+                        .unwrap_or(false);
+                    WallpaperPropertyKind::Bool { default }
+                }
+                "slider" => {
+                    let default = obj
+                        .get("value")
+                        .and_then(|v| {
+                            v.as_f64()
+                                .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                        })
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0);
+                    let min = obj
+                        .get("min")
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0);
+                    let mut max = obj
+                        .get("max")
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(1.0);
+                    if max <= min {
+                        max = min + 1.0;
+                    }
+                    let fraction = obj
+                        .get("fraction")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or_else(|| {
+                            (default.fract().abs() > 1e-6)
+                                || (max - min) <= 2.0 && obj.get("step").is_some()
+                        });
+                    let step = obj
+                        .get("step")
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .unwrap_or(if fraction {
+                            ((max - min) / 100.0).clamp(0.01, 0.1)
+                        } else {
+                            1.0
+                        });
+                    WallpaperPropertyKind::Slider {
+                        default: default.clamp(min, max),
+                        min,
+                        max,
+                        step,
+                        fraction,
+                    }
+                }
+                "combo" => {
+                    let mut options = Vec::new();
+                    if let Some(arr) = obj.get("options").and_then(|v| v.as_array()) {
+                        for opt in arr {
+                            let val_str = opt
+                                .get("value")
+                                .and_then(|v| {
+                                    v.as_str()
+                                        .map(str::to_string)
+                                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                                        .or_else(|| v.as_f64().map(|n| n.to_string()))
+                                })
+                                .unwrap_or_default();
+                            if val_str.is_empty() {
+                                continue;
+                            }
+                            let lbl_raw = opt
+                                .get("label")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&val_str);
+                            let lbl = strip_html_tags(lbl_raw);
+                            options.push(ComboOption {
+                                label: if lbl.is_empty() { val_str.clone() } else { lbl },
+                                value: val_str,
+                            });
+                        }
+                    }
+                    if options.is_empty() {
+                        continue;
+                    }
+                    let default = obj
+                        .get("value")
+                        .and_then(|v| {
+                            v.as_str()
+                                .map(str::to_string)
+                                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        })
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| options[0].value.clone());
+                    WallpaperPropertyKind::Combo { default, options }
+                }
+                "color" => {
+                    let raw_c = obj
+                        .get("value")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("1 1 1");
+                    let (r, g, b) = parse_rgb_string(raw_c);
+                    WallpaperPropertyKind::Color {
+                        default: format_rgb_string(r, g, b),
+                    }
+                }
+                _ => continue,
+            };
+
+            items.push((
+                order,
+                index,
+                WallpaperProperty {
+                    key: key.clone(),
+                    label,
+                    order,
+                    kind,
+                },
+            ));
+        }
+    }
+
+    items.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.key.cmp(&b.2.key))
+    });
+
+    WallpaperSceneMeta {
+        supports_audio_processing,
+        properties: items.into_iter().map(|(_, _, p)| p).collect(),
+    }
+}
+
+pub fn load_wallpaper_scene_meta(target: &Path) -> WallpaperSceneMeta {
+    let proj = if target.is_dir() {
+        target.join("project.json")
+    } else if let Some(parent) = target.parent() {
+        parent.join("project.json")
+    } else {
+        return WallpaperSceneMeta::default();
+    };
+    let Ok(raw) = fs::read_to_string(&proj) else {
+        return WallpaperSceneMeta::default();
+    };
+    parse_wallpaper_scene_meta(&raw)
+}
+
+pub fn load_all_wallpaper_prop_overrides() -> HashMap<String, HashMap<String, String>> {
+    let path = get_props_file();
+    if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(map) = serde_json::from_str(&content) {
+            return map;
+        }
+    }
+    HashMap::new()
+}
+
+pub fn load_wallpaper_prop_overrides(item_id: &str) -> HashMap<String, String> {
+    load_all_wallpaper_prop_overrides()
+        .remove(item_id)
+        .unwrap_or_default()
+}
+
+pub fn save_wallpaper_prop_override(item_id: &str, key: &str, value: Option<&str>) {
+    let mut all = load_all_wallpaper_prop_overrides();
+    match value {
+        Some(v) => {
+            all.entry(item_id.to_string())
+                .or_default()
+                .insert(key.to_string(), v.to_string());
+        }
+        None => {
+            if let Some(entry) = all.get_mut(item_id) {
+                entry.remove(key);
+                if entry.is_empty() {
+                    all.remove(item_id);
+                }
+            }
+        }
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&all) {
+        atomic_write_string(&get_props_file(), &format!("{json}\n"));
+    }
+}
+
+pub fn reset_wallpaper_prop_overrides(item_id: &str) {
+    let mut all = load_all_wallpaper_prop_overrides();
+    if all.remove(item_id).is_some() {
+        if let Ok(json) = serde_json::to_string_pretty(&all) {
+            atomic_write_string(&get_props_file(), &format!("{json}\n"));
+        }
+    }
+}
+
 pub fn atomic_write_string(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -723,6 +1087,189 @@ pub fn find_steam_assets_dir() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Patches Steam's `common_softblending.h` so `linux-wallpaperengine`'s `#include`-hoisting
+/// shader preprocessor does not fail with `'SOFTBLEND_DEPTH_SAMPLER' : undeclared identifier`
+/// on `genericparticle`, `genericropeparticle`, `generic4`, and `billboard4` scenes.
+pub(crate) fn patch_common_softblending_h(src: &str) -> String {
+    if src.contains("defined(SOFTBLEND_DEPTH_SAMPLER)") || !src.contains("SOFTBLEND_DEPTH_SAMPLER") {
+        return src.to_string();
+    }
+    let Some(fn_pos) = src.find("ComputeSoftBlend") else {
+        return src.to_string();
+    };
+    let Some(open_rel) = src[fn_pos..].find('{') else {
+        return src.to_string();
+    };
+    let open_idx = fn_pos + open_rel;
+    let mut depth = 0usize;
+    let mut close_idx = None;
+    for (offset, ch) in src[open_idx..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close_idx = Some(open_idx + offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close_idx) = close_idx else {
+        return src.to_string();
+    };
+
+    let head = &src[..=open_idx];
+    let body = &src[open_idx + 1..close_idx];
+    let tail = &src[close_idx..];
+    format!(
+        "{head}\n#if defined(SOFTBLEND_DEPTH_SAMPLER){body}#else\n\treturn 1.0;\n#endif\n{tail}"
+    )
+}
+
+/// Guards `#if RIMLIGHTING` in `common_pbr.h` / `common_pbr_2.h` against hoisted `#include`s
+/// where `RIM_LIGHTING_EXPONENT` / `RIM_LIGHTING_AMOUNT` are defined later in the shader.
+pub(crate) fn patch_common_pbr_h(src: &str) -> String {
+    if !src.contains("RIM_LIGHTING_EXPONENT") || src.contains("defined(RIM_LIGHTING_EXPONENT)") {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len() + 128);
+    for line in src.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed == "#if RIMLIGHTING" {
+            out.push_str("#if RIMLIGHTING && defined(RIM_LIGHTING_EXPONENT) && defined(RIM_LIGHTING_AMOUNT)\n");
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn file_mtime_nanos(path: &Path) -> u128 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+/// Builds a non-destructive hardlink overlay of Steam's Wallpaper Engine `assets/` folder
+/// inside `~/.cache/soberano_lwe_assets/`, patching only known shader-header incompatibilities
+/// without ever modifying Steam's own files or duplicating disk space.
+///
+/// Hardlinks (inside real directories) are used instead of symlinks because
+/// `linux-wallpaperengine`'s `DirectoryAdapter::physicalPath` canonicalizes paths and rejects
+/// symlinks resolving outside `--assets-dir`. Falls back cleanly to `raw_assets` on cross-device
+/// Steam libraries.
+pub fn prepare_compatible_assets_dir(raw_assets: &Path, cache: &Path) -> PathBuf {
+    let raw_shaders = raw_assets.join("shaders");
+    if !raw_shaders.is_dir() {
+        return raw_assets.to_path_buf();
+    }
+
+    let _ = fs::create_dir_all(cache);
+    let Ok(raw_meta) = fs::metadata(raw_assets) else {
+        return raw_assets.to_path_buf();
+    };
+    let Ok(cache_meta) = fs::metadata(cache) else {
+        return raw_assets.to_path_buf();
+    };
+    // Hardlinks require same filesystem; on a separate Steam drive fall back cleanly
+    if raw_meta.dev() != cache_meta.dev() {
+        return raw_assets.to_path_buf();
+    }
+
+    let overlay = cache.join("soberano_lwe_assets");
+    let overlay_shaders = overlay.join("shaders");
+    let sig_file = overlay.join(".soberano_overlay_sig");
+
+    let sb_src = raw_shaders.join("common_softblending.h");
+    let pbr_src = raw_shaders.join("common_pbr.h");
+    let pbr2_src = raw_shaders.join("common_pbr_2.h");
+    let sig = format!(
+        "v2-hardlink|{}|{}|{}|{}\n",
+        raw_assets.display(),
+        file_mtime_nanos(&sb_src),
+        file_mtime_nanos(&pbr_src),
+        file_mtime_nanos(&pbr2_src),
+    );
+
+    if fs::read_to_string(&sig_file).ok().as_deref() == Some(sig.as_str())
+        && overlay_shaders.join("common_softblending.h").is_file()
+    {
+        return overlay;
+    }
+
+    // Build cleanly in a staging directory and swap into place atomically
+    let staging = cache.join(format!("soberano_lwe_assets.tmp.{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging);
+    if fs::create_dir_all(&staging).is_err() {
+        return raw_assets.to_path_buf();
+    }
+
+    for entry in WalkDir::new(raw_assets).into_iter().filter_map(|e| e.ok()) {
+        let src = entry.path();
+        let Ok(rel) = src.strip_prefix(raw_assets) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let dst = staging.join(rel);
+        if entry.file_type().is_dir() {
+            if fs::create_dir_all(&dst).is_err() {
+                let _ = fs::remove_dir_all(&staging);
+                return raw_assets.to_path_buf();
+            }
+            continue;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        if let Some(parent) = dst.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+
+        let rel_str = rel.to_string_lossy();
+        match rel_str.as_ref() {
+            "shaders/common_softblending.h" => {
+                if let Ok(raw) = fs::read_to_string(src) {
+                    if fs::write(&dst, patch_common_softblending_h(&raw)).is_err() {
+                        let _ = fs::remove_dir_all(&staging);
+                        return raw_assets.to_path_buf();
+                    }
+                    continue;
+                }
+            }
+            "shaders/common_pbr.h" | "shaders/common_pbr_2.h" => {
+                if let Ok(raw) = fs::read_to_string(src) {
+                    if fs::write(&dst, patch_common_pbr_h(&raw)).is_err() {
+                        let _ = fs::remove_dir_all(&staging);
+                        return raw_assets.to_path_buf();
+                    }
+                    continue;
+                }
+            }
+            _ => {}
+        }
+
+        if fs::hard_link(src, &dst).is_err() {
+            let _ = fs::remove_dir_all(&staging);
+            return raw_assets.to_path_buf();
+        }
+    }
+
+    atomic_write_string(&staging.join(".soberano_overlay_sig"), &sig);
+    let _ = fs::remove_dir_all(&overlay);
+    if fs::rename(&staging, &overlay).is_err() {
+        let _ = fs::remove_dir_all(&staging);
+        return raw_assets.to_path_buf();
+    }
+    overlay
 }
 
 pub fn find_workshop_dirs() -> Vec<PathBuf> {
@@ -1669,6 +2216,7 @@ pub(crate) struct LweLaunchSpec<'a> {
     pub assets_dir: Option<&'a Path>,
     pub screenshot_out: Option<&'a Path>,
     pub screenshot_delay: u32,
+    pub user_properties: &'a [(String, String)],
 }
 
 /// Builds canonical `linux-wallpaperengine` CLI arguments.
@@ -1676,13 +2224,14 @@ pub(crate) struct LweLaunchSpec<'a> {
 /// Key compatibility guarantees:
 /// - Uses explicit `--screen-root <mon> --bg <target> --scaling <mode> --clamp border`
 ///   for every active monitor (no bare positional arg -> never opens a preview window).
-/// - Passes `--assets-dir` when Steam Wallpaper Engine shared assets are discovered.
-/// - Emits ZERO blind `--set-property` overrides so every Workshop scene/web/video item
-///   preserves its author-authored defaults, sliders, combos, rain, X-ray, and mouse trails.
+/// - Passes `--assets-dir` (via the non-destructive shader compatibility overlay) when Steam
+///   Wallpaper Engine shared assets are discovered.
+/// - Emits ZERO blind global `--set-property` overrides; only explicitly saved per-wallpaper
+///   `project.json` overrides from `livewallpaper_props.json` are forwarded.
 /// - Uses only native engine kill-switches (`--no-audio-processing`, `--disable-mouse`,
 ///   `--disable-parallax`, `--disable-particles`) when the corresponding toggle is off.
 pub(crate) fn build_lwe_args(spec: &LweLaunchSpec<'_>) -> Vec<String> {
-    let mut args = Vec::with_capacity(28);
+    let mut args = Vec::with_capacity(28 + spec.user_properties.len() * 2);
     let scaling = sanitize_scaling(&spec.cfg.scaling);
 
     let fallback_mon = ["DP-1".to_string()];
@@ -1742,6 +2291,13 @@ pub(crate) fn build_lwe_args(spec: &LweLaunchSpec<'_>) -> Vec<String> {
     }
     if !spec.cfg.particles {
         args.push("--disable-particles".to_string());
+    }
+
+    for (key, val) in spec.user_properties {
+        if !key.trim().is_empty() && !key.contains('=') {
+            args.push("--set-property".to_string());
+            args.push(format!("{key}={val}"));
+        }
     }
 
     if let Some(shot) = spec.screenshot_out {
@@ -1960,7 +2516,23 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
         None
     };
 
-    let assets_dir = find_steam_assets_dir();
+    let assets_dir =
+        find_steam_assets_dir().map(|raw| prepare_compatible_assets_dir(&raw, &cache));
+
+    // Load only user-customized overrides whose keys actually exist in this wallpaper's project.json
+    let scene_meta = load_wallpaper_scene_meta(&target);
+    let saved_props = load_wallpaper_prop_overrides(item_id);
+    let mut user_properties: Vec<(String, String)> = scene_meta
+        .properties
+        .iter()
+        .filter_map(|prop| {
+            saved_props
+                .get(&prop.key)
+                .map(|val| (prop.key.clone(), val.clone()))
+        })
+        .collect();
+    user_properties.sort_by(|a, b| a.0.cmp(&b.0));
+
     let lwe_args = build_lwe_args(&LweLaunchSpec {
         monitors: &monitors,
         target: &target_str,
@@ -1968,6 +2540,7 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
         assets_dir: assets_dir.as_deref(),
         screenshot_out: screenshot_opt,
         screenshot_delay,
+        user_properties: &user_properties,
     });
 
     let mut prog = Vec::with_capacity(1 + lwe_args.len());
@@ -2434,6 +3007,7 @@ Sink Input #219
             assets_dir: Some(assets),
             screenshot_out: Some(shot),
             screenshot_delay: 18,
+            user_properties: &[],
         });
 
         assert!(
@@ -2479,6 +3053,7 @@ Sink Input #219
             assets_dir: None,
             screenshot_out: None,
             screenshot_delay: 18,
+            user_properties: &[],
         });
 
         assert!(args.iter().any(|a| a == "--silent"));
@@ -2570,5 +3145,97 @@ Sink Input #219
         assert!(!is_live_target_current(&state, "/steam/431960/1858651714"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patch_common_softblending_and_pbr_guard_hoisted_includes_idempotently() {
+        let sb = "#include \"common_depth.h\"\nfloat ComputeSoftBlend(vec4 screenCoord)\n{\n\tfloat s = texSample2D(SOFTBLEND_DEPTH_SAMPLER, vec2(0.5)).r;\n\treturn s;\n}\n";
+        let patched = patch_common_softblending_h(sb);
+        assert!(patched.contains("#if defined(SOFTBLEND_DEPTH_SAMPLER)"));
+        assert!(patched.contains("return 1.0;"));
+        assert_eq!(patch_common_softblending_h(&patched), patched);
+
+        let pbr = "#if RIMLIGHTING\n\tfloat r = pow(x, RIM_LIGHTING_EXPONENT) * RIM_LIGHTING_AMOUNT;\n#endif\n";
+        let patched_pbr = patch_common_pbr_h(pbr);
+        assert!(patched_pbr.contains(
+            "#if RIMLIGHTING && defined(RIM_LIGHTING_EXPONENT) && defined(RIM_LIGHTING_AMOUNT)"
+        ));
+        assert_eq!(patch_common_pbr_h(&patched_pbr), patched_pbr);
+
+        // Verify hardlink overlay keeps canonical paths strictly inside overlay and never mutates source
+        let base = env::temp_dir().join(format!("soberano-overlay-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let raw_assets = base.join("steam_assets");
+        let cache = base.join("cache");
+        fs::create_dir_all(raw_assets.join("shaders")).unwrap();
+        fs::create_dir_all(raw_assets.join("models/util")).unwrap();
+        fs::write(raw_assets.join("shaders/common_softblending.h"), sb).unwrap();
+        fs::write(raw_assets.join("models/util/fullscreenlayer.json"), "{}").unwrap();
+
+        let overlay = prepare_compatible_assets_dir(&raw_assets, &cache);
+        let canon_root = fs::canonicalize(&overlay).unwrap();
+        let canon_model =
+            fs::canonicalize(overlay.join("models/util/fullscreenlayer.json")).unwrap();
+        assert!(canon_model.starts_with(&canon_root));
+        assert!(fs::read_to_string(overlay.join("shaders/common_softblending.h"))
+            .unwrap()
+            .contains("defined(SOFTBLEND_DEPTH_SAMPLER)"));
+        assert!(!fs::read_to_string(raw_assets.join("shaders/common_softblending.h"))
+            .unwrap()
+            .contains("defined(SOFTBLEND_DEPTH_SAMPLER)"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parse_wallpaper_scene_meta_handles_bool_slider_combo_color_and_strips_html() {
+        let json = r#"{
+            "general": {
+                "supportsaudioprocessing": true,
+                "properties": {
+                    "schemecolor": {"type": "color", "value": "0 0 0"},
+                    "spam_link": {"type": "textinput", "text": "<a href='x'>ad</a>", "value": ""},
+                    "xrayversion": {"order": 100, "text": "<h2>X-Ray &amp; Mode</h2>", "type": "bool", "value": true},
+                    "x_ray_size": {"order": 101, "text": "X-Ray Size", "type": "slider", "min": 0, "max": 1, "step": 0.1, "fraction": true, "value": 0.5},
+                    "audiobars1": {"order": 102, "text": "Audio Bars", "type": "combo", "value": "0", "options": [{"label": "Hide", "value": "0"}, {"label": "Bars", "value": "1"}]},
+                    "trail_color": {"order": 103, "text": "Trail Color", "type": "color", "value": "1 0.5 0"}
+                }
+            }
+        }"#;
+        let meta = parse_wallpaper_scene_meta(json);
+        assert!(meta.supports_audio_processing);
+        assert_eq!(meta.properties.len(), 4);
+        assert_eq!(meta.properties[0].key, "xrayversion");
+        assert_eq!(meta.properties[0].label, "X-Ray & Mode");
+        assert_eq!(
+            meta.properties[0].kind,
+            WallpaperPropertyKind::Bool { default: true }
+        );
+        assert_eq!(meta.properties[1].key, "x_ray_size");
+        assert_eq!(meta.properties[2].key, "audiobars1");
+        assert_eq!(meta.properties[3].key, "trail_color");
+        assert_eq!(
+            meta.properties[3].kind,
+            WallpaperPropertyKind::Color {
+                default: "1.000 0.500 0.000".to_string()
+            }
+        );
+
+        let cfg = LiveWallpaperConfig::default();
+        let monitors = vec!["DP-2".to_string()];
+        let user_props = vec![
+            ("audiobars1".to_string(), "1".to_string()),
+            ("xrayversion".to_string(), "1".to_string()),
+        ];
+        let args = build_lwe_args(&LweLaunchSpec {
+            monitors: &monitors,
+            target: "/steam/431960/2020779272",
+            cfg: &cfg,
+            assets_dir: None,
+            screenshot_out: None,
+            screenshot_delay: 18,
+            user_properties: &user_props,
+        });
+        assert!(args.windows(2).any(|w| w == ["--set-property", "audiobars1=1"]));
+        assert!(args.windows(2).any(|w| w == ["--set-property", "xrayversion=1"]));
     }
 }

@@ -1,15 +1,18 @@
 mod actions;
 
 use actions::{
-    atomic_write_string, dirs_or_home_cache, find_workshop_dirs, is_live_engine_installed,
-    is_live_engine_running, is_wallpaper_animator_installed, load_live_config,
-    map_perceptual_volume, save_live_config,
+    atomic_write_string, dirs_or_home_cache, find_workshop_dirs, format_rgb_string,
+    format_slider_value, is_live_engine_installed, is_live_engine_running,
+    is_wallpaper_animator_installed, load_live_config, load_wallpaper_prop_overrides,
+    load_wallpaper_scene_meta, map_perceptual_volume, parse_rgb_string,
+    reset_wallpaper_prop_overrides, save_live_config, save_wallpaper_prop_override,
+    wallpaper_prop_id, WallpaperPropertyKind,
 };
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, gdk_pixbuf::Pixbuf, glib, Application, ApplicationWindow, Box as GtkBox,
-    Button, ContentFit, EventControllerKey, FlowBox, FlowBoxChild, GestureClick, Label, Orientation,
-    Picture, Scale, ScrolledWindow, SearchEntry, Switch,
+    gdk, gdk_pixbuf::Pixbuf, glib, Application, ApplicationWindow, Box as GtkBox, Button,
+    ColorDialog, ColorDialogButton, ContentFit, EventControllerKey, FlowBox, FlowBoxChild,
+    GestureClick, Label, Orientation, Picture, Scale, ScrolledWindow, SearchEntry, Switch,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use serde::{Deserialize, Serialize};
@@ -1058,6 +1061,27 @@ fn load_css() {
             margin-bottom: 12px;
         }}
 
+        .compat-hint-btn {{
+            background-color: rgba(255, 183, 77, 0.14);
+            color: #ffd180;
+            border: 1px solid rgba(255, 183, 77, 0.38);
+            border-radius: {control_radius}px;
+            padding: 6px 10px;
+            font-size: 11px;
+            font-weight: 700;
+        }}
+
+        .compat-hint-btn:hover {{
+            background-color: rgba(255, 183, 77, 0.24);
+            border-color: rgba(255, 183, 77, 0.65);
+        }}
+
+        .prop-divider {{
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            padding-bottom: 10px;
+            margin-bottom: 6px;
+        }}
+
         .settings-card-title {{
             font-size: 14px;
             font-weight: 800;
@@ -1328,6 +1352,68 @@ fn build_ui(app: &Application) {
     hero_title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     hero_title.set_max_width_chars(28);
 
+    // Subtle compatibility hint when a selected scene needs audio/mouse enabled in Settings
+    let compat_hint_btn = Button::new();
+    compat_hint_btn.add_css_class("compat-hint-btn");
+    compat_hint_btn.set_halign(gtk4::Align::Fill);
+    compat_hint_btn.set_visible(false);
+
+    let scene_props_btn = Button::with_label("󰒓  Propriedades da Cena");
+    scene_props_btn.add_css_class("hero-btn-random");
+    scene_props_btn.set_visible(false);
+
+    let update_scene_controls = {
+        let cfg_ref = Rc::clone(&live_config);
+        move |props_btn: &Button, hint_btn: &Button, item: &WallpaperItem| {
+            match &item.kind {
+                WallpaperKind::Live {
+                    engine_type,
+                    subtype,
+                } if engine_type != "WA-Video" && has_live_support => {
+                    let meta = load_wallpaper_scene_meta(&item.path);
+                    let prop_count = meta.properties.len();
+                    if prop_count > 0 {
+                        let prop_id = wallpaper_prop_id(&item.path);
+                        let saved = load_wallpaper_prop_overrides(&prop_id);
+                        let custom_count = meta
+                            .properties
+                            .iter()
+                            .filter(|p| saved.contains_key(&p.key))
+                            .count();
+                        if custom_count > 0 {
+                            props_btn.set_label(&format!(
+                                "󰒓  Propriedades da Cena ({prop_count} • {custom_count} ajust.)"
+                            ));
+                        } else {
+                            props_btn.set_label(&format!(
+                                "󰒓  Propriedades da Cena ({prop_count})"
+                            ));
+                        }
+                        props_btn.set_visible(true);
+                    } else {
+                        props_btn.set_visible(false);
+                    }
+
+                    let cfg = cfg_ref.borrow();
+                    if meta.supports_audio_processing && !cfg.audio_processing {
+                        hint_btn.set_label("⚠  Cena usa áudio reativo (clique para ativar)");
+                        hint_btn.set_visible(true);
+                    } else if *subtype == LiveSubtype::Scene3D && !cfg.mouse_interaction {
+                        hint_btn.set_label("⚠  Interação com mouse desligada (clique para ativar)");
+                        hint_btn.set_visible(true);
+                    } else {
+                        hint_btn.set_visible(false);
+                    }
+                }
+                _ => {
+                    props_btn.set_visible(false);
+                    hint_btn.set_visible(false);
+                }
+            }
+        }
+    };
+    update_scene_controls(&scene_props_btn, &compat_hint_btn, &selected_item.borrow());
+
     // Action Buttons Row
     let actions_box = GtkBox::new(Orientation::Vertical, 10);
     actions_box.set_vexpand(true);
@@ -1421,6 +1507,7 @@ fn build_ui(app: &Application) {
     hint_label.set_halign(gtk4::Align::Center);
 
     actions_box.append(&apply_btn);
+    actions_box.append(&scene_props_btn);
     actions_box.append(&random_btn);
     actions_box.append(&stop_btn);
     if is_wallpaper_animator_installed() {
@@ -1431,6 +1518,7 @@ fn build_ui(app: &Application) {
     hero_stage.append(&hero_picture);
     hero_stage.append(&meta_row);
     hero_stage.append(&hero_title);
+    hero_stage.append(&compat_hint_btn);
     hero_stage.append(&actions_box);
 
     // -------------------------------------------------------------------------
@@ -1508,6 +1596,10 @@ fn build_ui(app: &Application) {
     let cat_badge_rc = category_badge.clone();
     let status_pill_rc = status_pill.clone();
     let apply_btn_rc = apply_btn.clone();
+    let scene_props_btn_sel = scene_props_btn.clone();
+    let compat_hint_sel = compat_hint_btn.clone();
+    let update_scene_controls_rc = Rc::new(update_scene_controls);
+    let update_scene_controls_sel = Rc::clone(&update_scene_controls_rc);
     let sel_item_rc = Rc::clone(&selected_item);
 
     struct CardMeta {
@@ -1534,6 +1626,7 @@ fn build_ui(app: &Application) {
         hero_title_rc.set_text(&item.name);
         update_meta_labels(&cat_badge_rc, &status_pill_rc, &item);
         update_apply_btn_label(&apply_btn_rc, &item);
+        update_scene_controls_sel(&scene_props_btn_sel, &compat_hint_sel, &item);
 
         for meta in static_reg_for_sel.borrow().iter() {
             if meta.item.path == item.path {
@@ -2198,9 +2291,14 @@ fn build_ui(app: &Application) {
     audioproc_switch.set_active(live_config.borrow().audio_processing);
     audioproc_switch.set_valign(gtk4::Align::Center);
     let cfg_audioproc = Rc::clone(&live_config);
+    let ap_uc = Rc::clone(&update_scene_controls_rc);
+    let ap_pbtn = scene_props_btn.clone();
+    let ap_hbtn = compat_hint_btn.clone();
+    let ap_sel = Rc::clone(&selected_item);
     audioproc_switch.connect_active_notify(move |sw| {
         cfg_audioproc.borrow_mut().audio_processing = sw.is_active();
         save_live_config(&cfg_audioproc.borrow());
+        ap_uc(&ap_pbtn, &ap_hbtn, &ap_sel.borrow());
         if is_live_engine_running() {
             reload_live_wallpaper();
         }
@@ -2349,9 +2447,14 @@ fn build_ui(app: &Application) {
     mouse_switch.set_active(live_config.borrow().mouse_interaction);
     mouse_switch.set_valign(gtk4::Align::Center);
     let cfg_mouse = Rc::clone(&live_config);
+    let ms_uc = Rc::clone(&update_scene_controls_rc);
+    let ms_pbtn = scene_props_btn.clone();
+    let ms_hbtn = compat_hint_btn.clone();
+    let ms_sel = Rc::clone(&selected_item);
     mouse_switch.connect_active_notify(move |sw| {
         cfg_mouse.borrow_mut().mouse_interaction = sw.is_active();
         save_live_config(&cfg_mouse.borrow());
+        ms_uc(&ms_pbtn, &ms_hbtn, &ms_sel.borrow());
         if is_live_engine_running() {
             reload_live_wallpaper();
         }
@@ -2451,10 +2554,32 @@ fn build_ui(app: &Application) {
 
     settings_view.append(&settings_scroll);
 
+    // -------------------------------------------------------------------------
+    // SECTION 3B: Per-Wallpaper Scene Properties Inspector (`project.json`)
+    // -------------------------------------------------------------------------
+    let props_view = GtkBox::new(Orientation::Vertical, 12);
+    props_view.set_vexpand(true);
+    props_view.set_visible(false);
+
+    let props_content = GtkBox::new(Orientation::Vertical, 10);
+    props_content.set_margin_top(4);
+    props_content.set_margin_bottom(12);
+    props_content.set_margin_start(4);
+    props_content.set_margin_end(8);
+
+    let props_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .child(&props_content)
+        .vexpand(true)
+        .build();
+    props_view.append(&props_scroll);
+
     // Connect Tab Switchers
     let stat_view_rc = static_view.clone();
     let live_view_rc = live_view.clone();
     let set_view_rc = settings_view.clone();
+    let props_view_rc = props_view.clone();
     let wa_view_rc = wa_view.clone();
     let tab_stat_rc = tab_static_btn.clone();
     let tab_live_rc = tab_live_btn.clone();
@@ -2467,10 +2592,381 @@ fn build_ui(app: &Application) {
     let live_len = live_wallpapers.len();
     let wa_len = wa_wallpapers.len();
 
+    let rebuild_props_view: Rc<dyn Fn(&WallpaperItem)> = {
+        let content_box = props_content.clone();
+        let back_live_btn = tab_live_btn.clone();
+        let props_btn_refresh = scene_props_btn.clone();
+        let hint_btn_refresh = compat_hint_btn.clone();
+        let update_ctrl = Rc::clone(&update_scene_controls_rc);
+
+        fn build_props_ui(
+            content_box: &GtkBox,
+            item: &WallpaperItem,
+            back_live_btn: &Button,
+            props_btn_refresh: &Button,
+            hint_btn_refresh: &Button,
+            update_ctrl: &Rc<impl Fn(&Button, &Button, &WallpaperItem) + 'static>,
+        ) {
+            while let Some(child) = content_box.first_child() {
+                content_box.remove(&child);
+            }
+
+            let meta = load_wallpaper_scene_meta(&item.path);
+            let prop_id = wallpaper_prop_id(&item.path);
+            let saved = load_wallpaper_prop_overrides(&prop_id);
+
+            let header_card = GtkBox::new(Orientation::Vertical, 10);
+            header_card.add_css_class("settings-card");
+
+            let hdr_title = Label::new(Some(&format!("󰒓  Propriedades — {}", item.name)));
+            hdr_title.add_css_class("settings-card-title");
+            hdr_title.set_halign(gtk4::Align::Start);
+            hdr_title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            header_card.append(&hdr_title);
+
+            let hdr_desc = Label::new(Some(
+                "Personalize sliders, cores, modos e efeitos reais deste wallpaper (project.json). Os ajustes ficam salvos só para esta cena.",
+            ));
+            hdr_desc.add_css_class("settings-row-desc");
+            hdr_desc.set_halign(gtk4::Align::Start);
+            hdr_desc.set_wrap(true);
+            header_card.append(&hdr_desc);
+
+            let hdr_actions = GtkBox::new(Orientation::Horizontal, 8);
+            let back_btn = Button::with_label("←  Voltar à Galeria");
+            back_btn.add_css_class("hero-btn-random");
+            let back_tab = back_live_btn.clone();
+            back_btn.connect_clicked(move |_| {
+                back_tab.emit_clicked();
+            });
+
+            let reset_btn = Button::with_label("↺  Restaurar Padrões");
+            reset_btn.add_css_class("hero-btn-random");
+            {
+                let pid = prop_id.clone();
+                let item_c = item.clone();
+                let cb = content_box.clone();
+                let bt = back_live_btn.clone();
+                let pbr = props_btn_refresh.clone();
+                let hbr = hint_btn_refresh.clone();
+                let uc = Rc::clone(update_ctrl);
+                reset_btn.connect_clicked(move |_| {
+                    reset_wallpaper_prop_overrides(&pid);
+                    uc(&pbr, &hbr, &item_c);
+                    build_props_ui(&cb, &item_c, &bt, &pbr, &hbr, &uc);
+                });
+            }
+
+            let apply_props_btn = Button::with_label("󰑋  Aplicar Alterações na Cena");
+            apply_props_btn.add_css_class("hero-btn-apply");
+            apply_props_btn.set_hexpand(true);
+            {
+                let item_apply = item.clone();
+                apply_props_btn.connect_clicked(move |_| {
+                    apply_wallpaper(&item_apply);
+                });
+            }
+
+            hdr_actions.append(&back_btn);
+            hdr_actions.append(&reset_btn);
+            hdr_actions.append(&apply_props_btn);
+            header_card.append(&hdr_actions);
+            content_box.append(&header_card);
+
+            if meta.properties.is_empty() {
+                let empty_card = GtkBox::new(Orientation::Vertical, 6);
+                empty_card.add_css_class("settings-card");
+                let empty_lbl = Label::new(Some(
+                    "Este wallpaper não declara propriedades editáveis em project.json.",
+                ));
+                empty_lbl.add_css_class("settings-row-desc");
+                empty_lbl.set_halign(gtk4::Align::Start);
+                empty_card.append(&empty_lbl);
+                content_box.append(&empty_card);
+                return;
+            }
+
+            let list_card = GtkBox::new(Orientation::Vertical, 10);
+            list_card.add_css_class("settings-card");
+
+            for prop in meta.properties {
+                match prop.kind {
+                    WallpaperPropertyKind::Bool { default } => {
+                        let row = GtkBox::new(Orientation::Horizontal, 12);
+                        row.add_css_class("prop-divider");
+                        let lbl = Label::new(Some(&prop.label));
+                        lbl.add_css_class("settings-row-label");
+                        lbl.set_halign(gtk4::Align::Start);
+                        lbl.set_hexpand(true);
+                        lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+                        let current = saved
+                            .get(&prop.key)
+                            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                            .unwrap_or(default);
+                        let sw = Switch::new();
+                        sw.set_active(current);
+                        sw.set_valign(gtk4::Align::Center);
+
+                        let pid = prop_id.clone();
+                        let key = prop.key.clone();
+                        let item_c = item.clone();
+                        let pbr = props_btn_refresh.clone();
+                        let hbr = hint_btn_refresh.clone();
+                        let uc = Rc::clone(update_ctrl);
+                        sw.connect_active_notify(move |s| {
+                            let active = s.is_active();
+                            if active == default {
+                                save_wallpaper_prop_override(&pid, &key, None);
+                            } else {
+                                save_wallpaper_prop_override(
+                                    &pid,
+                                    &key,
+                                    Some(if active { "1" } else { "0" }),
+                                );
+                            }
+                            uc(&pbr, &hbr, &item_c);
+                        });
+
+                        row.append(&lbl);
+                        row.append(&sw);
+                        list_card.append(&row);
+                    }
+                    WallpaperPropertyKind::Slider {
+                        default,
+                        min,
+                        max,
+                        step,
+                        fraction,
+                    } => {
+                        let row = GtkBox::new(Orientation::Vertical, 4);
+                        row.add_css_class("prop-divider");
+
+                        let top = GtkBox::new(Orientation::Horizontal, 8);
+                        let lbl = Label::new(Some(&prop.label));
+                        lbl.add_css_class("settings-row-label");
+                        lbl.set_halign(gtk4::Align::Start);
+                        lbl.set_hexpand(true);
+                        lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+                        let current = saved
+                            .get(&prop.key)
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .filter(|v| v.is_finite())
+                            .unwrap_or(default)
+                            .clamp(min, max);
+                        let val_lbl = Label::new(Some(&format_slider_value(current, fraction)));
+                        val_lbl.add_css_class("hero-category-badge");
+                        top.append(&lbl);
+                        top.append(&val_lbl);
+
+                        let scale = Scale::with_range(Orientation::Horizontal, min, max, step);
+                        scale.set_value(current);
+                        scale.set_draw_value(false);
+                        scale.set_hexpand(true);
+
+                        let pid = prop_id.clone();
+                        let key = prop.key.clone();
+                        let item_c = item.clone();
+                        let pbr = props_btn_refresh.clone();
+                        let hbr = hint_btn_refresh.clone();
+                        let uc = Rc::clone(update_ctrl);
+                        let vl = val_lbl.clone();
+                        scale.connect_value_changed(move |sc| {
+                            let v = sc.value();
+                            let formatted = format_slider_value(v, fraction);
+                            vl.set_text(&formatted);
+                            if (v - default).abs() < 1e-4 {
+                                save_wallpaper_prop_override(&pid, &key, None);
+                            } else {
+                                save_wallpaper_prop_override(&pid, &key, Some(&formatted));
+                            }
+                            uc(&pbr, &hbr, &item_c);
+                        });
+
+                        row.append(&top);
+                        row.append(&scale);
+                        list_card.append(&row);
+                    }
+                    WallpaperPropertyKind::Combo { default, options } => {
+                        let row = GtkBox::new(Orientation::Vertical, 6);
+                        row.add_css_class("prop-divider");
+
+                        let lbl = Label::new(Some(&prop.label));
+                        lbl.add_css_class("settings-row-label");
+                        lbl.set_halign(gtk4::Align::Start);
+                        row.append(&lbl);
+
+                        let current = saved
+                            .get(&prop.key)
+                            .cloned()
+                            .unwrap_or_else(|| default.clone());
+                        let chips_flow = FlowBox::new();
+                        chips_flow.set_selection_mode(gtk4::SelectionMode::None);
+                        chips_flow.set_max_children_per_line(6);
+                        chips_flow.set_row_spacing(6);
+                        chips_flow.set_column_spacing(6);
+
+                        let group_btns = Rc::new(RefCell::new(Vec::<Button>::new()));
+                        for opt in options {
+                            let btn = Button::with_label(&opt.label);
+                            btn.add_css_class("category-chip");
+                            if opt.value == current {
+                                btn.add_css_class("active");
+                            }
+                            let pid = prop_id.clone();
+                            let key = prop.key.clone();
+                            let val = opt.value.clone();
+                            let def_val = default.clone();
+                            let btns = Rc::clone(&group_btns);
+                            let item_c = item.clone();
+                            let pbr = props_btn_refresh.clone();
+                            let hbr = hint_btn_refresh.clone();
+                            let uc = Rc::clone(update_ctrl);
+                            btn.connect_clicked(move |clicked| {
+                                for b in btns.borrow().iter() {
+                                    b.remove_css_class("active");
+                                }
+                                clicked.add_css_class("active");
+                                if val == def_val {
+                                    save_wallpaper_prop_override(&pid, &key, None);
+                                } else {
+                                    save_wallpaper_prop_override(&pid, &key, Some(&val));
+                                }
+                                uc(&pbr, &hbr, &item_c);
+                            });
+                            group_btns.borrow_mut().push(btn.clone());
+                            chips_flow.insert(&btn, -1);
+                        }
+                        row.append(&chips_flow);
+                        list_card.append(&row);
+                    }
+                    WallpaperPropertyKind::Color { default } => {
+                        let row = GtkBox::new(Orientation::Horizontal, 12);
+                        row.add_css_class("prop-divider");
+
+                        let lbl = Label::new(Some(&prop.label));
+                        lbl.add_css_class("settings-row-label");
+                        lbl.set_halign(gtk4::Align::Start);
+                        lbl.set_hexpand(true);
+                        lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+                        let current_str = saved
+                            .get(&prop.key)
+                            .cloned()
+                            .unwrap_or_else(|| default.clone());
+                        let (r, g, b) = parse_rgb_string(&current_str);
+                        let hex_lbl = Label::new(Some(&format!(
+                            "#{:02X}{:02X}{:02X}",
+                            (r * 255.0).round() as u8,
+                            (g * 255.0).round() as u8,
+                            (b * 255.0).round() as u8
+                        )));
+                        hex_lbl.add_css_class("hero-category-badge");
+
+                        let dialog = ColorDialog::new();
+                        dialog.set_with_alpha(false);
+                        let color_btn = ColorDialogButton::new(Some(dialog));
+                        color_btn.set_rgba(&gdk::RGBA::new(r, g, b, 1.0));
+                        color_btn.set_valign(gtk4::Align::Center);
+
+                        let pid = prop_id.clone();
+                        let key = prop.key.clone();
+                        let def_str = default.clone();
+                        let hl = hex_lbl.clone();
+                        let item_c = item.clone();
+                        let pbr = props_btn_refresh.clone();
+                        let hbr = hint_btn_refresh.clone();
+                        let uc = Rc::clone(update_ctrl);
+                        color_btn.connect_rgba_notify(move |cb| {
+                            let rgba = cb.rgba();
+                            let formatted = format_rgb_string(rgba.red(), rgba.green(), rgba.blue());
+                            hl.set_text(&format!(
+                                "#{:02X}{:02X}{:02X}",
+                                (rgba.red().clamp(0.0, 1.0) * 255.0).round() as u8,
+                                (rgba.green().clamp(0.0, 1.0) * 255.0).round() as u8,
+                                (rgba.blue().clamp(0.0, 1.0) * 255.0).round() as u8
+                            ));
+                            if formatted == def_str {
+                                save_wallpaper_prop_override(&pid, &key, None);
+                            } else {
+                                save_wallpaper_prop_override(&pid, &key, Some(&formatted));
+                            }
+                            uc(&pbr, &hbr, &item_c);
+                        });
+
+                        row.append(&lbl);
+                        row.append(&hex_lbl);
+                        row.append(&color_btn);
+                        list_card.append(&row);
+                    }
+                }
+            }
+
+            content_box.append(&list_card);
+        }
+
+        Rc::new(move |item: &WallpaperItem| {
+            build_props_ui(
+                &content_box,
+                item,
+                &back_live_btn,
+                &props_btn_refresh,
+                &hint_btn_refresh,
+                &update_ctrl,
+            );
+        })
+    };
+
+    // Clicking "Propriedades da Cena" opens the Scene Properties inspector for selected_item
+    {
+        let stat_v = stat_view_rc.clone();
+        let live_v = live_view_rc.clone();
+        let set_v = set_view_rc.clone();
+        let props_v = props_view_rc.clone();
+        let wa_v = wa_view_rc.clone();
+        let t_stat = tab_stat_rc.clone();
+        let t_live = tab_live_rc.clone();
+        let t_set = tab_set_rc.clone();
+        let t_wa = tab_wa_rc.clone();
+        let search_p = search_rc_tab.clone();
+        let count_p = count_rc_tab.clone();
+        let tab_state_p = Rc::clone(&tab_state_1);
+        let sel_p = Rc::clone(&selected_item);
+        let rebuild_p = Rc::clone(&rebuild_props_view);
+        scene_props_btn.connect_clicked(move |_| {
+            let item = sel_p.borrow().clone();
+            rebuild_p(&item);
+            *tab_state_p.borrow_mut() = "props";
+            t_stat.remove_css_class("active");
+            t_live.remove_css_class("active");
+            t_set.remove_css_class("active");
+            t_wa.remove_css_class("active");
+
+            stat_v.set_visible(false);
+            live_v.set_visible(false);
+            set_v.set_visible(false);
+            wa_v.set_visible(false);
+            props_v.set_visible(true);
+
+            search_p.set_visible(false);
+            count_p.set_visible(false);
+        });
+    }
+
+    // Clicking the compatibility hint jumps straight to "Configurar Áudio & Motor"
+    {
+        let settings_tab_jump = tab_settings_btn.clone();
+        compat_hint_btn.connect_clicked(move |_| {
+            settings_tab_jump.emit_clicked();
+        });
+    }
+
     // Tab 1: Nossos Wallpapers
     let stat_view_c1 = stat_view_rc.clone();
     let live_view_c1 = live_view_rc.clone();
     let set_view_c1 = set_view_rc.clone();
+    let props_view_c1 = props_view_rc.clone();
     let wa_view_c1 = wa_view_rc.clone();
     let t_stat_c1 = tab_stat_rc.clone();
     let t_live_c1 = tab_live_rc.clone();
@@ -2490,6 +2986,7 @@ fn build_ui(app: &Application) {
         stat_view_c1.set_visible(true);
         live_view_c1.set_visible(false);
         set_view_c1.set_visible(false);
+        props_view_c1.set_visible(false);
         wa_view_c1.set_visible(false);
 
         search_c1.set_visible(true);
@@ -2502,6 +2999,7 @@ fn build_ui(app: &Application) {
     let stat_view_c2 = stat_view_rc.clone();
     let live_view_c2 = live_view_rc.clone();
     let set_view_c2 = set_view_rc.clone();
+    let props_view_c2 = props_view_rc.clone();
     let wa_view_c2 = wa_view_rc.clone();
     let t_stat_c2 = tab_stat_rc.clone();
     let t_live_c2 = tab_live_rc.clone();
@@ -2521,6 +3019,7 @@ fn build_ui(app: &Application) {
         stat_view_c2.set_visible(false);
         live_view_c2.set_visible(true);
         set_view_c2.set_visible(false);
+        props_view_c2.set_visible(false);
         wa_view_c2.set_visible(false);
 
         search_c2.set_visible(true);
@@ -2533,6 +3032,7 @@ fn build_ui(app: &Application) {
     let stat_view_c3 = stat_view_rc.clone();
     let live_view_c3 = live_view_rc.clone();
     let set_view_c3 = set_view_rc.clone();
+    let props_view_c3 = props_view_rc.clone();
     let wa_view_c3 = wa_view_rc.clone();
     let t_stat_c3 = tab_stat_rc.clone();
     let t_live_c3 = tab_live_rc.clone();
@@ -2551,6 +3051,7 @@ fn build_ui(app: &Application) {
         stat_view_c3.set_visible(false);
         live_view_c3.set_visible(false);
         set_view_c3.set_visible(true);
+        props_view_c3.set_visible(false);
         wa_view_c3.set_visible(false);
 
         search_c3.set_visible(false);
@@ -2562,6 +3063,7 @@ fn build_ui(app: &Application) {
         let stat_view_c4 = stat_view_rc.clone();
         let live_view_c4 = live_view_rc.clone();
         let set_view_c4 = set_view_rc.clone();
+        let props_view_c4 = props_view_rc.clone();
         let wa_view_c4 = wa_view_rc.clone();
         let t_stat_c4 = tab_stat_rc.clone();
         let t_live_c4 = tab_live_rc.clone();
@@ -2581,6 +3083,7 @@ fn build_ui(app: &Application) {
             stat_view_c4.set_visible(false);
             live_view_c4.set_visible(false);
             set_view_c4.set_visible(false);
+            props_view_c4.set_visible(false);
             wa_view_c4.set_visible(true);
 
             search_c4.set_visible(true);
@@ -2595,6 +3098,7 @@ fn build_ui(app: &Application) {
     if has_live_support {
         vault_stage.append(&live_view);
         vault_stage.append(&settings_view);
+        vault_stage.append(&props_view);
     }
     if has_wa_support {
         vault_stage.append(&wa_view);
