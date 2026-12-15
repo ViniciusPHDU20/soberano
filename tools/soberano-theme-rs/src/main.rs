@@ -15,7 +15,8 @@ use crate::engine::{
 use crate::specs::{resolve_preset, resolve_theme, PRESETS, THEMES};
 use crate::store::{
     fetch_registry, find_installed_external_theme, format_size_mb, install_store_theme,
-    list_installed_external_themes, remove_external_theme,
+    is_version_newer, list_installed_external_themes, remove_external_theme,
+    upgrade_installed_store_themes,
 };
 use crate::ui::{launch_picker, PickerTab};
 
@@ -31,6 +32,7 @@ fn print_help() {
            soberano-theme-rs store                 Abre o Soberano Studio (aba Loja GitHub)\n\
            soberano-theme-rs store list            Lista os temas disponíveis no catálogo remoto\n\
            soberano-theme-rs store install <slug> [--apply] Baixa, valida SHA-256 e instala tema\n\
+           soberano-theme-rs store upgrade [slug] [--quiet] [--no-apply] Atualiza temas instalados\n\
            soberano-theme-rs store remove <slug>   Remove tema externo instalado\n\
            soberano-theme-rs shader <nome|refresh|off|toggle|toggle-vibrance|toggle-night|menu|status|list>\n\
                                                     Gerencia shaders GLSL adaptativos do Hyprland\n\
@@ -125,6 +127,7 @@ fn handle_store_cli(args: &[String]) {
                 }
             }
         }
+        Some("upgrade") | Some("update") => handle_store_upgrade(&args[2..]),
         Some("remove") | Some("uninstall") => {
             let Some(slug) = args.get(2) else {
                 eprintln!("Uso: soberano-theme-rs store remove <slug>");
@@ -145,7 +148,73 @@ fn handle_store_cli(args: &[String]) {
             }
         }
         Some(other) => {
-            eprintln!("Subcomando de loja desconhecido: '{other}'. Use list | install | remove.");
+            eprintln!("Subcomando de loja desconhecido: '{other}'. Use list | install | upgrade | remove.");
+            process::exit(1);
+        }
+    }
+}
+
+fn handle_store_upgrade(extra_args: &[String]) {
+    let mut quiet = false;
+    let mut no_apply = false;
+    let mut slug_filter: Option<&str> = None;
+    for arg in extra_args {
+        match arg.as_str() {
+            "--quiet" | "-q" => quiet = true,
+            "--no-apply" => no_apply = true,
+            other if !other.starts_with('-') && slug_filter.is_none() => slug_filter = Some(other),
+            _ => {}
+        }
+    }
+
+    match upgrade_installed_store_themes(true, slug_filter) {
+        Ok(report) => {
+            if !quiet {
+                if report.checked == 0 {
+                    println!("Nenhum tema da Loja instalado localmente.");
+                } else if report.updated.is_empty() && report.failed.is_empty() {
+                    println!(
+                        "✓ {} tema(s) da Loja verificado(s): todos já estão atualizados.",
+                        report.checked
+                    );
+                } else {
+                    for (slug, name, ver) in &report.updated {
+                        println!("✓ Atualizado: {name} ({slug}) -> v{ver} (SHA-256 OK)");
+                    }
+                    for (slug, err) in &report.failed {
+                        eprintln!("✗ Falha ao atualizar '{slug}': {err}");
+                    }
+                }
+            } else if !report.updated.is_empty() {
+                let names: Vec<String> = report
+                    .updated
+                    .iter()
+                    .map(|(slug, _, ver)| format!("{slug}@v{ver}"))
+                    .collect();
+                println!("Loja Soberano atualizada: {}", names.join(", "));
+            }
+
+            if !no_apply {
+                if let Some(ref active_slug) = report.active_updated {
+                    if let Some(ext) = find_installed_external_theme(active_slug) {
+                        if let Err(e) = apply_external_theme(&ext) {
+                            if !quiet {
+                                eprintln!("Aviso: falha ao reaplicar tema ativo '{active_slug}': {e}");
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !report.failed.is_empty() && !quiet {
+                process::exit(1);
+            }
+        }
+        Err(e) => {
+            if quiet {
+                return;
+            }
+            eprintln!("Erro ao atualizar Loja: {e}");
             process::exit(1);
         }
     }
@@ -161,16 +230,18 @@ fn handle_store_list() {
                 reg.themes.len()
             );
             for t in &reg.themes {
-                let st = if installed.iter().any(|i| i.slug == t.slug) {
-                    "INSTALADO"
-                } else {
-                    "DISPONÍVEL"
+                let local = installed.iter().find(|i| i.slug == t.slug);
+                let st = match local {
+                    Some(loc) if is_version_newer(&t.version, &loc.version) => "ATUALIZÁVEL",
+                    Some(_) => "INSTALADO",
+                    None => "DISPONÍVEL",
                 };
                 println!(
-                    "  [{:<10}] {:<22} {:<24} {:>7}  [{}]",
+                    "  [{:<11}] {:<22} {:<24} v{:<7} {:>7}  [{}]",
                     st,
                     t.slug,
                     t.name,
+                    t.version,
                     format_size_mb(t.size_bytes),
                     t.tags.join(", ")
                 );

@@ -33,9 +33,9 @@ use crate::engine::{
 use crate::preview::{draw_preset_preview, PreviewPalette};
 use crate::specs::{resolve_preset, PRESETS, THEMES};
 use crate::store::{
-    download_store_preview, fetch_registry, format_size_mb, install_store_theme,
-    list_installed_external_themes, remove_external_theme, resolve_registry_url, StoreEntry,
-    StoreRegistry,
+    download_store_preview, fetch_registry, format_size_mb, install_store_theme, is_version_newer,
+    list_installed_external_themes, remove_external_theme, resolve_registry_url,
+    upgrade_installed_store_themes, StoreEntry, StoreRegistry, StoreUpgradeReport,
 };
 
 const APP_ID: &str = "org.soberano.theme_studio";
@@ -1253,6 +1253,9 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
             slug: String,
             res: Result<bool, String>,
         },
+        UpgradedAll {
+            res: Result<StoreUpgradeReport, String>,
+        },
     }
 
     let (store_tx, store_rx) = mpsc::channel::<StoreMsg>();
@@ -1268,9 +1271,13 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     store_status_lbl.set_halign(gtk4::Align::Start);
     store_status_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     store_status_lbl.set_hexpand(true);
-    let btn_refresh_store = Button::with_label("↻ Atualizar");
+    let btn_upgrade_all = Button::with_label("⬆ Atualizar temas");
+    btn_upgrade_all.add_css_class("ts-action-primary");
+    btn_upgrade_all.set_visible(false);
+    let btn_refresh_store = Button::with_label("↻ Recarregar catálogo");
     btn_refresh_store.add_css_class("ts-action-secondary");
     store_bar.append(&store_status_lbl);
+    store_bar.append(&btn_upgrade_all);
     store_bar.append(&btn_refresh_store);
     store_page.append(&store_bar);
 
@@ -1319,12 +1326,27 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         btn_refresh_store.connect_clicked(move |_| f(true));
     }
 
+    {
+        let tx = store_tx.clone();
+        let lbl = store_status_lbl.clone();
+        btn_upgrade_all.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            lbl.set_text("Atualizando temas instalados da Loja (SHA-256)...");
+            let tx_bg = tx.clone();
+            thread::spawn(move || {
+                let res = upgrade_installed_store_themes(false, None);
+                let _ = tx_bg.send(StoreMsg::UpgradedAll { res });
+            });
+        });
+    }
+
     let rebuild_store_grid: Rc<dyn Fn()> = {
         let flow = store_flow.clone();
         let cards_ref = Rc::clone(&store_cards_rc);
         let pics_ref = Rc::clone(&store_pics_rc);
         let entries_ref = Rc::clone(&store_entries_rc);
         let status_lbl = store_status_lbl.clone();
+        let upgrade_btn = btn_upgrade_all.clone();
         let search_for_store = search.clone();
         let tx_actions = store_tx.clone();
         let closer_store = Rc::clone(&close_window);
@@ -1343,6 +1365,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
             let q = search_for_store.text().trim().to_ascii_lowercase();
 
             if entries.is_empty() {
+                upgrade_btn.set_visible(false);
                 let empty = Label::new(Some(&format!(
                     "Nenhum tema remoto carregado ainda.\n\n\
                      Catálogo configurado: {reg_url_str}\n\
@@ -1357,9 +1380,17 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 return;
             }
 
+            let mut outdated_count = 0usize;
             for entry in entries {
-                let is_installed = installed_now.iter().any(|i| i.slug == entry.slug);
+                let installed_ext = installed_now.iter().find(|i| i.slug == entry.slug);
+                let is_installed = installed_ext.is_some();
                 let is_active = active_now.as_deref() == Some(entry.slug.as_str());
+                let has_update = installed_ext
+                    .map(|loc| is_version_newer(&entry.version, &loc.version))
+                    .unwrap_or(false);
+                if has_update {
+                    outdated_count += 1;
+                }
 
                 let card = GtkBox::new(Orientation::Vertical, 7);
                 card.add_css_class("ts-store-card");
@@ -1388,17 +1419,23 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 } else if is_installed {
                     row1.append(&make_chip("INSTALADO", true));
                 }
+                if has_update {
+                    row1.append(&make_chip(&format!("↻ v{}", entry.version), true));
+                }
                 row1.append(&make_chip(&format_size_mb(entry.size_bytes), false));
                 card.append(&row1);
 
+                let ver_text = match installed_ext {
+                    Some(loc) if has_update => format!("v{} → v{}", loc.version, entry.version),
+                    _ => format!("v{}", entry.version),
+                };
                 let sub_lbl = Label::new(Some(&format!(
-                    "{}  •  v{} por {}",
+                    "{}  •  {ver_text} por {}",
                     if entry.tagline.is_empty() {
                         "Pacote declarativo Soberano"
                     } else {
                         entry.tagline.as_str()
                     },
-                    entry.version,
                     if entry.author.is_empty() {
                         "Soberano"
                     } else {
@@ -1419,17 +1456,64 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
 
                 let actions = GtkBox::new(Orientation::Horizontal, 6);
                 if is_installed {
-                    let btn_apply = Button::with_label("✓ Aplicar");
-                    btn_apply.add_css_class("ts-action-primary");
-                    btn_apply.set_hexpand(true);
-                    let slug_a = entry.slug.clone();
-                    let cl = Rc::clone(&closer_store);
-                    btn_apply.connect_clicked(move |_| {
-                        cl();
-                        spawn_self_detached(&[format!("ext:{slug_a}")]);
-                    });
+                    if has_update {
+                        let upd_label = if is_active {
+                            "⬆ Atualizar & Aplicar"
+                        } else {
+                            "⬆ Atualizar"
+                        };
+                        let btn_upd = Button::with_label(upd_label);
+                        btn_upd.add_css_class("ts-action-primary");
+                        btn_upd.set_hexpand(true);
+                        let eu = entry.clone();
+                        let txu = tx_actions.clone();
+                        let stu = status_lbl.clone();
+                        btn_upd.connect_clicked(move |b| {
+                            b.set_sensitive(false);
+                            stu.set_text(&format!(
+                                "Atualizando '{}' para v{} (SHA-256)...",
+                                eu.name, eu.version
+                            ));
+                            let ec = eu.clone();
+                            let tx = txu.clone();
+                            let apply_now = is_active;
+                            thread::spawn(move || {
+                                let res = install_store_theme(&ec, is_custom).map(|t| t.name);
+                                let _ = tx.send(StoreMsg::Installed {
+                                    slug: ec.slug,
+                                    apply: apply_now,
+                                    res,
+                                });
+                            });
+                        });
+                        actions.append(&btn_upd);
+                    }
 
-                    let btn_rm = Button::with_label("✕ Remover");
+                    if !has_update || !is_active {
+                        let btn_apply = Button::with_label("✓ Aplicar");
+                        btn_apply.add_css_class(if has_update {
+                            "ts-action-secondary"
+                        } else {
+                            "ts-action-primary"
+                        });
+                        if !has_update {
+                            btn_apply.set_hexpand(true);
+                        }
+                        let slug_a = entry.slug.clone();
+                        let cl = Rc::clone(&closer_store);
+                        btn_apply.connect_clicked(move |_| {
+                            cl();
+                            spawn_self_detached(&[format!("ext:{slug_a}")]);
+                        });
+                        actions.append(&btn_apply);
+                    }
+
+                    let btn_rm = Button::with_label(if has_update && !is_active {
+                        "✕"
+                    } else {
+                        "✕ Remover"
+                    });
+                    btn_rm.set_tooltip_text(Some("Remover tema instalado"));
                     btn_rm.add_css_class("ts-action-danger");
                     let slug_r = entry.slug.clone();
                     let tx_r = tx_actions.clone();
@@ -1444,7 +1528,6 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                             let _ = tx.send(StoreMsg::Removed { slug: s, res });
                         });
                     });
-                    actions.append(&btn_apply);
                     actions.append(&btn_rm);
                 } else {
                     let btn_inst_apply = Button::with_label("⬇ Instalar & Aplicar");
@@ -1523,6 +1606,13 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                     });
                 }
             }
+            if outdated_count > 0 {
+                upgrade_btn.set_label(&format!("⬆ Atualizar instalados ({outdated_count})"));
+                upgrade_btn.set_sensitive(true);
+                upgrade_btn.set_visible(true);
+            } else {
+                upgrade_btn.set_visible(false);
+            }
         })
     };
 
@@ -1590,6 +1680,35 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                         }
                         Err(err) => {
                             status_lbl.set_text(&format!("✗ Erro ao remover '{slug}': {err}"));
+                            rebuild();
+                        }
+                    },
+                    StoreMsg::UpgradedAll { res } => match res {
+                        Ok(report) => {
+                            if !report.failed.is_empty() {
+                                let first_err = &report.failed[0].1;
+                                status_lbl.set_text(&format!(
+                                    "✓ {} atualizado(s) • ✗ {} falha(s): {first_err}",
+                                    report.updated.len(),
+                                    report.failed.len()
+                                ));
+                            } else if report.updated.is_empty() {
+                                status_lbl.set_text("✓ Todos os temas instalados da Loja já estão atualizados.");
+                            } else {
+                                status_lbl.set_text(&format!(
+                                    "✓ {} tema(s) da Loja atualizado(s) com SHA-256 OK.",
+                                    report.updated.len()
+                                ));
+                            }
+                            if let Some(active_slug) = report.active_updated {
+                                closer_rx();
+                                spawn_self_detached(&[format!("ext:{active_slug}")]);
+                                return glib::ControlFlow::Break;
+                            }
+                            rebuild();
+                        }
+                        Err(err) => {
+                            status_lbl.set_text(&format!("✗ Erro ao atualizar temas da Loja: {err}"));
                             rebuild();
                         }
                     },

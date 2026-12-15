@@ -885,7 +885,7 @@ pub fn load_external_theme_dir(dir: &Path) -> Result<ExternalTheme, String> {
 }
 
 pub fn semver_lt(current: &str, required: &str) -> bool {
-    let parse = |s: &str| -> (u32, u32, u32) {
+    let parse = |s: &str| -> (u32, u32, u32, u32) {
         let clean = s.trim().trim_start_matches('v');
         let mut parts = clean.split('.').map(|p| {
             p.chars()
@@ -898,9 +898,75 @@ pub fn semver_lt(current: &str, required: &str) -> bool {
             parts.next().unwrap_or(0),
             parts.next().unwrap_or(0),
             parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
         )
     };
     parse(current) < parse(required)
+}
+
+/// Returns true when the remote Store package version is strictly newer than the installed local one.
+pub fn is_version_newer(remote: &str, local: &str) -> bool {
+    semver_lt(local, remote)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StoreUpgradeReport {
+    pub checked: usize,
+    pub updated: Vec<(String, String, String)>,
+    pub active_updated: Option<String>,
+    pub failed: Vec<(String, String)>,
+}
+
+/// Checks installed external Store themes against the remote registry and atomically upgrades any
+/// theme whose remote `version` is strictly newer than the locally installed manifest version.
+/// Never removes or mutates an installed theme if fetching, SHA-256 verification, or extraction fails.
+pub fn upgrade_installed_store_themes(
+    force_fetch: bool,
+    slug_filter: Option<&str>,
+) -> Result<StoreUpgradeReport, String> {
+    let installed = list_installed_external_themes();
+    let mut report = StoreUpgradeReport {
+        checked: installed.len(),
+        ..Default::default()
+    };
+    if installed.is_empty() {
+        return Ok(report);
+    }
+    if let Some(target) = slug_filter {
+        if !installed.iter().any(|t| t.slug == target) {
+            return Err(format!("Tema '{target}' não está instalado na Loja."));
+        }
+    }
+
+    let (reg, is_custom) = fetch_registry(force_fetch)?;
+    let active_slug = soberano_theme_style::active_external_slug();
+
+    for local in &installed {
+        if let Some(target) = slug_filter {
+            if local.slug != target {
+                continue;
+            }
+        }
+        let Some(entry) = reg.themes.iter().find(|e| e.slug == local.slug) else {
+            continue;
+        };
+        if !is_version_newer(&entry.version, &local.version) {
+            continue;
+        }
+        match install_store_theme(entry, is_custom) {
+            Ok(ext) => {
+                if active_slug.as_deref() == Some(ext.slug.as_str()) {
+                    report.active_updated = Some(ext.slug.clone());
+                }
+                report.updated.push((ext.slug, ext.name, ext.version));
+            }
+            Err(e) => {
+                report.failed.push((local.slug.clone(), e));
+            }
+        }
+    }
+
+    Ok(report)
 }
 
 pub fn list_installed_external_themes() -> Vec<ExternalTheme> {
@@ -1485,5 +1551,9 @@ right = ["volume", "systray"]
         assert!(semver_lt("2.0.1", "2.1.0"));
         assert!(!semver_lt("2.0.1", "2.0.0"));
         assert!(!semver_lt("v2.0.1", "2.0.1"));
+        assert!(is_version_newer("3.2.1", "1.0.0"));
+        assert!(is_version_newer("3.2.1.1", "3.2.1"));
+        assert!(!is_version_newer("3.2.1", "3.2.1"));
+        assert!(!is_version_newer("3.2.0", "3.2.1"));
     }
 }

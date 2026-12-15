@@ -61,7 +61,7 @@ O **Soberano** foi desenvolvido com um motor de temas responsivo integrado ao Ma
 | <img src="assets/screenshots/tema-biolum-reef.webp" width="100%"> | <img src="assets/screenshots/ferramenta-temas.webp" width="100%"> |
 
 > [!TIP]
-> **São 23 bundles nativos + Loja GitHub oficial (`ViniciusPHDU20/soberano-themes` · `v3.2.0`) com 25 arquiteturas multi-edge sob demanda verificadas por SHA-256 — 48 fontes oficiais distintas do Arch, 48 pacotes de cursor vetorial exclusivos (`Hyprcursor` + `Xcursor`) e zero asset reaproveitado; todas as capturas são da sessão real, sem mockup.**
+> **São 23 bundles nativos + Loja GitHub oficial (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) com 25 arquiteturas multi-edge sob demanda verificadas por SHA-256 — 48 fontes oficiais distintas do Arch, 48 pacotes de cursor vetorial exclusivos (`Hyprcursor` + `Xcursor`) e zero asset reaproveitado; todas as capturas são da sessão real, sem mockup.**
 > Alterne com **`Super + Ctrl + B`** ou **`soberano-theme`** no terminal (estúdio GTK4 nativo `soberano-theme-rs`, abas **Temas**, **Barras · 26** e **Loja · GitHub**). Cada tema aplica wallpaper, geometria da barra Wayle (26 presets + bordas customizadas), tipografia própria sincronizada em barra/GTK4/HUD/Fuzzel/Kitty, dashboard e esquema Matugen, shaders GLSL 300 es adaptativos, curva de animação, cursor vetorial (`Hyprcursor` + `Xcursor`), emblema SVG e pack de 10 sons DSP em Opus — de uma vez, sem Python residente.
 
 ### Som interativo por tema
@@ -111,7 +111,11 @@ No login, o bundle ativo toca a própria assinatura (`theme.opus`) uma vez, depo
 | :---: | :---: |
 | <img src="assets/screenshots/ferramenta-wallpapers.webp" width="100%"> | <img src="assets/screenshots/ferramenta-atalhos.webp" width="100%"> |
 
-As quatro telas acima são nativas em Rust + GTK4 (`gtk4-layer-shell`): `soberano-theme-rs` (estúdio de temas e barras que adapta sua própria geometria, emblema SVG e texturas aos 23 temas), `wallpaper-picker-rs` e `soberano-keybinds-rs` (acionado por `KeyBinds.sh`), todos lendo a paleta viva do Matugen ao abrir.
+| Aba `Barras · 26` com pré-visualização Cairo | Aba `Loja · GitHub` (25 temas SHA-256) |
+| :---: | :---: |
+| <img src="assets/screenshots/ferramenta-barras.webp" width="100%"> | <img src="assets/screenshots/ferramenta-loja.webp" width="100%"> |
+
+As seis telas acima são nativas em Rust + GTK4 (`gtk4-layer-shell`): `soberano-theme-rs` (estúdio de temas, 26 barras e Loja GitHub que adapta sua própria geometria, emblema SVG e texturas aos 48 temas), `wallpaper-picker-rs` e `soberano-keybinds-rs` (acionado por `KeyBinds.sh`), todos lendo a paleta viva do Matugen ao abrir.
 
 ---
 
@@ -198,7 +202,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ---
 
-## Fluxo do Projeto (Arquitetura v2.1.7)
+## Fluxo do Projeto (Arquitetura v2.1.8)
 
 Apenas **4 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs` e `soberano-wallpaper-watcher-rs`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
@@ -234,10 +238,14 @@ flowchart LR
   BootInstall --> Boot
 ```
 
+### Destaques da Versão `v2.1.8`
+- **Atualização nativa da Loja GitHub (`store upgrade`)**: a aba `Loja · GitHub` do `soberano-theme-rs` agora compara a versão instalada localmente contra o catálogo remoto (`is_version_newer`), exibe chip `↻ vX.Y.Z` + versão antiga/nova e oferece botões **`⬆ Atualizar`** / **`⬆ Atualizar & Aplicar`** / **`⬆ Atualizar instalados (N)`** com substituição atômica protegida por SHA-256 (nunca remove o tema local se offline ou corrompido). No CLI/updater, `soberano-theme-rs store upgrade [--quiet] [--no-apply]` atualiza os pacotes externos automaticamente durante `soberano-update`.
+- **Proteção do tema externo no `soberano-update`**: preserva temas ativos da Loja (`ext:<slug>`) e estado `matugen-light` quando `config/wayle/` recebe atualizações de upstream (evitando sobrescrita por `WayleBarPresetSelect.sh`), além de reiniciar `soberano-cockpit-bar-rs`, `soberano-draft-ruler-rs` e `soberano-theme-hud-rs` tanto em compilações de código quanto em entregas `--binary`.
+
 ### Destaques da Versão `v2.1.7`
 - **Pré-visualização visual ao vivo para as 26 barras (`Barras · 26`)**: a aba de barras do estúdio GTK4 `soberano-theme-rs` passa a exibir grade de 3 colunas com mini-desktop vetorial Cairo (`264×132`) em tempo real na paleta Matugen ativa para cada um dos **26 presets Wayle**, ilustrando posição exata (`Topo`, `Base`, `Vertical`), ilhas vs barra contínua vs *notch*, opacidade translúcida, arredondamento e gaps de janelas no Hyprland, espectro CAVA e HUD secundário acompanhante (*Cockpit Dual*, *Régua CAD* ou *HUD Cairo*).
 - **Botão discreto de upgrade universal**: todos os **26 presets nativos** (incluindo botão dedicado no `soberano-cockpit-bar-rs`) e todos os **25 temas da Loja** (`v3.2.1`) passam a incluir acesso rápido de atualização com estilização discreta em estado sincronizado (`--accent` ao passar o cursor ou quando há commits pendentes).
-- **Auditoria completa de métricas, Loja `v3.2.0` e site**: alinhamento exato das capturas reais da aba `Barras · 26` e da Loja reconstruída (`25` temas em `ViniciusPHDU20/soberano-themes`), além de contagem exata dos 16 binários nativos, 48 fontes/cursores, 480 áudios `.opus` e 201 wallpapers em todos os pontos do projeto e do site oficial.
+- **Auditoria completa de métricas, Loja `v3.2.1` e site**: alinhamento exato das capturas reais da aba `Barras · 26` e da Loja reconstruída (`25` temas em `ViniciusPHDU20/soberano-themes`), além de contagem exata dos 16 binários nativos, 48 fontes/cursores, 480 áudios `.opus` e 201 wallpapers em todos os pontos do projeto e do site oficial.
 
 ### Destaques da Versão `v2.1.6`
 - **Catálogo Onda 2 `v3.2.0` reconstruído do zero (`48/48` fontes + `48/48` cursores + `48/48` packs DSP)**: substituídos todos os clones repetitivos por **20 arquiteturas radicalmente distintas**, incluindo 7 temas claros/papel/esmalte reais via `matugen_light` (`matugen -m light` + `adw-gtk3` + `Papirus-Light`: *Yamanote Shinjuku*, *Ruled Looseleaf*, *Teenage Field*, *E-Ink Broadsheet*, *Celadon Porcelain*, *Alpine Sunlit*, *Acrylic Studio Clean*), 6 universos Valve dedicados (*City 17 Citadel*, *Aperture Overgrown*, *Black Mesa HEV*, *Counter-Strike Tactical*, *Dota Ancients*, *Mann Co. TF2*) e 7 temas analógicos/minerais/CRT (*Cassette Deck 80s*, *Cyanotype CAD Pro*, *Amber VFD Rack*, *Copper Astrolabe*, *Phosphor P39 Matrix*, *Terracotta Clay*, *Arctic Hydrophone*).

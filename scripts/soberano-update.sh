@@ -386,6 +386,7 @@ sync_symlinks_and_units() {
     ln -sfn "$DOTFILES_DIR/scripts/soberano-draft-ruler-rs" "$HOME/.local/bin/soberano-draft-ruler-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-theme-hud-rs" "$HOME/.local/bin/soberano-theme-hud-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-theme-rs" "$HOME/.local/bin/soberano-theme-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-overview-rs" "$HOME/.local/bin/soberano-overview-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-keybinds-rs" "$HOME/.local/bin/soberano-keybinds-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-hardware-menu-rs" "$HOME/.local/bin/soberano-hardware-menu-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-wallpaper-watcher-rs" "$HOME/.local/bin/soberano-wallpaper-watcher-rs" 2>/dev/null || true
@@ -504,6 +505,9 @@ if [ "$RESUME" = false ]; then
         fi
         # Auto-recuperação barata e idempotente caso um update anterior tenha sido interrompido
         sync_symlinks_and_units
+        if [ "$BACKGROUND" = false ] && [ -x "$DOTFILES_DIR/scripts/soberano-theme-rs" ]; then
+            "$DOTFILES_DIR/scripts/soberano-theme-rs" store upgrade --quiet 2>/dev/null || true
+        fi
         run_migrations
         offer_quickshell_retirement
         check_power_helper_notice
@@ -624,6 +628,8 @@ restore_runtime_backups() {
                         if (!(k in saved)) saved[k] = $0
                     } else if ($0 ~ /^matugen-contrast[[:space:]]*=[[:space:]]*-?[0-9.]+/) {
                         if (!("matugen-contrast" in saved)) saved["matugen-contrast"] = $0
+                    } else if ($0 ~ /^matugen-light[[:space:]]*=[[:space:]]*(true|false)/) {
+                        if (!("matugen-light" in saved)) saved["matugen-light"] = $0
                     }
                     next
                 }
@@ -634,6 +640,8 @@ restore_runtime_backups() {
                         if ((k in saved) && !(k in done)) { line = saved[k]; done[k] = 1 }
                     } else if (line ~ /^matugen-contrast[[:space:]]*=[[:space:]]*-?[0-9.]+/) {
                         if (("matugen-contrast" in saved) && !("matugen-contrast" in done)) { line = saved["matugen-contrast"]; done["matugen-contrast"] = 1 }
+                    } else if (line ~ /^matugen-light[[:space:]]*=[[:space:]]*(true|false)/) {
+                        if (("matugen-light" in saved) && !("matugen-light" in done)) { line = saved["matugen-light"]; done["matugen-light"] = 1 }
                     }
                     gsub(/\/home\/[^\/"]*\/dotfiles/, dotfiles_dir, line)
                     print line
@@ -749,11 +757,38 @@ post_pull() {
         touch "${XDG_CACHE_HOME:-$HOME/.cache}/soberano_wayle_icons.stamp" 2>/dev/null || true
     fi
 
-    # 4. Re-apply user's saved Wayle bar preset if Wayle config/styles or preset script changed
+    # 4. Sync installed GitHub Store themes & re-apply active theme/bar (native preset OR ext:<slug>)
+    EXT_STATE="${XDG_CACHE_HOME:-$HOME/.cache}/soberano_active_ext_theme.txt"
+    ACTIVE_EXT=""
+    if [ -f "$EXT_STATE" ]; then
+        ACTIVE_EXT=$(tr -d '[:space:]' < "$EXT_STATE" 2>/dev/null || true)
+    fi
+    EXT_THEME_TOML="${XDG_DATA_HOME:-$HOME/.local/share}/soberano/themes/$ACTIVE_EXT/theme.toml"
+    HAS_ACTIVE_EXT=false
+    if [ -n "$ACTIVE_EXT" ] && [ -f "$EXT_THEME_TOML" ]; then
+        HAS_ACTIVE_EXT=true
+    fi
+
+    NEED_WAYLE_REAPPLY=false
+    if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(config/wayle/config\.toml|config/wayle/styles/|scripts/WayleBarPresetSelect\.sh|scripts/soberano-theme-rs$|tools/soberano-theme-rs/|scripts/soberano-theme-hud-rs$|tools/soberano-theme-hud-rs/)"; then
+        NEED_WAYLE_REAPPLY=true
+    fi
+
     PRESET_STATE="${XDG_CACHE_HOME:-$HOME/.cache}/soberano_wayle_preset.txt"
     WAYLE_RELOADED=false
-    if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(config/wayle/config\.toml|config/wayle/styles/|scripts/WayleBarPresetSelect\.sh|scripts/soberano-theme-rs|tools/soberano-theme-rs/)"; then
-        if [ -f "$PRESET_STATE" ]; then
+    if [ -x "$DOTFILES_DIR/scripts/soberano-theme-rs" ]; then
+        if [ "$NEED_WAYLE_REAPPLY" = true ] && [ "$HAS_ACTIVE_EXT" = true ]; then
+            "$DOTFILES_DIR/scripts/soberano-theme-rs" store upgrade --quiet --no-apply 2>/dev/null || true
+        else
+            "$DOTFILES_DIR/scripts/soberano-theme-rs" store upgrade --quiet 2>/dev/null || true
+        fi
+    fi
+
+    if [ "$NEED_WAYLE_REAPPLY" = true ]; then
+        if [ "$HAS_ACTIVE_EXT" = true ] && [ -x "$DOTFILES_DIR/scripts/soberano-theme-rs" ]; then
+            "$DOTFILES_DIR/scripts/soberano-theme-rs" "ext:${ACTIVE_EXT}" >/dev/null 2>&1 || true
+            WAYLE_RELOADED=true
+        elif [ -f "$PRESET_STATE" ]; then
             SAVED_PRESET=$(tr -d '[:space:]' < "$PRESET_STATE" 2>/dev/null || true)
             if [[ "$SAVED_PRESET" =~ ^[0-9]+$ ]] && [ -x "$DOTFILES_DIR/scripts/WayleBarPresetSelect.sh" ]; then
                 "$DOTFILES_DIR/scripts/WayleBarPresetSelect.sh" "$SAVED_PRESET" >/dev/null 2>&1 || true
@@ -824,7 +859,7 @@ post_pull() {
         fi
     fi
 
-    if printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/soberano-cockpit-bar-rs/"; then
+    if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(tools/soberano-cockpit-bar-rs/|scripts/soberano-cockpit-bar-rs$)"; then
         if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet soberano-cockpit-bar 2>/dev/null; then
             systemctl --user stop soberano-cockpit-bar 2>/dev/null || true
             systemctl --user reset-failed soberano-cockpit-bar 2>/dev/null || true
@@ -832,20 +867,11 @@ post_pull() {
         fi
     fi
 
-    if printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/soberano-draft-ruler-rs/"; then
+    if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(tools/soberano-draft-ruler-rs/|scripts/soberano-draft-ruler-rs$)"; then
         if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet soberano-draft-ruler 2>/dev/null; then
             systemctl --user stop soberano-draft-ruler 2>/dev/null || true
             systemctl --user reset-failed soberano-draft-ruler 2>/dev/null || true
             systemd-run --user --collect --setenv=__GLX_VENDOR_LIBRARY_NAME= --setenv=GDK_BACKEND=wayland --setenv=GSK_RENDERER=cairo --setenv=GDK_DISABLE=vulkan,gl,dmabuf --unit=soberano-draft-ruler "$DOTFILES_DIR/scripts/soberano-draft-ruler-rs" >/dev/null 2>&1 || true
-        fi
-    fi
-
-    if printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/soberano-theme-hud-rs/"; then
-        if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet soberano-theme-hud 2>/dev/null; then
-            if [ -x "$DOTFILES_DIR/scripts/WayleBarPresetSelect.sh" ]; then
-                SAVED_P=$(tr -d '[:space:]' < "${XDG_CACHE_HOME:-$HOME/.cache}/soberano_wayle_preset.txt" 2>/dev/null || true)
-                [ -n "$SAVED_P" ] && "$DOTFILES_DIR/scripts/WayleBarPresetSelect.sh" "$SAVED_P" >/dev/null 2>&1 || true
-            fi
         fi
     fi
 
