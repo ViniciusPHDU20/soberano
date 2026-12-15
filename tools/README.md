@@ -1,26 +1,27 @@
 # Suíte Nativa Soberano (`tools/`)
 
-Dezesseis binários em Rust (+ 1 crate lib interno = **17 crates**, **0% Python**) que substituem shell web, Electron, Qt WebEngine, geradores Python e scripts pesados em runtime. Nenhum deles carrega runtime JavaScript ou Python: são binários nativos falando direto com Wayland, Hyprland, PipeWire, D-Bus, `/sys` e `/proc`.
+Dezoito crates em Rust (**16 binários**, **1 crate lib** `soberano-theme-style` e **1 shared library** `soberano-lwe-mouse-shim`, **0% Python**, **0 `jq` em runtime nos scripts/configs**) que substituem shell web, Electron, Qt WebEngine, geradores Python e scripts pesados em runtime. Nenhum deles carrega runtime JavaScript ou Python: são artefatos nativos falando direto com Wayland, Hyprland, PipeWire, D-Bus, `/sys` e `/proc`.
 
 | Crate | O que faz | Como é disparado | Binário publicado |
 | :--- | :--- | :--- | :--- |
 | [`soberano-overview-rs`](soberano-overview-rs/README.md) | Grid de workspaces com miniaturas ao vivo, arrasto de janelas e teclado | `Super + A` → `scripts/soberano-overview.sh` | `scripts/soberano-overview-rs` |
-| [`wallpaper-picker-rs`](wallpaper-picker-rs/README.md) | Cofre GTK4 + motor nativo estático (`awww` + Matugen) e live (`linux-wallpaperengine` / `mpvpaper` / PipeWire) | `Super + W` / `WallpaperSelect.sh` / `soberano-livewallpaper.sh` | `scripts/wallpaper-picker-rs` |
+| [`wallpaper-picker-rs`](wallpaper-picker-rs/README.md) | Cofre GTK4 + motor nativo estático (`awww` + Matugen) e live (`linux-wallpaperengine` + transição instantânea sem janela preta, overlay de shaders `v3-hardlink`, detecção rápida de capabilities `PKGV`, deduplicação da Workshop e painel por cena de `project.json` / `mpvpaper`) | `Super + W` / `WallpaperSelect.sh` / `soberano-livewallpaper.sh` | `scripts/wallpaper-picker-rs` |
 | [`display-picker-rs`](display-picker-rs/README.md) | Resolução, Hz, VRR, escala e posição por monitor, com arrasto 1:1 | `Super + M` | `scripts/display-picker-rs` |
 | [`soberano-cockpit-bar-rs`](soberano-cockpit-bar-rs/README.md) | Barra inferior do preset 18 (Cockpit Split Dual-Surface) | `WayleBarPresetSelect.sh` no preset 18 | `scripts/soberano-cockpit-bar-rs` |
 | [`soberano-draft-ruler-rs`](soberano-draft-ruler-rs/README.md) | Régua CAD Cairo no topo + stream de cotas da janela (Preset 19 Blueprint) | `WayleBarPresetSelect.sh` no preset 19 | `scripts/soberano-draft-ruler-rs` |
 | [`soberano-theme-hud-rs`](soberano-theme-hud-rs/README.md) | Motor Cairo de borda/selos vetoriais e telemetry streams por tema (`--hud`/`--watch`) | `soberano-theme-rs` + Wayle custom modules | `scripts/soberano-theme-hud-rs` |
-| [`soberano-theme-rs`](soberano-theme-rs/README.md) | Motor nativo de 23 temas, 26 presets Wayle, gerenciador completo de shaders GLSL + Studio visual GTK4 | `Super + Ctrl + B` / `Super + Alt + S` → `soberano-theme.sh` / `shader-manager.sh` | `scripts/soberano-theme-rs` |
-| [`soberano-soundd-rs`](soberano-soundd-rs/README.md) | Daemon event-push de sons interativos (`.socket2.sock` + D-Bus, 0 wakeups em idle + `--bench-ipc`) | `autostart.lua` no início da sessão | `scripts/soberano-soundd-rs` |
+| [`soberano-theme-rs`](soberano-theme-rs/README.md) | Motor nativo de 23 temas, 26 presets Wayle, esquemas Matugen (`scheme`), animações Hyprland (`animations`), gerenciador completo de shaders GLSL + Studio visual GTK4 | `Super + Ctrl + B` / `Super + Alt + S` / `Super + Shift + W` / `Super + Shift + A` → shims | `scripts/soberano-theme-rs` |
+| [`soberano-soundd-rs`](soberano-soundd-rs/README.md) | Daemon event-push (`.socket2.sock` + D-Bus, 0 wakeups em idle) + CLI nativa (`--play`, `--boot`, `--ctl`, `--menu`) e `--bench-ipc` | `autostart.lua` e shims `soberano-sound*.sh` | `scripts/soberano-soundd-rs` |
 | [`soberano-keybinds-rs`](soberano-keybinds-rs/README.md) | HUD interativo de atalhos em GTK4 + layer-shell com busca e abas | `Super + K` / `H` / `?` → `scripts/KeyBinds.sh` | `scripts/soberano-keybinds-rs` |
 | [`soberano-hardware-menu-rs`](soberano-hardware-menu-rs/README.md) | Popover CPU/RAM/Disco/Top Processos via `/proc` e `statvfs` | Clique CPU/RAM/Disco na barra Wayle | `scripts/soberano-hardware-menu-rs` |
 | [`soberano-wallpaper-watcher-rs`](soberano-wallpaper-watcher-rs/README.md) | Auto-mute de live wallpaper via `.socket.sock`/`.socket2.sock` | `wallpaper-picker-rs --live` | `scripts/soberano-wallpaper-watcher-rs` |
 | [`soberano-dashboard-rs`](soberano-dashboard-rs/README.md) | Dashboard adaptativo GTK4 que muda layout, estilo e emblema conforme o tema | Clique no emblema do dashboard na barra Wayle | `scripts/soberano-dashboard-rs` |
 | [`soberano-cursors-gen-rs`](soberano-cursors-gen-rs/README.md) | Gerador nativo paralelo (`Cairo` + Deflate `.hlc`) dos 28 cursores (23 nativos + 5 da Loja) | `soberano-theme-rs`, `autostart.lua` e `migrations/0005` | `scripts/soberano-cursors-gen-rs` |
 | [`soberano-sysup-rs`](soberano-sysup-rs/README.md) | Central de atualização e compilação nativa opcional (`fast`, `aur`, `source`) | Clique em Updates / `soberano-sysup` | `scripts/soberano-sysup-rs` |
-| [`soberano-power-rs`](soberano-power-rs/README.md) | Motor zero-deps de perfis de energia (`eco`/`balanced`/`compute`) e GameMode com `flock` e helper root endurecido | `Super + G` / `Super + F2` → `GameMode.sh` / `soberano-power-profile.sh` | `scripts/soberano-power-rs` |
+| [`soberano-power-rs`](soberano-power-rs/README.md) | Motor zero-deps de perfis de energia (`eco`/`balanced`/`compute`), GameMode com `flock` + helper root endurecido e encerramento seguro do processo ativo (`--kill-active` sem `jq`) | `Super + G` / `Super + F2` / `Super + Shift + Q` → `GameMode.sh` / `KillActiveProcess.sh` | `scripts/soberano-power-rs` |
 | [`soberano-sounds-gen-rs`](soberano-sounds-gen-rs/README.md) | Sintetizador DSP paralelo em Rust puro (zero deps) dos 23 packs × 10 eventos Opus (48 kHz + `loudnorm`) | `scripts/soberano-sounds-gen.sh` / `soberano-sounds-gen` | `scripts/soberano-sounds-gen-rs` |
 | [`soberano-theme-style`](soberano-theme-style/README.md) | Biblioteca interna compartilhada de geometria, texturas e tipografia dos 28 temas (zero deps) | Linkada estaticamente nas 7 ferramentas GTK4 | *(crate lib interno)* |
+| [`soberano-lwe-mouse-shim`](soberano-lwe-mouse-shim/README.md) | Shim `LD_PRELOAD` em Rust puro sincronizando cursor global do Hyprland (`125 Hz`) para cenas reativas no `linux-wallpaperengine` | Injetado pelo `wallpaper-picker-rs` quando suportado | `scripts/libsoberano_lwe_mouse.so` |
 
 ## Build
 
@@ -38,7 +39,7 @@ O `build.sh` detecta a microarquitetura da CPU, seleciona automaticamente o link
 ## Artefato commitado x build local
 
 - O binário versionado em `scripts/` é **portátil** (`x86-64` baseline, sem instruções AVX2/AVX-512), para que qualquer cliente consiga abrir a ferramenta logo após o `git pull`.
-- Quando a máquina compila localmente, o `build.sh` substitui esse arquivo por um binário nativo. O updater trata todos os dezesseis como `LOCAL_BINARIES`: não sobrescreve, e recompila se o `--version`/execução falhar.
+- Quando a máquina compila localmente, o `build.sh` substitui esse arquivo por um binário nativo. O updater trata os binários e `scripts/libsoberano_lwe_mouse.so` como `LOCAL_BINARIES`: não sobrescreve builds locais válidos, e recompila se a verificação falhar.
 - O overview é o único com launcher dedicado (`soberano-overview.sh`), porque precisa derrubar daemon obsoleto e, se o artefato não executar (SIGILL/loader), recompilar sozinho.
 
 ## Memória medida

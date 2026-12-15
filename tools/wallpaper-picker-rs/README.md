@@ -4,6 +4,7 @@ Cofre de papéis de parede com preview grande, miniaturas assíncronas e filtro 
 
 - **Atalho**: `Super + W`
 - **Acervo**: 201 itens estáticos em `wallpapers/` (chips Todos / Dynamic / Anime / Lofi / Natureza / City / Space), mais abas automáticas **Vídeos & Steam Engine** (`linux-wallpaperengine`, Workshop AppID `431960`) e **Wallpaper Animator (IA)** quando instalados
+- **Live Wallpapers sem atrito (`v2.1.4`)**: transição instantânea em plano de fundo sem janela piscando do `linux-wallpaperengine`, overlay de compatibilidade de shaders via `v3-hardlink` (corrige trails/partículas/mouse), shim Rust global de cursor `libsoberano_lwe_mouse.so` a `125 Hz`, deduplicação canônica de symlinks da Workshop, mapeamento rápido de capabilities em containers `PKGV` (patcheando `_rt_FullDepthBuffer`), patch automático de `project.json` e inspetor interativo de propriedades por cena
 - **Cache com auto-invalidação**: o manifesto em `~/.cache/soberano_wallpapers_manifest.json` é acompanhado por `~/.cache/soberano_wallpapers_manifest.sig` (contagem + mtime dos diretórios estáticos, Steam Workshop em profundidade 2, `libraryfolders.vdf`, Wallpaper Animator e presença dos motores); novos downloads na Workshop aparecem automaticamente na próxima abertura (`--refresh-cache` força re-scan headless)
 - **Preview**: miniatura em resolução cheia do item selecionado, com badge `ATUAL NO DESKTOP`
 - **Ações**: aplicar (dispara o Matugen), sortear aleatório, parar live wallpaper

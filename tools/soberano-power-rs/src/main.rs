@@ -2,12 +2,13 @@ mod hw;
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::hw::{
     apply_hw_action, cpu_freq_bounds_ghz, cpu_name, cpu_threads, print_probe,
@@ -22,6 +23,108 @@ extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
     fn geteuid() -> u32;
     fn isatty(fd: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+const SIGTERM: i32 = 15;
+const SIGKILL: i32 = 9;
+
+fn find_hypr_socket() -> Option<PathBuf> {
+    let base = runtime_dir().join("hypr");
+    if let Ok(sig) = env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+        let trimmed = sig.trim();
+        if !trimmed.is_empty() {
+            let cand = base.join(trimmed).join(".socket.sock");
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+    }
+    let entries = fs::read_dir(&base).ok()?;
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let sock = e.path().join(".socket.sock");
+            if !sock.exists() {
+                return None;
+            }
+            let mtime = fs::metadata(&sock)
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            Some((mtime, sock))
+        })
+        .max_by_key(|(m, _)| *m)
+        .map(|(_, p)| p)
+}
+
+pub fn parse_hypr_activewindow_pid(json: &str) -> Option<i32> {
+    let needle = "\"pid\"";
+    let mut from = 0usize;
+    while let Some(rel) = json[from..].find(needle) {
+        let after_key = from + rel + needle.len();
+        let rest = json[after_key..].trim_start();
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            let val = after_colon.trim_start();
+            let mut end = 0usize;
+            for (idx, ch) in val.char_indices() {
+                if ch.is_ascii_digit() {
+                    end = idx + ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if end > 0 {
+                if let Ok(pid) = val[..end].parse::<i32>() {
+                    if pid > 1 {
+                        return Some(pid);
+                    }
+                }
+            }
+            return None;
+        }
+        from = after_key;
+    }
+    None
+}
+
+fn hypr_socket_send(req: &[u8]) -> Option<String> {
+    let sock = find_hypr_socket()?;
+    let mut stream = UnixStream::connect(&sock).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    stream.write_all(req).ok()?;
+    let mut buf = Vec::with_capacity(4096);
+    stream.read_to_end(&mut buf).ok()?;
+    String::from_utf8(buf).ok()
+}
+
+/// Kills the focused Hyprland window process natively without bash or `jq`.
+/// Sends `SIGTERM`, polls briefly via `kill(pid, 0)`, escalates to `SIGKILL` if
+/// still alive, or falls back to `dispatch killactive` when no PID is exposed.
+fn kill_active_process() {
+    let self_pid = process::id() as i32;
+    let active_pid = hypr_socket_send(b"j/activewindow")
+        .and_then(|json| parse_hypr_activewindow_pid(&json))
+        .filter(|&pid| pid > 1 && pid != self_pid);
+
+    if let Some(pid) = active_pid {
+        // SAFETY: Validated positive non-self PID above; POSIX kill() is safe to call.
+        unsafe {
+            let _ = kill(pid, SIGTERM);
+        }
+        for _ in 0..10 {
+            thread::sleep(Duration::from_millis(10));
+            let alive = unsafe { kill(pid, 0) == 0 };
+            if !alive {
+                return;
+            }
+        }
+        unsafe {
+            let _ = kill(pid, SIGKILL);
+        }
+    } else if hypr_socket_send(b"dispatch killactive").is_none() {
+        run_quiet("hyprctl", &["dispatch", "killactive"]);
+    }
 }
 
 fn is_root() -> bool {
@@ -570,6 +673,7 @@ fn print_help() {
            soberano-power-rs --game            Ativa GameMode (sem desligar se já ativo)\n\
            soberano-power-rs --toggle-eco      Alterna entre Eco e Balanceado\n\
            soberano-power-rs --status          Exibe perfil atual (eco|balanced|compute|game)\n\
+           soberano-power-rs --kill-active     Finaliza janela/processo em foco (Super+Shift+Q)\n\
            soberano-power-rs --probe           Exibe diagnóstico completo de CPU/GPU/cpufreq\n\
            soberano-power-rs --dry-run [modo]  Simula ações de hardware sem aplicar\n\
            soberano-power-rs --install-helper  Instala helper root + regra sudoers segura (interativo)\n\
@@ -626,6 +730,7 @@ fn main() {
             }
         }
         "--status" | "status" => println!("{}", get_current_profile()),
+        "--kill-active" | "kill-active" => kill_active_process(),
         "--probe" | "probe" => print_probe(&get_current_profile()),
         "--install-helper" => process::exit(install_hardened_helper()),
         "--menu" | "menu" => show_menu(dry_run),
@@ -725,5 +830,14 @@ mod tests {
         );
         assert_eq!(parse_live_state_target("/nonexistent/soberano/live/path"), None);
         assert_eq!(parse_live_state_target("/tmp"), Some("/tmp".to_string()));
+    }
+
+    #[test]
+    fn activewindow_pid_parser_extracts_valid_pid_only() {
+        let json = r#"{"address":"0x55a","class":"kitty","pid":42198,"title":"zsh"}"#;
+        assert_eq!(parse_hypr_activewindow_pid(json), Some(42198));
+        assert_eq!(parse_hypr_activewindow_pid(r#"{"pid":null}"#), None);
+        assert_eq!(parse_hypr_activewindow_pid(r#"{"pid":1}"#), None);
+        assert_eq!(parse_hypr_activewindow_pid("{}"), None);
     }
 }

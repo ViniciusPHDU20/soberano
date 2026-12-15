@@ -103,6 +103,282 @@ pub fn write_file_ensuring_dir(path: &Path, content: &str) -> Result<(), String>
     fs::write(path, content).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
 }
 
+pub fn apply_matugen_scheme(scheme: &str, dotfiles: &Path) -> Result<(), String> {
+    let scheme = scheme.trim();
+    const SCHEMES: &[(&str, &str)] = &[
+        ("tonal-spot", "Equilibrado (Material You Default)"),
+        ("vibrant", "Alta saturação e destaque"),
+        ("expressive", "Contraste ousado e dramático"),
+        ("fidelity", "Fiel às cores exatas do wallpaper"),
+        ("content", "Adaptativo à cor dominante"),
+        ("fruit-salad", "Multi-colorido dinâmico"),
+        ("rainbow", "Espectro cromático amplo"),
+        ("neutral", "Sóbrio e minimalista"),
+        ("monochrome", "Monocromático puro"),
+    ];
+    if !SCHEMES.iter().any(|(k, _)| *k == scheme) {
+        return Err(format!("Esquema Matugen inválido: '{scheme}'"));
+    }
+
+    let cache = cache_dir();
+    write_file_ensuring_dir(&cache.join("soberano_matugen_scheme.txt"), &format!("{scheme}\n"))?;
+
+    let wayle_cfg = dotfiles.join("config/wayle/config.toml");
+    if let Ok(cur) = fs::read_to_string(&wayle_cfg) {
+        let scheme_val = format!("\"{scheme}\"");
+        let next = update_toml_table(&cur, "styling", &[("matugen-scheme", &scheme_val)]);
+        let _ = fs::write(&wayle_cfg, next);
+    }
+
+    let fallback_wp = dotfiles.join("wallpapers/Anime-City-Night.webp");
+    let mut img = fs::read_to_string(cache.join("soberano_wallpaper.txt"))
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| fallback_wp.clone());
+    if !img.is_file() {
+        let webp = img.with_extension("webp");
+        if webp.is_file() {
+            img = webp;
+        }
+    }
+    if !img.is_file() {
+        img = fallback_wp;
+    }
+
+    let contrast = fs::read_to_string(cache.join("soberano_matugen_contrast.txt"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "0.0".to_string());
+
+    if img.is_file() {
+        let img_s = img.to_string_lossy().into_owned();
+        if has_wayland() {
+            run_quiet("timeout", &["2", "wayle", "wallpaper", "set", &img_s]);
+        }
+        let scheme_arg = format!("scheme-{scheme}");
+        run_quiet(
+            "matugen",
+            &[
+                "image",
+                &img_s,
+                "--source-color-index",
+                "0",
+                "-t",
+                &scheme_arg,
+                "-m",
+                "dark",
+                "--prefer",
+                "saturation",
+                "--contrast",
+                &contrast,
+            ],
+        );
+        // Re-tint active adaptive GLSL screen shader to the updated Matugen palette
+        let _ = apply_shader("refresh", dotfiles);
+    }
+
+    run_quiet(
+        "notify-send",
+        &[
+            "-u",
+            "low",
+            "-a",
+            "Soberano",
+            "󰏘 Esquema Matugen",
+            &format!("Ativado: {scheme}"),
+        ],
+    );
+    Ok(())
+}
+
+pub fn handle_scheme_command(action: &str, dotfiles: &Path) -> Result<(), String> {
+    const SCHEMES: &[(&str, &str)] = &[
+        ("tonal-spot", "Equilibrado (Material You Default)"),
+        ("vibrant", "Alta saturação e destaque"),
+        ("expressive", "Contraste ousado e dramático"),
+        ("fidelity", "Fiel às cores exatas do wallpaper"),
+        ("content", "Adaptativo à cor dominante"),
+        ("fruit-salad", "Multi-colorido dinâmico"),
+        ("rainbow", "Espectro cromático amplo"),
+        ("neutral", "Sóbrio e minimalista"),
+        ("monochrome", "Monocromático puro"),
+    ];
+
+    let act = action.trim();
+    if act == "list" {
+        for (k, d) in SCHEMES {
+            println!("{k:<12} — {d}");
+        }
+        return Ok(());
+    }
+    if act.is_empty() || act == "menu" {
+        let current = fs::read_to_string(cache_dir().join("soberano_matugen_scheme.txt"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "vibrant".to_string());
+        let mut payload = String::new();
+        for (k, d) in SCHEMES {
+            let mark = if *k == current { "👉" } else { "  " };
+            payload.push_str(&format!("{mark} {k:<12} — {d}\n"));
+        }
+        let mut child = Command::new("fuzzel")
+            .args(["--dmenu", "-p", "󰏘 Matugen Scheme ❯ ", "-w", "54", "-l", "9"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Falha ao abrir fuzzel: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("Falha ao ler seleção do fuzzel: {e}"))?;
+        if !out.status.success() {
+            return Ok(());
+        }
+        let raw = String::from_utf8_lossy(&out.stdout);
+        let clean = raw
+            .trim()
+            .strip_prefix("👉 ")
+            .or_else(|| raw.trim().strip_prefix("   "))
+            .unwrap_or(raw.trim());
+        let Some(chosen) = clean.split_whitespace().next() else {
+            return Ok(());
+        };
+        return apply_matugen_scheme(chosen, dotfiles);
+    }
+    apply_matugen_scheme(act, dotfiles)
+}
+
+pub(crate) fn sort_animation_profiles(stems: &mut [String]) {
+    stems.sort_by(|a, b| {
+        let na = a
+            .split_once('.')
+            .and_then(|(p, _)| p.trim().parse::<u32>().ok())
+            .unwrap_or(999);
+        let nb = b
+            .split_once('.')
+            .and_then(|(p, _)| p.trim().parse::<u32>().ok())
+            .unwrap_or(999);
+        na.cmp(&nb).then_with(|| a.cmp(b))
+    });
+}
+
+pub fn handle_animations_command(action: &str, dotfiles: &Path) -> Result<(), String> {
+    let anims_dir = dotfiles.join("config/hypr/animations");
+    let target_lua = dotfiles.join("config/hypr/config/animations.lua");
+    let state_file = cache_dir().join("soberano_animation.txt");
+
+    let mut stems: Vec<String> = fs::read_dir(&anims_dir)
+        .map_err(|e| format!("Falha ao ler {}: {e}", anims_dir.display()))?
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("lua") {
+                p.file_stem().and_then(|s| s.to_str()).map(str::to_string)
+            } else {
+                None
+            }
+        })
+        .collect();
+    sort_animation_profiles(&mut stems);
+
+    let clean_label = |stem: &str| -> String {
+        stem.split_once(". ")
+            .map(|(_, rest)| rest.to_string())
+            .unwrap_or_else(|| stem.to_string())
+    };
+
+    let act = action.trim();
+    if act == "list" {
+        for s in &stems {
+            println!("{s}");
+        }
+        return Ok(());
+    }
+
+    let selected_stem = if act.is_empty() || act == "menu" {
+        let current = fs::read_to_string(&state_file)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "2. Smooth-Fluid".to_string());
+        let mut payload = String::new();
+        for s in &stems {
+            let lbl = clean_label(s);
+            let mark = if *s == current || lbl == current {
+                "👉"
+            } else {
+                "  "
+            };
+            payload.push_str(&format!("{mark} {lbl}\n"));
+        }
+        let lines_arg = stems.len().clamp(4, 16).to_string();
+        let mut child = Command::new("fuzzel")
+            .args([
+                "--dmenu",
+                "--index",
+                "-p",
+                "󰑮 Animações ❯ ",
+                "-w",
+                "42",
+                "-l",
+                &lines_arg,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Falha ao abrir fuzzel: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("Falha ao ler seleção do fuzzel: {e}"))?;
+        if !out.status.success() {
+            return Ok(());
+        }
+        let idx = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<usize>()
+            .ok();
+        let Some(chosen) = idx.and_then(|i| stems.get(i)) else {
+            return Ok(());
+        };
+        chosen.clone()
+    } else {
+        stems
+            .iter()
+            .find(|s| s.eq_ignore_ascii_case(act) || clean_label(s).eq_ignore_ascii_case(act))
+            .cloned()
+            .ok_or_else(|| format!("Perfil de animação inválido: '{act}'"))?
+    };
+
+    let src = anims_dir.join(format!("{selected_stem}.lua"));
+    fs::copy(&src, &target_lua)
+        .map_err(|e| format!("Falha ao copiar {}: {e}", src.display()))?;
+    write_file_ensuring_dir(&state_file, &format!("{selected_stem}\n"))?;
+    if has_hyprland() {
+        run_quiet("hyprctl", &["reload"]);
+    }
+    let lbl = clean_label(&selected_stem);
+    run_quiet(
+        "notify-send",
+        &[
+            "-u",
+            "low",
+            "-a",
+            "Soberano",
+            "󰑮 Animações Hyprland",
+            &format!("Perfil: {lbl}"),
+        ],
+    );
+    Ok(())
+}
+
 // ============================================================================
 // Adaptive GLSL Shader Engine (pure Rust replacement for awk/sed in shader-manager.sh)
 // ============================================================================
@@ -970,14 +1246,24 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
     println!(":: Aplicando Tema Soberano: {}", theme.name);
 
     // 0. Sound chime + icon theme + dual Hyprcursor/Xcursor pack
-    let sound_sh = dotfiles.join("scripts/soberano-sound.sh");
-    if sound_sh.is_file() {
-        let _ = Command::new(&sound_sh)
-            .arg("theme")
+    let soundd_bin = dotfiles.join("scripts/soberano-soundd-rs");
+    if soundd_bin.is_file() {
+        let _ = Command::new(&soundd_bin)
+            .args(["--play", "theme"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
+    } else {
+        let sound_sh = dotfiles.join("scripts/soberano-sound.sh");
+        if sound_sh.is_file() {
+            let _ = Command::new(&sound_sh)
+                .arg("theme")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
     }
     apply_icon_theme(theme.icon_theme, &dotfiles);
 
@@ -1135,14 +1421,24 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
     sync_theme_typography(active_ui.font_family, &dotfiles);
 
     // 0. Sound chime + icon theme + dual Hyprcursor/Xcursor pack (custom Store cursor or base fallback)
-    let sound_sh = dotfiles.join("scripts/soberano-sound.sh");
-    if sound_sh.is_file() {
-        let _ = Command::new(&sound_sh)
-            .arg("theme")
+    let soundd_bin = dotfiles.join("scripts/soberano-soundd-rs");
+    if soundd_bin.is_file() {
+        let _ = Command::new(&soundd_bin)
+            .args(["--play", "theme"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
+    } else {
+        let sound_sh = dotfiles.join("scripts/soberano-sound.sh");
+        if sound_sh.is_file() {
+            let _ = Command::new(&sound_sh)
+                .arg("theme")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
     }
     apply_icon_theme(&ext.icon_theme, &dotfiles);
 
@@ -1479,5 +1775,25 @@ mod tests {
         assert_eq!(compute_toggle_target("off", Some("off"), true), "vibrance");
         assert_eq!(compute_toggle_target("off", None, false), "vibrance");
         assert_eq!(SHADER_CATALOG.len(), 20);
+    }
+
+    #[test]
+    fn animation_profiles_sort_numerically_before_lexical() {
+        let mut items = vec![
+            "10. Sonar-Sweep".to_string(),
+            "2. Smooth-Fluid".to_string(),
+            "1. Fast-Snappy".to_string(),
+            "13. Bio-Drift".to_string(),
+        ];
+        sort_animation_profiles(&mut items);
+        assert_eq!(
+            items,
+            vec![
+                "1. Fast-Snappy",
+                "2. Smooth-Fluid",
+                "10. Sonar-Sweep",
+                "13. Bio-Drift",
+            ]
+        );
     }
 }

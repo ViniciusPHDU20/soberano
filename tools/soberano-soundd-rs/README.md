@@ -1,9 +1,10 @@
 # Soberano Sound Daemon (`soberano-soundd-rs`)
 
-Daemon nativo em Rust para sons interativos do Soberano (substitui `soberano-soundd.py`).
+Daemon e utilitário CLI nativo em Rust para sons interativos do Soberano (substitui `soberano-soundd.py` e toda a lógica dos scripts `soberano-sound*.sh` e `soberano-boot-sound.sh`, reduzidos a shims).
 
-- **Consumo típico**: ~2,7 MB RSS, ~0,0% CPU em idle (contra ~12,7 MB no Python)
-- **IPC direto**: consulta `.socket.sock` do Hyprland a 10 Hz sem `fork/exec` de `hyprctl` por tick
+- **Consumo típico**: ~2,6 MB RSS (~0,6 MB privados), `0` wakeups em idle
+- **IPC direto**: event-push via `.socket2.sock` + consulta `.socket.sock` do Hyprland sem `fork/exec` de `hyprctl` ou `jq`
+- **Comandos integrados**: `--play <evento>`, `--boot` (chime de login aguardando PipeWire, inclusive fallback de temas da Loja), `--ctl <status|on|off|toggle|volume|test|list>`, `--menu` (Fuzzel) e `--bench-ipc`
 - **Notificações**: monitora `org.freedesktop.Notifications.Notify` no D-Bus em thread dedicada
 - **Fullscreen guard**: silencia eventos ambientes (`open`, `close`, `workspace`, `notify`) sobre jogos/vídeos em tela cheia
 - **Compatibilidade**: mesmo `daemon.lock` (`flock`) e `~/.config/soberano/sound.conf` usados pelo `soberano-sound-ctl.sh`

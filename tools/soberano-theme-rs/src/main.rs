@@ -8,7 +8,8 @@ use std::env;
 use std::process;
 
 use crate::engine::{
-    apply_external_theme, apply_preset, apply_theme, dotfiles_dir, handle_shader_command,
+    apply_external_theme, apply_preset, apply_theme, dotfiles_dir, handle_animations_command,
+    handle_scheme_command, handle_shader_command,
 };
 use crate::specs::{resolve_preset, resolve_theme, PRESETS, THEMES};
 use crate::store::{
@@ -32,6 +33,10 @@ fn print_help() {
            soberano-theme-rs store remove <slug>   Remove tema externo instalado\n\
            soberano-theme-rs shader <nome|refresh|off|toggle|toggle-vibrance|toggle-night|menu|status|list>\n\
                                                     Gerencia shaders GLSL adaptativos do Hyprland\n\
+           soberano-theme-rs scheme [menu|<esquema>|list]\n\
+                                                    Seleciona esquema Matugen e atualiza shaders\n\
+           soberano-theme-rs animations [menu|<perfil>|list]\n\
+                                                    Seleciona curva de animação Hyprland\n\
            soberano-theme-rs list [presets]        Lista temas (oficiais + Loja) ou 26 presets\n\
            soberano-theme-rs -h, --help            Exibe esta ajuda\n\
            soberano-theme-rs -V, --version         Exibe a versão",
@@ -229,6 +234,22 @@ fn main() {
                 let action = args.get(1).map(String::as_str).unwrap_or("menu");
                 if let Err(e) = handle_shader_command(action, &dotfiles_dir()) {
                     eprintln!("Erro ao gerenciar shader '{action}': {e}");
+                    process::exit(1);
+                }
+                return;
+            }
+            "scheme" | "--scheme" => {
+                let action = args.get(1).map(String::as_str).unwrap_or("menu");
+                if let Err(e) = handle_scheme_command(action, &dotfiles_dir()) {
+                    eprintln!("Erro ao gerenciar esquema Matugen '{action}': {e}");
+                    process::exit(1);
+                }
+                return;
+            }
+            "animations" | "--animations" | "anim" => {
+                let action = args.get(1).map(String::as_str).unwrap_or("menu");
+                if let Err(e) = handle_animations_command(action, &dotfiles_dir()) {
+                    eprintln!("Erro ao selecionar animação '{action}': {e}");
                     process::exit(1);
                 }
                 return;

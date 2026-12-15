@@ -1,6 +1,6 @@
 # Soberano Power & GameMode Engine (`soberano-power-rs`)
 
-Motor nativo em Rust puro (zero dependências externas) que unifica perfis de energia (`eco`, `balanced`, `compute`, `game`) e o **GameMode Extreme** (`Super + G` / `Super + F1` / `Super + F2`), substituindo `GameMode.sh`, `soberano-power-profile.sh` e `soberano-hw-lib.sh`.
+Motor nativo em Rust puro (zero dependências externas) que unifica perfis de energia (`eco`, `balanced`, `compute`, `game`), **GameMode Extreme** (`Super + G` / `Super + F1` / `Super + F2`) e encerramento seguro do processo em foco (`--kill-active` em `Super + Shift + Q`), substituindo `GameMode.sh`, `soberano-power-profile.sh`, `soberano-hw-lib.sh` e `KillActiveProcess.sh`.
 
 - **Zero `sudo` interativo**: usa o helper root dedicado `/usr/local/libexec/soberano-power-helper` (instalado pelo `install.sh` como `root:root 0755` com regra `sudoers.d` sem curingas restrita apenas às 5 ações literais `--apply-hw <eco|balanced|compute|game-on|game-off>`), ou fallback `timeout 5 sudo -n`. Nunca trava em `SIGTTIN` nem dispara bloqueio `pam_faillock`.
 - **Visual primeiro**: o corte e a restauração do Hyprland, Wayle e wallpaper executam antes de qualquer ajuste de kernel/sysfs.
@@ -13,7 +13,7 @@ Motor nativo em Rust puro (zero dependências externas) que unifica perfis de en
 soberano-power-rs --gamemode        # alterna GameMode (Super + G / Super + F1)
 soberano-power-rs --menu            # menu Fuzzel de perfis (Super + F2)
 soberano-power-rs --eco | --balanced | --compute | --game | --toggle-eco
-soberano-power-rs --status | --probe | --dry-run
+soberano-power-rs --status | --kill-active | --probe | --dry-run
 ```
 
 ## Build

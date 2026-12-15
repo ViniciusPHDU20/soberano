@@ -51,6 +51,69 @@ const FALLBACK_SLUGS: [&str; 23] = [
     "biolum-reef",
 ];
 
+const DEFAULT_VOLUME_PCT: u32 = 55;
+
+const VALID_EVENTS: [&str; 11] = [
+    "theme",
+    "open",
+    "close",
+    "workspace",
+    "notify",
+    "error",
+    "volume",
+    "mute",
+    "shot",
+    "lock",
+    "boot",
+];
+
+fn parse_valid_event(ev: &str) -> Option<&'static str> {
+    VALID_EVENTS.iter().copied().find(|&k| k == ev)
+}
+
+fn parse_sound_conf_str(txt: &str, env_volume: Option<f32>) -> (bool, u32, f32) {
+    let mut enabled = true;
+    let mut vol_pct: u32 = DEFAULT_VOLUME_PCT;
+    for line in txt.lines() {
+        let clean = line.split('#').next().unwrap_or("").trim();
+        if let Some((k, v)) = clean.split_once('=') {
+            let k = k.trim();
+            let v = v.trim();
+            match k {
+                "enabled" => {
+                    if v == "0" {
+                        enabled = false;
+                    } else if v == "1" {
+                        enabled = true;
+                    }
+                }
+                "volume" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        vol_pct = n.min(100);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let volume = env_volume.unwrap_or(vol_pct as f32 / 100.0);
+    (enabled, vol_pct, volume)
+}
+
+fn now_epoch_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn command_exists(bin: &str) -> bool {
+    let Some(paths) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&paths).any(|dir| dir.join(bin).is_file())
+}
+
 #[derive(Clone)]
 struct Paths {
     sounds_dir: PathBuf,
@@ -227,36 +290,13 @@ impl SharedState {
         serde_json::from_slice(&out.stdout).ok()
     }
 
+    fn read_conf_full(&self) -> (bool, u32, f32) {
+        let txt = fs::read_to_string(&self.paths.conf_file).unwrap_or_default();
+        parse_sound_conf_str(&txt, self.env_volume)
+    }
+
     fn read_conf(&self) -> (bool, f32) {
-        let mut enabled = true;
-        let mut vol_pct: u32 = 55;
-
-        if let Ok(txt) = fs::read_to_string(&self.paths.conf_file) {
-            for line in txt.lines() {
-                let clean = line.split('#').next().unwrap_or("").trim();
-                if let Some((k, v)) = clean.split_once('=') {
-                    let k = k.trim();
-                    let v = v.trim();
-                    match k {
-                        "enabled" => {
-                            if v == "0" {
-                                enabled = false;
-                            } else if v == "1" {
-                                enabled = true;
-                            }
-                        }
-                        "volume" => {
-                            if let Ok(n) = v.parse::<u32>() {
-                                vol_pct = n.min(100);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        let volume = self.env_volume.unwrap_or(vol_pct as f32 / 100.0);
+        let (enabled, _, volume) = self.read_conf_full();
         (enabled, volume)
     }
 
@@ -313,12 +353,27 @@ impl SharedState {
                 if ext_sound.is_file() {
                     return Some(ext_sound);
                 }
+                if event == "boot" {
+                    let ext_boot = data_home
+                        .join("soberano/themes")
+                        .join(ext_slug)
+                        .join("sounds/theme.opus");
+                    if ext_boot.is_file() {
+                        return Some(ext_boot);
+                    }
+                }
             }
         }
         let slug = self.active_theme_slug();
         let primary = self.paths.sounds_dir.join(&slug).join(format!("{}.opus", event));
         if primary.is_file() {
             return Some(primary);
+        }
+        if event == "boot" {
+            let boot_theme = self.paths.sounds_dir.join(&slug).join("theme.opus");
+            if boot_theme.is_file() {
+                return Some(boot_theme);
+            }
         }
         let fallback = self
             .paths
@@ -328,7 +383,79 @@ impl SharedState {
         if fallback.is_file() {
             return Some(fallback);
         }
+        if event == "boot" {
+            let boot_fb = self.paths.sounds_dir.join("nordic-slate/theme.opus");
+            if boot_fb.is_file() {
+                return Some(boot_fb);
+            }
+        }
         None
+    }
+
+    fn write_conf(&self, vol_pct: u32, enabled: bool) -> std::io::Result<()> {
+        if let Some(parent) = self.paths.conf_file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let content = format!(
+            "# Soberano — Sons de interação\n\
+             # volume:  0 a 100\n\
+             # enabled: 1 ligado | 0 desligado de vez\n\
+             volume={}\n\
+             enabled={}\n",
+            vol_pct.min(100),
+            if enabled { 1 } else { 0 }
+        );
+        fs::write(&self.paths.conf_file, content)
+    }
+
+    fn play_oneshot(&self, event: &'static str, detached: bool) -> i32 {
+        let (enabled, volume) = self.read_conf();
+        if !enabled || volume <= 0.001 {
+            return 0;
+        }
+        if self.paths.runtime_dir.join("muted").exists() {
+            return 0;
+        }
+        if matches!(event, "open" | "close" | "workspace" | "notify" | "error")
+            && self.is_fullscreen()
+        {
+            return 0;
+        }
+        let Some(sound) = self.resolve_sound(event) else {
+            return 0;
+        };
+
+        let _ = fs::create_dir_all(&self.paths.runtime_dir);
+        let stamp = self.paths.runtime_dir.join(format!("{event}.ts"));
+        let now = now_epoch_ms();
+        let last = fs::read_to_string(&stamp)
+            .ok()
+            .and_then(|s| s.trim().parse::<u128>().ok())
+            .unwrap_or(0);
+        let debounce_ms = self.debounce.as_millis();
+        if now.saturating_sub(last) < debounce_ms {
+            return 0;
+        }
+        let _ = fs::write(&stamp, now.to_string());
+
+        let vol_str = format!("{volume:.2}");
+        let sound_str = sound.to_string_lossy().into_owned();
+        if detached {
+            if let Ok(exe) = env::current_exe() {
+                if Command::new(exe)
+                    .args(["--exec-play", &vol_str, &sound_str])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok()
+                {
+                    return 0;
+                }
+            }
+        }
+        play_audio_file(&sound_str, &vol_str, volume);
+        0
     }
 
     fn play_event(&self, event: &'static str) {
@@ -569,23 +696,296 @@ fn acquire_lock(runtime_dir: &Path) -> Option<File> {
     Some(file)
 }
 
+fn print_help() {
+    println!(
+        "soberano-soundd-rs — Soberano Native Interactive Sound Daemon & Controller\n\
+         \n\
+         Uso:\n\
+           soberano-soundd-rs                     Inicia daemon event-push (.socket2.sock + D-Bus)\n\
+           soberano-soundd-rs --play <evento>     Toca um evento (theme|volume|mute|shot|lock|boot|...)\n\
+           soberano-soundd-rs --boot              Aguarda PipeWire/Pulse e toca o chime de boot\n\
+           soberano-soundd-rs --ctl <comando>     Controle CLI (status|volume|on|off|toggle|test|reset)\n\
+           soberano-soundd-rs --menu              Abre menu Fuzzel dos sons do sistema (Super+Alt+M)\n\
+           soberano-soundd-rs --bench-ipc [N]     Mede latência IPC de .socket.sock"
+    );
+}
+
+fn daemon_is_running(runtime_dir: &Path) -> bool {
+    let lock_path = runtime_dir.join("daemon.lock");
+    let Ok(file) = File::open(lock_path) else {
+        return false;
+    };
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    rc != 0
+}
+
+fn run_boot_chime(state: &SharedState) -> i32 {
+    let probe_cmd: Option<(&str, &[&str])> = if command_exists("pactl") {
+        Some(("pactl", &["info"]))
+    } else if command_exists("pw-cli") {
+        Some(("pw-cli", &["info", "0"]))
+    } else {
+        None
+    };
+
+    if let Some((bin, args)) = probe_cmd {
+        for _ in 0..60 {
+            if Command::new(bin)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    } else {
+        thread::sleep(Duration::from_secs(2));
+    }
+
+    thread::sleep(Duration::from_secs(1));
+    state.play_oneshot("boot", false)
+}
+
+fn run_ctl(state: &SharedState, ctl_args: &[String]) -> i32 {
+    let cmd = ctl_args.first().map(String::as_str).unwrap_or("status");
+    let (enabled, vol_pct, _) = state.read_conf_full();
+
+    match cmd {
+        "-h" | "--help" | "help" => {
+            println!(
+                "Uso:\n  \
+                 soberano-sounds status          estado + volume + daemon\n  \
+                 soberano-sounds volume <0-100>  ajusta e toca um teste\n  \
+                 soberano-sounds on | off        liga / desliga de vez (persistente)\n  \
+                 soberano-sounds toggle          alterna ligado/desligado\n  \
+                 soberano-sounds test [evento]   toca um som agora\n  \
+                 soberano-sounds reset           volta ao padrão (55%, ligado)"
+            );
+            0
+        }
+        "status" => {
+            println!("sons      : {}", if enabled { "ligados" } else { "desligados" });
+            println!("volume    : {vol_pct}%");
+            println!(
+                "daemon    : {}",
+                if daemon_is_running(&state.paths.runtime_dir) {
+                    "ativo"
+                } else {
+                    "parado"
+                }
+            );
+            println!("config    : {}", state.paths.conf_file.display());
+            if state.paths.runtime_dir.join("muted").exists() {
+                println!("mudo      : sim (flag de sessão)");
+            }
+            0
+        }
+        "volume" => {
+            let Some(val_raw) = ctl_args.get(1) else {
+                println!("volume atual: {vol_pct}%");
+                return 0;
+            };
+            let Ok(v) = val_raw.parse::<u32>() else {
+                eprintln!("volume precisa ser um número de 0 a 100");
+                return 2;
+            };
+            if v > 100 {
+                eprintln!("volume fora da faixa: use 0 a 100");
+                return 2;
+            }
+            if state.write_conf(v, enabled).is_err() {
+                return 1;
+            }
+            println!("volume: {v}%");
+            if let Ok(exe) = env::current_exe() {
+                let _ = Command::new(exe)
+                    .args(["--play", "theme"])
+                    .env("SOBERANO_SOUND_VOLUME", v.to_string())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            0
+        }
+        "on" => {
+            if state.write_conf(vol_pct, true).is_err() {
+                return 1;
+            }
+            let _ = fs::remove_file(state.paths.runtime_dir.join("muted"));
+            println!("sons ligados (volume {vol_pct}%)");
+            let _ = state.play_oneshot("theme", true);
+            0
+        }
+        "off" => {
+            if state.write_conf(vol_pct, false).is_err() {
+                return 1;
+            }
+            println!("sons desligados — reative com: soberano-sounds on");
+            0
+        }
+        "toggle" => {
+            let next_cmd = if enabled { "off" } else { "on" };
+            run_ctl(state, &[next_cmd.to_string()])
+        }
+        "test" => {
+            let ev_raw = ctl_args.get(1).map(String::as_str).unwrap_or("theme");
+            let Some(ev) = parse_valid_event(ev_raw) else {
+                eprintln!("evento inválido: {ev_raw}");
+                return 2;
+            };
+            let rc = state.play_oneshot(ev, true);
+            println!("teste: {ev} (volume {vol_pct}%)");
+            rc
+        }
+        "reset" => {
+            if state.write_conf(DEFAULT_VOLUME_PCT, true).is_err() {
+                return 1;
+            }
+            let _ = fs::remove_file(state.paths.runtime_dir.join("muted"));
+            println!("padrão restaurado: 55%, ligado");
+            let _ = state.play_oneshot("theme", true);
+            0
+        }
+        other => {
+            eprintln!("comando inválido: {other}");
+            2
+        }
+    }
+}
+
+fn run_menu(state: &SharedState) -> i32 {
+    let (enabled, vol_pct, _) = state.read_conf_full();
+    let mark = |target: u32| if vol_pct == target { "👉 " } else { "   " };
+    let mut lines = vec![
+        format!("{}󰕾 Volume 100%", mark(100)),
+        format!("{}󰕾 Volume 75%", mark(75)),
+        format!("{}󰕾 Volume 55% (padrão)", mark(55)),
+        format!("{}󰕾 Volume 50%", mark(50)),
+        format!("{}󰕾 Volume 25%", mark(25)),
+        format!("{}󰖁 Volume 0% (mudo)", mark(0)),
+    ];
+    if enabled {
+        lines.push("   󰒲 Desligar os sons".to_string());
+    } else {
+        lines.push("   󰒓 Ligar os sons".to_string());
+    }
+    lines.push("   󰋋 Testar som".to_string());
+    lines.push("   󰒓 Editar configuração".to_string());
+    lines.push("   󰑐 Restaurar padrão (55%)".to_string());
+
+    let Ok(mut child) = Command::new("fuzzel")
+        .args(["--dmenu", "-p", "󰕾 Sons do Sistema ❯ ", "-w", "34", "-l", "10"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return 1;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all((lines.join("\n") + "\n").as_bytes());
+    }
+    let Ok(out) = child.wait_with_output() else {
+        return 1;
+    };
+    if !out.status.success() {
+        return 0;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let choice = raw
+        .trim()
+        .strip_prefix("👉 ")
+        .or_else(|| raw.trim().strip_prefix("   "))
+        .unwrap_or(raw.trim());
+
+    if choice.contains("Volume 100%") {
+        run_ctl(state, &["volume".into(), "100".into()])
+    } else if choice.contains("Volume 75%") {
+        run_ctl(state, &["volume".into(), "75".into()])
+    } else if choice.contains("Volume 55%") {
+        run_ctl(state, &["volume".into(), "55".into()])
+    } else if choice.contains("Volume 50%") {
+        run_ctl(state, &["volume".into(), "50".into()])
+    } else if choice.contains("Volume 25%") {
+        run_ctl(state, &["volume".into(), "25".into()])
+    } else if choice.contains("Volume 0%") {
+        run_ctl(state, &["volume".into(), "0".into()])
+    } else if choice.contains("Desligar os sons") {
+        run_ctl(state, &["off".into()])
+    } else if choice.contains("Ligar os sons") {
+        run_ctl(state, &["on".into()])
+    } else if choice.contains("Testar som") {
+        run_ctl(state, &["test".into(), "theme".into()])
+    } else if choice.contains("Editar configuração") {
+        if !state.paths.conf_file.is_file() {
+            let _ = state.write_conf(DEFAULT_VOLUME_PCT, true);
+        }
+        let term = env::var("TERMINAL").unwrap_or_else(|_| "kitty".to_string());
+        let editor = env::var("EDITOR").unwrap_or_else(|_| "nano".to_string());
+        let _ = Command::new(term)
+            .args(["-e", &editor, &state.paths.conf_file.to_string_lossy()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        0
+    } else if choice.contains("Restaurar padrão") {
+        run_ctl(state, &["reset".into()])
+    } else {
+        0
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("soberano-soundd-rs — Soberano Native Interactive Sound Daemon (event-driven .socket2.sock)");
-        println!("Uso: soberano-soundd-rs [--bench-ipc [N] | --help | --version]");
-        return;
-    }
-    if args.iter().any(|a| a == "-V" || a == "--version") {
-        println!("soberano-soundd-rs {}", env!("CARGO_PKG_VERSION"));
-        return;
-    }
-    if let Some(pos) = args.iter().position(|a| a == "--bench-ipc") {
-        let n = args
-            .get(pos + 1)
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(20);
-        std::process::exit(run_bench_ipc(n));
+    if let Some(first) = args.first().map(String::as_str) {
+        match first {
+            "-h" | "--help" => {
+                print_help();
+                return;
+            }
+            "-V" | "--version" => {
+                println!("soberano-soundd-rs {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--bench-ipc" => {
+                let n = args.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
+                std::process::exit(run_bench_ipc(n));
+            }
+            "--exec-play" => {
+                if let (Some(vol_s), Some(path)) = (args.get(1), args.get(2)) {
+                    let vol = vol_s.parse::<f32>().unwrap_or(0.55).clamp(0.0, 1.0);
+                    play_audio_file(path, vol_s, vol);
+                }
+                return;
+            }
+            "--play" => {
+                let state = SharedState::new(Paths::resolve());
+                let Some(ev) = args.get(1).and_then(|s| parse_valid_event(s)) else {
+                    return;
+                };
+                std::process::exit(state.play_oneshot(ev, true));
+            }
+            "--boot" => {
+                let state = SharedState::new(Paths::resolve());
+                std::process::exit(run_boot_chime(&state));
+            }
+            "--ctl" => {
+                let state = SharedState::new(Paths::resolve());
+                std::process::exit(run_ctl(&state, &args[1..]));
+            }
+            "--menu" => {
+                let state = SharedState::new(Paths::resolve());
+                std::process::exit(run_menu(&state));
+            }
+            _ => {}
+        }
     }
 
     let paths = Paths::resolve();
@@ -609,7 +1009,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::classify_hypr_event;
+    use super::{classify_hypr_event, parse_sound_conf_str, parse_valid_event};
 
     #[test]
     fn classifies_hyprland_socket2_events_without_duplicates() {
@@ -619,5 +1019,20 @@ mod tests {
         assert_eq!(classify_hypr_event("workspacev2>>3,3"), None);
         assert_eq!(classify_hypr_event("urgent>>55f"), Some("error"));
         assert_eq!(classify_hypr_event("activewindow>>kitty,bash"), None);
+    }
+
+    #[test]
+    fn sound_conf_parser_validates_bounds_and_overrides() {
+        assert_eq!(
+            parse_sound_conf_str("volume=75\nenabled=0\n", None),
+            (false, 75, 0.75)
+        );
+        assert_eq!(
+            parse_sound_conf_str("volume=250\nenabled=1\n", None),
+            (true, 100, 1.0)
+        );
+        assert_eq!(parse_sound_conf_str("", Some(0.3)), (true, 55, 0.3));
+        assert_eq!(parse_valid_event("volume"), Some("volume"));
+        assert_eq!(parse_valid_event("bogus"), None);
     }
 }
