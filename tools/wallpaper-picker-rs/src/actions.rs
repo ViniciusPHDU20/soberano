@@ -5,7 +5,7 @@
 //! CLI subcommands and the GTK4 Wallpaper Studio UI.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -162,6 +162,350 @@ pub struct WallpaperProperty {
 pub struct WallpaperSceneMeta {
     pub supports_audio_processing: bool,
     pub properties: Vec<WallpaperProperty>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveSubtype {
+    Video,
+    Web,
+    Scene,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveCapabilities {
+    #[serde(default)]
+    pub has_mouse: bool,
+    #[serde(default)]
+    pub has_xray: bool,
+    #[serde(default)]
+    pub has_parallax: bool,
+    #[serde(default)]
+    pub has_mouse_particles: bool,
+    #[serde(default)]
+    pub has_audio: bool,
+    #[serde(default)]
+    pub prop_count: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveItemAnalysis {
+    pub title: String,
+    pub engine_type: String,
+    pub category: String,
+    pub subtype: LiveSubtype,
+    pub caps: LiveCapabilities,
+}
+
+pub fn canonical_or_self(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub(crate) fn dedup_existing_dirs(candidates: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for cand in candidates {
+        if !cand.is_dir() {
+            continue;
+        }
+        let canon = canonical_or_self(cand);
+        if seen.insert(canon.clone()) {
+            out.push(canon);
+        }
+    }
+    out
+}
+
+pub(crate) fn analyze_scene_json_str(txt: &str, caps: &mut LiveCapabilities) {
+    let lower = txt.to_ascii_lowercase();
+    if lower.contains("audiospectrum")
+        || lower.contains("audioprocessing")
+        || lower.contains("audiobounds")
+        || lower.contains("audiobars")
+    {
+        caps.has_audio = true;
+    }
+
+    // Genuine SceneScript cursor APIs & shader pointer uniforms (avoid false positives on comments)
+    if txt.contains("cursorScreenPosition")
+        || txt.contains("cursorWorldPosition")
+        || txt.contains("cursorLeftDown")
+        || txt.contains("cursorMove")
+        || txt.contains("cursorClick")
+        || txt.contains("cursorDown")
+        || txt.contains("cursorUp")
+        || txt.contains("cursorEnter")
+        || txt.contains("cursorLeave")
+        || txt.contains("g_PointerPosition")
+    {
+        caps.has_mouse = true;
+    }
+
+    if let Ok(root) = serde_json::from_str::<serde_json::Value>(txt) {
+        if let Some(general) = root.get("general").and_then(|v| v.as_object()) {
+            let parallax_on = general
+                .get("cameraparallax")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if parallax_on {
+                let amount = general
+                    .get("cameraparallaxamount")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.5);
+                let influence = general
+                    .get("cameraparallaxmouseinfluence")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(1.0);
+                // Ignore near-zero residual parallax (< 8% displacement) when classifying interactive scenes
+                if (amount * influence).abs() >= 0.08 {
+                    caps.has_parallax = true;
+                    caps.has_mouse = true;
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn analyze_particle_json_str(txt: &str, caps: &mut LiveCapabilities) {
+    if let Ok(root) = serde_json::from_str::<serde_json::Value>(txt) {
+        if root
+            .get("locktopointer")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            caps.has_mouse_particles = true;
+            caps.has_mouse = true;
+        }
+        if let Some(cps) = root.get("controlpoint").and_then(|v| v.as_array()) {
+            for cp in cps {
+                let flags = cp.get("flags").and_then(|v| v.as_i64()).unwrap_or(0);
+                // Bit 0 (flags & 1) = Link Control Point to Mouse in Wallpaper Engine particle schema
+                if (flags & 1) != 0 {
+                    caps.has_mouse_particles = true;
+                    caps.has_mouse = true;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Inspects a Wallpaper Engine `scene.pkg` (`PKGVxxxx`) header without loading large media blobs.
+/// Reads only the directory table plus small JSON/shader entries (`scene.json`, `particles/*.json`,
+/// `shaders/*.frag`, `shaders/*.vert`).
+pub(crate) fn inspect_scene_pkg(pkg_path: &Path, caps: &mut LiveCapabilities) {
+    let Ok(mut file) = fs::File::open(pkg_path) else {
+        return;
+    };
+    let read_u32 = |f: &mut fs::File| -> Option<u32> {
+        let mut buf = [0u8; 4];
+        f.read_exact(&mut buf).ok()?;
+        Some(u32::from_le_bytes(buf))
+    };
+
+    let Some(vlen) = read_u32(&mut file) else {
+        return;
+    };
+    if vlen == 0 || vlen > 32 {
+        return;
+    }
+    let mut ver = vec![0u8; vlen as usize];
+    if file.read_exact(&mut ver).is_err() || !ver.starts_with(b"PKG") {
+        return;
+    }
+    let Some(entry_count) = read_u32(&mut file) else {
+        return;
+    };
+    if entry_count > 20_000 {
+        return;
+    }
+
+    let mut to_read: Vec<(String, u32, u32)> = Vec::new();
+    for _ in 0..entry_count {
+        let Some(nlen) = read_u32(&mut file) else {
+            return;
+        };
+        if nlen == 0 || nlen > 1024 {
+            return;
+        }
+        let mut name_buf = vec![0u8; nlen as usize];
+        if file.read_exact(&mut name_buf).is_err() {
+            return;
+        }
+        let Some(offset) = read_u32(&mut file) else {
+            return;
+        };
+        let Some(size) = read_u32(&mut file) else {
+            return;
+        };
+        let name = String::from_utf8_lossy(&name_buf).into_owned();
+        let nl = name.to_ascii_lowercase();
+
+        if nl.contains("effects/xray") {
+            caps.has_xray = true;
+            caps.has_mouse = true;
+        }
+
+        let want = (nl == "scene.json" && size <= 8 * 1024 * 1024)
+            || (nl.starts_with("particles/") && nl.ends_with(".json") && size <= 512 * 1024)
+            || ((nl.ends_with(".frag") || nl.ends_with(".vert")) && size <= 256 * 1024);
+        if want {
+            to_read.push((nl, offset, size));
+        }
+    }
+
+    let Ok(data_base) = file.stream_position() else {
+        return;
+    };
+
+    for (nl, offset, size) in to_read {
+        if file.seek(SeekFrom::Start(data_base + offset as u64)).is_err() {
+            continue;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if file.read_exact(&mut buf).is_err() {
+            continue;
+        }
+        let txt = String::from_utf8_lossy(&buf);
+        if nl == "scene.json" {
+            analyze_scene_json_str(&txt, caps);
+        } else if nl.starts_with("particles/") && nl.ends_with(".json") {
+            analyze_particle_json_str(&txt, caps);
+        } else if txt.contains("g_PointerPosition") {
+            caps.has_mouse = true;
+        }
+    }
+}
+
+pub fn inspect_workshop_item<F>(item_dir: &Path, detect_category_fn: F) -> LiveItemAnalysis
+where
+    F: Fn(&str) -> &'static str,
+{
+    let mut title = item_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Workshop Item")
+        .to_string();
+    let mut engine_type = "Scene".to_string();
+    let mut category = "Geral".to_string();
+    let mut caps = LiveCapabilities::default();
+    let mut file_is_video = false;
+    let mut file_is_web = false;
+
+    let project_file = item_dir.join("project.json");
+    if project_file.is_file() {
+        if let Ok(content) = fs::read_to_string(&project_file) {
+            let scene_meta = parse_wallpaper_scene_meta(&content);
+            caps.prop_count = scene_meta.properties.len().min(u16::MAX as usize) as u16;
+            if scene_meta.supports_audio_processing {
+                caps.has_audio = true;
+            }
+
+            if let Ok(root) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Some(t) = root.get("title").and_then(|v| v.as_str()).map(str::trim) {
+                    if !t.is_empty() {
+                        title = t.to_string();
+                    }
+                }
+                if let Some(t) = root.get("type").and_then(|v| v.as_str()).map(str::trim) {
+                    if !t.is_empty() {
+                        engine_type = t.to_string();
+                    }
+                }
+                if let Some(f) = root.get("file").and_then(|v| v.as_str()) {
+                    let fl = f.to_ascii_lowercase();
+                    if fl.ends_with(".mp4") || fl.ends_with(".webm") || fl.ends_with(".mkv") {
+                        file_is_video = true;
+                    } else if fl.ends_with(".html") || fl.ends_with(".htm") {
+                        file_is_web = true;
+                    }
+                }
+                if let Some(tags) = root.get("tags").and_then(|v| v.as_array()) {
+                    let tag_str = tags
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_ascii_lowercase();
+                    let det = detect_category_fn(&tag_str);
+                    if det != "Outros" {
+                        category = det.to_string();
+                    }
+                }
+            }
+
+            let content_lower = content.to_ascii_lowercase();
+            for ak in [
+                "audioresponsive",
+                "audiovisualiser",
+                "audiobars",
+                "audiospectrum",
+            ] {
+                if content_lower.contains(ak) {
+                    caps.has_audio = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    let pkg_path = item_dir.join("scene.pkg");
+    let loose_scene = item_dir.join("scene.json");
+    let has_scene = pkg_path.is_file() || loose_scene.is_file();
+
+    let type_lower = engine_type.to_ascii_lowercase();
+    let has_index_html = item_dir.join("index.html").is_file();
+    let is_web = type_lower == "web" || file_is_web || (!has_scene && has_index_html);
+
+    let mut is_video = type_lower == "video" || file_is_video;
+    if !has_scene && !is_web && !is_video {
+        if let Ok(entries) = fs::read_dir(item_dir) {
+            for e in entries.flatten() {
+                if is_video_ext(&e.path()) {
+                    is_video = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    let subtype = if is_web {
+        LiveSubtype::Web
+    } else if is_video && !has_scene {
+        LiveSubtype::Video
+    } else {
+        LiveSubtype::Scene
+    };
+
+    if subtype == LiveSubtype::Scene {
+        if pkg_path.is_file() {
+            inspect_scene_pkg(&pkg_path, &mut caps);
+        } else if loose_scene.is_file() {
+            if let Ok(txt) = fs::read_to_string(&loose_scene) {
+                analyze_scene_json_str(&txt, &mut caps);
+            }
+            let pdir = item_dir.join("particles");
+            if pdir.is_dir() {
+                for entry in WalkDir::new(&pdir).max_depth(3).into_iter().flatten() {
+                    let ep = entry.path();
+                    if ep.is_file() && ep.extension().and_then(|s| s.to_str()) == Some("json") {
+                        if let Ok(txt) = fs::read_to_string(ep) {
+                            analyze_particle_json_str(&txt, &mut caps);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LiveItemAnalysis {
+        title,
+        engine_type,
+        category,
+        subtype,
+        caps,
+    }
 }
 
 pub fn wallpaper_prop_id(target: &Path) -> String {
@@ -1044,31 +1388,25 @@ pub(crate) fn parse_libraryfolders_vdf_paths(content: &str) -> Vec<PathBuf> {
 
 fn find_steam_library_roots() -> Vec<PathBuf> {
     let home = home_dir();
-    let mut roots = Vec::new();
     let base_candidates = [
         home.join(".local/share/Steam"),
         home.join(".steam/steam"),
         home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
     ];
 
-    for cand in &base_candidates {
-        if cand.is_dir() && !roots.contains(cand) {
-            roots.push(cand.clone());
-        }
-    }
+    let mut all_candidates = Vec::with_capacity(8);
+    all_candidates.extend(base_candidates.iter().cloned());
 
-    for base in &base_candidates {
+    // Read libraryfolders.vdf from deduplicated base Steam dirs so symlinked ~/.steam/steam
+    // does not re-parse the same VDF or duplicate Workshop directories.
+    for base in dedup_existing_dirs(&base_candidates) {
         let vdf = base.join("steamapps/libraryfolders.vdf");
         if let Ok(content) = fs::read_to_string(&vdf) {
-            for lib in parse_libraryfolders_vdf_paths(&content) {
-                if lib.is_dir() && !roots.contains(&lib) {
-                    roots.push(lib);
-                }
-            }
+            all_candidates.extend(parse_libraryfolders_vdf_paths(&content));
         }
     }
 
-    roots
+    dedup_existing_dirs(&all_candidates)
 }
 
 pub fn find_steam_assets_dir() -> Option<PathBuf> {
@@ -1148,6 +1486,24 @@ pub(crate) fn patch_common_pbr_h(src: &str) -> String {
     out
 }
 
+/// Replaces the unsupported `_rt_FullDepthBuffer` default sampler annotation in
+/// particle/soft-blending fragment shaders with `util/white`. `linux-wallpaperengine`'s
+/// shader parser scans `uniform sampler2D` defaults even inside `#if SOFTBLENDING` blocks
+/// that evaluate to 0 and throws `Cannot resolve texture _rt_FullDepthBuffer`.
+pub(crate) fn patch_depth_buffer_sampler(src: &str) -> String {
+    if !src.contains("_rt_FullDepthBuffer") {
+        return src.to_string();
+    }
+    src.replace(
+        "\"default\":\"_rt_FullDepthBuffer\"",
+        "\"default\":\"util/white\"",
+    )
+    .replace(
+        "\"default\": \"_rt_FullDepthBuffer\"",
+        "\"default\": \"util/white\"",
+    )
+}
+
 fn file_mtime_nanos(path: &Path) -> u128 {
     fs::metadata(path)
         .and_then(|m| m.modified())
@@ -1190,12 +1546,20 @@ pub fn prepare_compatible_assets_dir(raw_assets: &Path, cache: &Path) -> PathBuf
     let sb_src = raw_shaders.join("common_softblending.h");
     let pbr_src = raw_shaders.join("common_pbr.h");
     let pbr2_src = raw_shaders.join("common_pbr_2.h");
+    let gp_src = raw_shaders.join("genericparticle.frag");
+    let grp_src = raw_shaders.join("genericropeparticle.frag");
+    let g4_src = raw_shaders.join("generic4.frag");
+    let bb4_src = raw_shaders.join("billboard4.frag");
     let sig = format!(
-        "v2-hardlink|{}|{}|{}|{}\n",
+        "v3-hardlink|{}|{}|{}|{}|{}|{}|{}|{}\n",
         raw_assets.display(),
         file_mtime_nanos(&sb_src),
         file_mtime_nanos(&pbr_src),
         file_mtime_nanos(&pbr2_src),
+        file_mtime_nanos(&gp_src),
+        file_mtime_nanos(&grp_src),
+        file_mtime_nanos(&g4_src),
+        file_mtime_nanos(&bb4_src),
     );
 
     if fs::read_to_string(&sig_file).ok().as_deref() == Some(sig.as_str())
@@ -1254,6 +1618,18 @@ pub fn prepare_compatible_assets_dir(raw_assets: &Path, cache: &Path) -> PathBuf
                     continue;
                 }
             }
+            "shaders/genericparticle.frag"
+            | "shaders/genericropeparticle.frag"
+            | "shaders/generic4.frag"
+            | "shaders/billboard4.frag" => {
+                if let Ok(raw) = fs::read_to_string(src) {
+                    if fs::write(&dst, patch_depth_buffer_sampler(&raw)).is_err() {
+                        let _ = fs::remove_dir_all(&staging);
+                        return raw_assets.to_path_buf();
+                    }
+                    continue;
+                }
+            }
             _ => {}
         }
 
@@ -1274,36 +1650,24 @@ pub fn prepare_compatible_assets_dir(raw_assets: &Path, cache: &Path) -> PathBuf
 
 pub fn find_workshop_dirs() -> Vec<PathBuf> {
     let home = home_dir();
-    let mut dirs = Vec::new();
+    let mut candidates = Vec::new();
 
     // 1. Default & secondary Steam libraries (native + Flatpak + libraryfolders.vdf)
     for root in find_steam_library_roots() {
-        let ws = root.join("steamapps/workshop/content/431960");
-        if ws.is_dir() && !dirs.contains(&ws) {
-            dirs.push(ws);
-        }
+        candidates.push(root.join("steamapps/workshop/content/431960"));
     }
 
     // 2. User custom live wallpaper directory
     let user_live = home.join("wallpapers/live");
     let _ = fs::create_dir_all(&user_live);
-    if user_live.is_dir() && !dirs.contains(&user_live) {
-        dirs.push(user_live);
-    }
+    candidates.push(user_live);
 
     // 3. Wallpaper Animator custom/downloaded directories (if present)
-    let wa_dirs = [
-        home.join(".local/share/wallpaper-animator/wallpapers"),
-        home.join(".local/share/wallpaper-animator/downloads"),
-        home.join(".local/share/wallpaper-animator/library"),
-    ];
-    for d in wa_dirs {
-        if d.is_dir() && !dirs.contains(&d) {
-            dirs.push(d);
-        }
-    }
+    candidates.push(home.join(".local/share/wallpaper-animator/wallpapers"));
+    candidates.push(home.join(".local/share/wallpaper-animator/downloads"));
+    candidates.push(home.join(".local/share/wallpaper-animator/library"));
 
-    dirs
+    dedup_existing_dirs(&candidates)
 }
 
 fn systemd_unit_needs_cleanup(unit: &str) -> bool {
@@ -2730,6 +3094,8 @@ pub fn fuzzel_live_menu() -> Result<(), String> {
         paths.push("__WALLPAPER_ANIMATOR_STUDIO__".to_string());
     }
 
+    let mut seen_items: HashSet<PathBuf> = HashSet::new();
+
     for ws_dir in find_workshop_dirs() {
         let Ok(entries) = fs::read_dir(&ws_dir) else {
             continue;
@@ -2742,38 +3108,27 @@ pub fn fuzzel_live_menu() -> Result<(), String> {
         subdirs.sort();
 
         for item in subdirs {
-            let base = item
+            let canon = canonical_or_self(&item);
+            if !seen_items.insert(canon.clone()) {
+                continue;
+            }
+            let base = canon
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("unknown");
-            let mut title = base.to_string();
-            let mut item_type = "Unknown".to_string();
+            let info = inspect_workshop_item(&canon, |_| "Outros");
+            let tag = match info.subtype {
+                LiveSubtype::Web => "Web",
+                LiveSubtype::Video => "Vídeo",
+                LiveSubtype::Scene if info.caps.has_xray => "X-Ray",
+                LiveSubtype::Scene if info.caps.has_mouse && info.caps.has_audio => "Mouse+Áudio",
+                LiveSubtype::Scene if info.caps.has_mouse => "Mouse",
+                LiveSubtype::Scene if info.caps.has_audio => "Áudio",
+                LiveSubtype::Scene => "Cena",
+            };
 
-            let proj = item.join("project.json");
-            if proj.is_file() {
-                if let Some(t) = read_json_string_field(&proj, "title") {
-                    title = t;
-                }
-                if let Some(t) = read_json_string_field(&proj, "type") {
-                    item_type = t;
-                }
-            } else if fs::read_dir(&item)
-                .map(|rd| {
-                    rd.flatten().any(|e| {
-                        e.path()
-                            .extension()
-                            .and_then(|s| s.to_str())
-                            .map(|s| s.eq_ignore_ascii_case("mp4"))
-                            .unwrap_or(false)
-                    })
-                })
-                .unwrap_or(false)
-            {
-                item_type = "Video".to_string();
-            }
-
-            items.push(format!("󰑋 {title} [{item_type} • {base}]"));
-            paths.push(item.to_string_lossy().into_owned());
+            items.push(format!("󰑋 {} [{tag} • {base}]", info.title));
+            paths.push(canon.to_string_lossy().into_owned());
         }
     }
 
@@ -3256,5 +3611,136 @@ Sink Input #219
         });
         assert!(args.windows(2).any(|w| w == ["--set-property", "audiobars1=1"]));
         assert!(args.windows(2).any(|w| w == ["--set-property", "xrayversion=1"]));
+    }
+
+    #[test]
+    fn dedup_existing_dirs_collapses_steam_symlink_to_single_canonical_root() {
+        use std::os::unix::fs::symlink;
+
+        let base = env::temp_dir().join(format!("soberano-dedup-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real_steam = base.join("local_share_steam");
+        let link_steam = base.join("dot_steam_link");
+        fs::create_dir_all(&real_steam).unwrap();
+        symlink(&real_steam, &link_steam).unwrap();
+
+        let deduped = dedup_existing_dirs(&[real_steam.clone(), link_steam.clone()]);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0], fs::canonicalize(&real_steam).unwrap());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn patch_depth_buffer_sampler_replaces_only_unsupported_rt_default() {
+        let src = r#"#if SOFTBLENDING
+uniform sampler2D g_Texture2; // {"default":"_rt_FullDepthBuffer","hidden":true}
+#endif
+uniform sampler2D g_Texture3; // {"default":"_rt_FullFrameBuffer","hidden":true}
+"#;
+        let patched = patch_depth_buffer_sampler(src);
+        assert!(!patched.contains("_rt_FullDepthBuffer"));
+        assert!(patched.contains(r#""default":"util/white""#));
+        assert!(patched.contains("_rt_FullFrameBuffer"));
+        assert_eq!(patch_depth_buffer_sampler(&patched), patched);
+    }
+
+    fn build_test_pkgv(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let ver = b"PKGV0021";
+        out.extend_from_slice(&(ver.len() as u32).to_le_bytes());
+        out.extend_from_slice(ver);
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        let mut offset = 0u32;
+        for (name, data) in entries {
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&offset.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            offset += data.len() as u32;
+        }
+        for (_, data) in entries {
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
+    #[test]
+    fn inspect_workshop_item_classifies_xray_audio_passive_video_and_web_accurately() {
+        let base = env::temp_dir().join(format!("soberano-inspect-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // 1. Interactive X-Ray + mouse particle + audio scene inside PKGV
+        let xray_dir = base.join("1001");
+        fs::create_dir_all(&xray_dir).unwrap();
+        fs::write(
+            xray_dir.join("project.json"),
+            r#"{"title":"XRay Hero","type":"scene","general":{"supportsaudioprocessing":true,"properties":{"xray":{"type":"bool","value":true}}}}"#,
+        )
+        .unwrap();
+        let pkg_bytes = build_test_pkgv(&[
+            ("effects/xray/effect.json", b"{}"),
+            (
+                "scene.json",
+                br#"{"general":{"cameraparallax":true,"cameraparallaxamount":0.5,"cameraparallaxmouseinfluence":0.5}}"#,
+            ),
+            (
+                "particles/trail.json",
+                br#"{"controlpoint":[{"id":0,"flags":0},{"id":1,"flags":1}]}"#,
+            ),
+        ]);
+        fs::write(xray_dir.join("scene.pkg"), pkg_bytes).unwrap();
+        let res = inspect_workshop_item(&xray_dir, |_| "Outros");
+        assert_eq!(res.subtype, LiveSubtype::Scene);
+        assert!(res.caps.has_xray);
+        assert!(res.caps.has_mouse);
+        assert!(res.caps.has_parallax);
+        assert!(res.caps.has_mouse_particles);
+        assert!(res.caps.has_audio);
+        assert_eq!(res.caps.prop_count, 1);
+
+        // 2. Passive animated scene (no mouse, no audio)
+        let passive_dir = base.join("1002");
+        fs::create_dir_all(&passive_dir).unwrap();
+        fs::write(
+            passive_dir.join("project.json"),
+            r#"{"title":"Sharks","type":"scene"}"#,
+        )
+        .unwrap();
+        let passive_pkg = build_test_pkgv(&[(
+            "scene.json",
+            br#"{"general":{"cameraparallax":false}}"#,
+        )]);
+        fs::write(passive_dir.join("scene.pkg"), passive_pkg).unwrap();
+        let res_p = inspect_workshop_item(&passive_dir, |_| "Outros");
+        assert_eq!(res_p.subtype, LiveSubtype::Scene);
+        assert!(!res_p.caps.has_mouse);
+        assert!(!res_p.caps.has_audio);
+
+        // 3. Web wallpaper (must NOT be mislabeled as Scene)
+        let web_dir = base.join("1003");
+        fs::create_dir_all(&web_dir).unwrap();
+        fs::write(
+            web_dir.join("project.json"),
+            r#"{"title":"Rainy Day","type":"web","file":"index.html"}"#,
+        )
+        .unwrap();
+        fs::write(web_dir.join("index.html"), b"<html></html>").unwrap();
+        let res_w = inspect_workshop_item(&web_dir, |_| "Outros");
+        assert_eq!(res_w.subtype, LiveSubtype::Web);
+
+        // 4. Video wallpaper
+        let vid_dir = base.join("1004");
+        fs::create_dir_all(&vid_dir).unwrap();
+        fs::write(
+            vid_dir.join("project.json"),
+            r#"{"title":"Clip","type":"video","file":"loop.mp4"}"#,
+        )
+        .unwrap();
+        fs::write(vid_dir.join("loop.mp4"), b"mp4").unwrap();
+        let res_v = inspect_workshop_item(&vid_dir, |_| "Outros");
+        assert_eq!(res_v.subtype, LiveSubtype::Video);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

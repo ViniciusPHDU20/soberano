@@ -1,12 +1,13 @@
 mod actions;
 
 use actions::{
-    atomic_write_string, dirs_or_home_cache, find_workshop_dirs, format_rgb_string,
-    format_slider_value, is_live_engine_installed, is_live_engine_running,
-    is_wallpaper_animator_installed, load_live_config, load_wallpaper_prop_overrides,
-    load_wallpaper_scene_meta, map_perceptual_volume, parse_rgb_string,
-    reset_wallpaper_prop_overrides, save_live_config, save_wallpaper_prop_override,
-    wallpaper_prop_id, WallpaperPropertyKind,
+    atomic_write_string, canonical_or_self, dirs_or_home_cache, find_workshop_dirs,
+    format_rgb_string, format_slider_value, inspect_workshop_item, is_live_engine_installed,
+    is_live_engine_running, is_wallpaper_animator_installed, load_live_config,
+    load_wallpaper_prop_overrides, load_wallpaper_scene_meta, map_perceptual_volume,
+    parse_rgb_string, reset_wallpaper_prop_overrides, save_live_config,
+    save_wallpaper_prop_override, wallpaper_prop_id, LiveCapabilities, LiveSubtype,
+    WallpaperPropertyKind,
 };
 use gtk4::prelude::*;
 use gtk4::{
@@ -17,6 +18,7 @@ use gtk4::{
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,19 +31,14 @@ const THUMB_H: i32 = 138;
 const HERO_W: i32 = 440;
 const HERO_H: i32 = 248;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum LiveSubtype {
-    Video,
-    AudioReactive,
-    Scene3D,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum WallpaperKind {
     Static,
     Live {
         engine_type: String,
         subtype: LiveSubtype,
+        #[serde(default)]
+        caps: LiveCapabilities,
     },
 }
 
@@ -53,17 +50,6 @@ struct WallpaperItem {
     thumbnail_path: PathBuf,
     preview_path: PathBuf,
     kind: WallpaperKind,
-}
-
-#[derive(Deserialize, Default)]
-#[allow(dead_code)]
-struct ProjectJson {
-    title: Option<String>,
-    #[serde(rename = "type")]
-    item_type: Option<String>,
-    preview: Option<String>,
-    file: Option<String>,
-    tags: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -181,7 +167,7 @@ fn current_active_wallpaper() -> (Option<PathBuf>, bool) {
         if let Ok(content) = fs::read_to_string(state) {
             let trimmed = content.trim();
             if !trimmed.is_empty() {
-                return (Some(PathBuf::from(trimmed)), true);
+                return (Some(canonical_or_self(Path::new(trimmed))), true);
             }
         }
     }
@@ -346,7 +332,7 @@ fn compute_wallpaper_signature(
     let (sc, st) = dir_fingerprint(wall_dir, 2);
     let _ = write!(
         sig,
-        "v2|live={}|wa={}|static={sc}:{st}",
+        "v3|live={}|wa={}|static={sc}:{st}",
         u8::from(live_engine_installed),
         u8::from(wa_installed)
     );
@@ -453,108 +439,38 @@ fn scan_wallpapers_with_options(force_refresh: bool) -> Vec<WallpaperItem> {
 
     // 2. Scan Steam Workshop & Live Wallpapers (Only if Wallpaper Engine is installed)
     if live_installed {
+        let mut seen_live_paths: HashSet<PathBuf> = HashSet::new();
         for ws_dir in &workshop_dirs {
             if let Ok(entries) = fs::read_dir(ws_dir) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                let p = entry.path();
-                if p.is_dir() {
-                    let project_file = p.join("project.json");
-                    let mut title = p.file_name().and_then(|s| s.to_str()).unwrap_or("Workshop Item").to_string();
-                    let mut engine_type = "Scene".to_string();
-                    let mut detected_cat = "Geral".to_string();
-                    let mut is_video = false;
-                    let mut is_audio = false;
-
-                    if project_file.is_file() {
-                        if let Ok(content) = fs::read_to_string(&project_file) {
-                            let content_lower = content.to_lowercase();
-                            if let Ok(meta) = serde_json::from_str::<ProjectJson>(&content) {
-                                if let Some(t) = meta.title {
-                                    if !t.trim().is_empty() {
-                                        title = t.trim().to_string();
-                                    }
-                                }
-                                if let Some(t) = meta.item_type {
-                                    if !t.trim().is_empty() {
-                                        engine_type = t.trim().to_string();
-                                    }
-                                }
-                                if let Some(f) = meta.file {
-                                    let fl = f.to_lowercase();
-                                    if fl.ends_with(".mp4") || fl.ends_with(".webm") {
-                                        is_video = true;
-                                    }
-                                }
-                                if let Some(tags) = meta.tags {
-                                    let tag_str = tags.join(" ").to_lowercase();
-                                    let det = detect_category(&tag_str);
-                                    if det != "Outros" {
-                                        detected_cat = det.to_string();
-                                    }
-                                }
-                            }
-                            if engine_type.to_lowercase() == "video" {
-                                is_video = true;
-                            }
-                            for ak in ["audioresponsive", "audiovisualiser", "visualizer", "audiobars", "audiospectrum", "audioprocessing"] {
-                                if content_lower.contains(ak) {
-                                    is_audio = true;
-                                    break;
-                                }
-                            }
-                        }
+                for entry in entries.filter_map(|e| e.ok()) {
+                    let p = entry.path();
+                    if !p.is_dir() {
+                        continue;
+                    }
+                    let canon = canonical_or_self(&p);
+                    if !seen_live_paths.insert(canon.clone()) {
+                        continue;
                     }
 
-                    let has_scene = p.join("scene.pkg").exists() || p.join("scene.json").exists();
-
-                    if !is_audio && p.join("scene.pkg").is_file() {
-                        if let Ok(bytes) = fs::read(p.join("scene.pkg")) {
-                            if bytes.windows(14).any(|w| w.eq_ignore_ascii_case(b"audiospectrum"))
-                                || bytes.windows(15).any(|w| w.eq_ignore_ascii_case(b"audioprocessing"))
-                            {
-                                is_audio = true;
-                            }
-                        }
-                    }
-
-                    if !has_scene {
-                        if let Ok(entries) = fs::read_dir(&p) {
-                            for e in entries.filter_map(|e| e.ok()) {
-                                let ep = e.path();
-                                if let Some(ext) = ep.extension().and_then(|s| s.to_str()) {
-                                    let ext_l = ext.to_lowercase();
-                                    if ext_l == "mp4" || ext_l == "webm" {
-                                        is_video = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    let subtype = if is_video && !has_scene {
-                        LiveSubtype::Video
-                    } else if is_audio && has_scene {
-                        LiveSubtype::AudioReactive
-                    } else {
-                        LiveSubtype::Scene3D
-                    };
-
-                    let thumb = get_thumbnail_path(&p, &cache_dir);
-                    let crisp_preview = ensure_workshop_thumbnail(&p, &thumb);
+                    let info = inspect_workshop_item(&canon, detect_category);
+                    let thumb = get_thumbnail_path(&canon, &cache_dir);
+                    let crisp_preview = ensure_workshop_thumbnail(&canon, &thumb);
 
                     items.push(WallpaperItem {
-                        path: p.clone(),
-                        name: title,
-                        category: detected_cat,
+                        path: canon,
+                        name: info.title,
+                        category: info.category,
                         thumbnail_path: crisp_preview.clone(),
                         preview_path: crisp_preview,
-                        kind: WallpaperKind::Live { engine_type, subtype },
+                        kind: WallpaperKind::Live {
+                            engine_type: info.engine_type,
+                            subtype: info.subtype,
+                            caps: info.caps,
+                        },
                     });
                 }
             }
         }
-    }
     }
 
     // 3. Scan Wallpaper Animator AI-generated wallpapers (if installed)
@@ -614,6 +530,7 @@ fn scan_wallpapers_with_options(force_refresh: bool) -> Vec<WallpaperItem> {
                             kind: WallpaperKind::Live {
                                 engine_type: "WA-Video".to_string(),
                                 subtype: LiveSubtype::Video,
+                                caps: LiveCapabilities::default(),
                             },
                         });
                     } else {
@@ -1052,6 +969,39 @@ fn load_css() {
             letter-spacing: 0.5px;
         }}
 
+        .card-badge-mouse {{
+            font-size: 9px;
+            font-weight: 800;
+            color: #ffffff;
+            background-color: #2979ff;
+            box-shadow: 0 0 8px rgba(41, 121, 255, 0.45);
+            border-radius: {badge_radius}px;
+            padding: 2px 6px;
+            letter-spacing: 0.5px;
+        }}
+
+        .card-badge-xray {{
+            font-size: 9px;
+            font-weight: 800;
+            color: #ffffff;
+            background-color: #e91e63;
+            box-shadow: 0 0 8px rgba(233, 30, 99, 0.50);
+            border-radius: {badge_radius}px;
+            padding: 2px 6px;
+            letter-spacing: 0.5px;
+        }}
+
+        .card-badge-web {{
+            font-size: 9px;
+            font-weight: 800;
+            color: #ffffff;
+            background-color: #00897b;
+            box-shadow: 0 0 8px rgba(0, 137, 123, 0.45);
+            border-radius: {badge_radius}px;
+            padding: 2px 6px;
+            letter-spacing: 0.5px;
+        }}
+
         /* Wallpaper Engine Settings Dashboard Cards */
         .settings-card {{
             background-color: {card_bg_rgba};
@@ -1230,11 +1180,23 @@ fn build_ui(app: &Application) {
 
     // Default selected item
     let initial_item = if let Some(ref cur) = current_active_path {
+        let cur_canon = canonical_or_self(cur);
         if is_live_active {
-            live_wallpapers.iter().find(|w| &w.path == cur).cloned()
-                .or_else(|| wa_wallpapers.iter().find(|w| &w.path == cur).cloned())
+            live_wallpapers
+                .iter()
+                .find(|w| canonical_or_self(&w.path) == cur_canon)
+                .cloned()
+                .or_else(|| {
+                    wa_wallpapers
+                        .iter()
+                        .find(|w| canonical_or_self(&w.path) == cur_canon)
+                        .cloned()
+                })
         } else {
-            static_wallpapers.iter().find(|w| &w.path == cur).cloned()
+            static_wallpapers
+                .iter()
+                .find(|w| canonical_or_self(&w.path) == cur_canon)
+                .cloned()
         }
     } else {
         None
@@ -1299,22 +1261,48 @@ fn build_ui(app: &Application) {
     let status_pill = Label::new(None);
     status_pill.add_css_class("hero-status-pill");
 
-    let cur_active_path_rc = current_active_path.clone();
+    let cur_active_path_rc = current_active_path.as_ref().map(|p| canonical_or_self(p));
     let update_meta_labels = move |cat_widget: &Label, status_widget: &Label, item: &WallpaperItem| {
         match &item.kind {
-            WallpaperKind::Live { engine_type, subtype } => {
+            WallpaperKind::Live {
+                engine_type,
+                subtype,
+                caps,
+            } => {
                 if engine_type == "WA-Video" {
                     cat_widget.set_text("✨ IA WALLPAPER ANIMATOR • VÍDEO ANIMADO");
                 } else {
                     match subtype {
-                        LiveSubtype::AudioReactive => {
-                            cat_widget.set_text("󰎈 CENA • ÁUDIO REATIVO");
-                        }
-                        LiveSubtype::Scene3D => {
-                            cat_widget.set_text(&format!("󰍽 CENA 3D & FÍSICA • {}", engine_type.to_uppercase()));
+                        LiveSubtype::Web => {
+                            cat_widget.set_text("󰖟 WALLPAPER WEB (HTML / CEF)");
                         }
                         LiveSubtype::Video => {
                             cat_widget.set_text("🎬 VÍDEO PRÉ-GRAVADO (MP4)");
+                        }
+                        LiveSubtype::Scene => {
+                            if caps.has_xray {
+                                if caps.has_audio {
+                                    cat_widget.set_text("󰍽 CENA INTERATIVA • X-RAY + ÁUDIO");
+                                } else {
+                                    cat_widget.set_text("󰍽 CENA INTERATIVA • X-RAY + MOUSE");
+                                }
+                            } else if caps.has_mouse && caps.has_audio {
+                                cat_widget.set_text("󰍽 CENA INTERATIVA • MOUSE + ÁUDIO");
+                            } else if caps.has_mouse {
+                                if caps.has_parallax && caps.has_mouse_particles {
+                                    cat_widget.set_text("󰍽 CENA INTERATIVA • PARALLAX + PARTÍCULAS");
+                                } else if caps.has_parallax {
+                                    cat_widget.set_text("󰍽 CENA INTERATIVA • PARALLAX 3D");
+                                } else if caps.has_mouse_particles {
+                                    cat_widget.set_text("󰍽 CENA INTERATIVA • PARTÍCULAS MOUSE");
+                                } else {
+                                    cat_widget.set_text("󰍽 CENA INTERATIVA • CURSOR");
+                                }
+                            } else if caps.has_audio {
+                                cat_widget.set_text("󰎈 CENA REATIVA • ÁUDIO");
+                            } else {
+                                cat_widget.set_text("󰐌 CENA ANIMADA 2D/3D");
+                            }
                         }
                     }
                 }
@@ -1328,7 +1316,7 @@ fn build_ui(app: &Application) {
             }
         }
 
-        let is_cur_active = cur_active_path_rc.as_ref() == Some(&item.path);
+        let is_cur_active = cur_active_path_rc.as_ref() == Some(&canonical_or_self(&item.path));
 
         if is_cur_active {
             status_widget.set_text(if is_live_active { "✓ LIVE ATIVO NO DESKTOP" } else { "✓ ATUAL NO DESKTOP" });
@@ -1369,6 +1357,7 @@ fn build_ui(app: &Application) {
                 WallpaperKind::Live {
                     engine_type,
                     subtype,
+                    caps,
                 } if engine_type != "WA-Video" && has_live_support => {
                     let meta = load_wallpaper_scene_meta(&item.path);
                     let prop_count = meta.properties.len();
@@ -1395,11 +1384,17 @@ fn build_ui(app: &Application) {
                     }
 
                     let cfg = cfg_ref.borrow();
-                    if meta.supports_audio_processing && !cfg.audio_processing {
+                    if (caps.has_audio || meta.supports_audio_processing) && !cfg.audio_processing {
                         hint_btn.set_label("⚠  Cena usa áudio reativo (clique para ativar)");
                         hint_btn.set_visible(true);
-                    } else if *subtype == LiveSubtype::Scene3D && !cfg.mouse_interaction {
+                    } else if (caps.has_mouse || *subtype == LiveSubtype::Web) && !cfg.mouse_interaction {
                         hint_btn.set_label("⚠  Interação com mouse desligada (clique para ativar)");
+                        hint_btn.set_visible(true);
+                    } else if caps.has_parallax && !cfg.parallax {
+                        hint_btn.set_label("⚠  Cena usa paralaxe 3D (clique para ativar)");
+                        hint_btn.set_visible(true);
+                    } else if caps.has_mouse_particles && !cfg.particles {
+                        hint_btn.set_label("⚠  Partículas desligadas nesta cena (clique para ativar)");
                         hint_btn.set_visible(true);
                     } else {
                         hint_btn.set_visible(false);
@@ -1424,19 +1419,32 @@ fn build_ui(app: &Application) {
 
     let update_apply_btn_label = |btn: &Button, item: &WallpaperItem| {
         match &item.kind {
-            WallpaperKind::Live { engine_type, subtype } => {
+            WallpaperKind::Live {
+                engine_type,
+                subtype,
+                caps,
+            } => {
                 if engine_type == "WA-Video" {
                     btn.set_label("✨  Aplicar Vídeo IA (mpvpaper)");
                 } else {
                     match subtype {
-                        LiveSubtype::AudioReactive => {
-                            btn.set_label("󰎈  Iniciar Cena Áudio Reativa");
-                        }
-                        LiveSubtype::Scene3D => {
-                            btn.set_label("󰍽  Iniciar Cena 3D Interativa");
+                        LiveSubtype::Web => {
+                            btn.set_label("󰖟  Iniciar Wallpaper Web");
                         }
                         LiveSubtype::Video => {
                             btn.set_label("🎬  Reproduzir Vídeo (MP4)");
+                        }
+                        LiveSubtype::Scene if caps.has_xray => {
+                            btn.set_label("󰍽  Iniciar Cena X-Ray Interativa");
+                        }
+                        LiveSubtype::Scene if caps.has_mouse => {
+                            btn.set_label("󰍽  Iniciar Cena Interativa");
+                        }
+                        LiveSubtype::Scene if caps.has_audio => {
+                            btn.set_label("󰎈  Iniciar Cena Áudio Reativa");
+                        }
+                        LiveSubtype::Scene => {
+                            btn.set_label("󰐌  Iniciar Cena Animada");
                         }
                     }
                 }
@@ -1753,7 +1761,25 @@ fn build_ui(app: &Application) {
     live_view.set_visible(is_live_active);
 
     let live_chips_bar = GtkBox::new(Orientation::Horizontal, 8);
-    let live_categories = ["Todos", "󰎈 Áudio Reativo", "󰍽 Cenas 3D", "🎬 Vídeos MP4"];
+    let has_any_web = live_wallpapers.iter().any(|w| {
+        matches!(
+            w.kind,
+            WallpaperKind::Live {
+                subtype: LiveSubtype::Web,
+                ..
+            }
+        )
+    });
+    let mut live_categories: Vec<&'static str> = vec![
+        "Todos",
+        "󰍽 Mouse / Interativo",
+        "󰎈 Áudio Reativo",
+        "󰐌 Cenas 2D/3D",
+        "🎬 Vídeos",
+    ];
+    if has_any_web {
+        live_categories.push("󰖟 Web");
+    }
     let live_active_category = Rc::new(RefCell::new("Todos".to_string()));
     let live_category_buttons = Rc::new(RefCell::new(Vec::<Button>::new()));
 
@@ -1764,6 +1790,7 @@ fn build_ui(app: &Application) {
     live_flowbox.set_selection_mode(gtk4::SelectionMode::None);
     live_flowbox.set_homogeneous(true);
 
+    let cur_live_canon = current_active_path.as_ref().map(|p| canonical_or_self(p));
     for item in &live_wallpapers {
         let card_item = GtkBox::new(Orientation::Vertical, 4);
         card_item.add_css_class("vault-card");
@@ -1773,7 +1800,7 @@ fn build_ui(app: &Application) {
             card_item.add_css_class("selected");
         }
 
-        let is_active_now = current_active_path.as_ref() == Some(&item.path);
+        let is_active_now = cur_live_canon.as_ref() == Some(&canonical_or_self(&item.path));
 
         let pic = Picture::new();
         pic.set_content_fit(ContentFit::Cover);
@@ -1790,25 +1817,53 @@ fn build_ui(app: &Application) {
         name_label.set_halign(gtk4::Align::Start);
         label_row.append(&name_label);
 
-        let subtype = match &item.kind {
-            WallpaperKind::Live { subtype, .. } => *subtype,
-            _ => LiveSubtype::Scene3D,
-        };
-
-        let type_tag = match subtype {
-            LiveSubtype::AudioReactive => {
-                let lbl = Label::new(Some("󰎈 ÁUDIO"));
-                lbl.add_css_class("card-badge-audio");
+        let type_tag = match &item.kind {
+            WallpaperKind::Live {
+                subtype: LiveSubtype::Web,
+                ..
+            } => {
+                let lbl = Label::new(Some("󰖟 WEB"));
+                lbl.add_css_class("card-badge-web");
                 lbl
             }
-            LiveSubtype::Scene3D => {
-                let lbl = Label::new(Some("󰍽 3D/CENA"));
-                lbl.add_css_class("card-badge-scene");
-                lbl
-            }
-            LiveSubtype::Video => {
+            WallpaperKind::Live {
+                subtype: LiveSubtype::Video,
+                ..
+            } => {
                 let lbl = Label::new(Some("🎬 VÍDEO"));
                 lbl.add_css_class("card-badge-video");
+                lbl
+            }
+            WallpaperKind::Live {
+                subtype: LiveSubtype::Scene,
+                caps,
+                ..
+            } => {
+                if caps.has_xray {
+                    let lbl = Label::new(Some("󰍽 X-RAY"));
+                    lbl.add_css_class("card-badge-xray");
+                    lbl
+                } else if caps.has_mouse && caps.has_audio {
+                    let lbl = Label::new(Some("󰍽+󰎈 MOUSE"));
+                    lbl.add_css_class("card-badge-mouse");
+                    lbl
+                } else if caps.has_mouse {
+                    let lbl = Label::new(Some("󰍽 MOUSE"));
+                    lbl.add_css_class("card-badge-mouse");
+                    lbl
+                } else if caps.has_audio {
+                    let lbl = Label::new(Some("󰎈 ÁUDIO"));
+                    lbl.add_css_class("card-badge-audio");
+                    lbl
+                } else {
+                    let lbl = Label::new(Some("󰐌 CENA"));
+                    lbl.add_css_class("card-badge-scene");
+                    lbl
+                }
+            }
+            _ => {
+                let lbl = Label::new(Some("󰐌 CENA"));
+                lbl.add_css_class("card-badge-scene");
                 lbl
             }
         };
@@ -2050,42 +2105,102 @@ fn build_ui(app: &Application) {
     let wa_filter_rc = Rc::clone(&wa_active_filter);
     let tab_state_filter = Rc::clone(&active_tab_state);
 
+    let count_rc_filter = count_badge.clone();
     let recompute_filter = Rc::new(move || {
         let query = search_rc.text().to_lowercase();
         let tab = *tab_state_filter.borrow();
 
         if tab == "static" {
             let cat = static_cat_rc.borrow().clone();
-            for meta in static_reg_filter.borrow().iter() {
+            let reg = static_reg_filter.borrow();
+            let mut visible = 0usize;
+            for meta in reg.iter() {
                 let matches_q = query.is_empty() || meta.name_lower.contains(&query);
                 let matches_c = cat == "Todos" || meta.category == cat;
-                meta.child.set_visible(matches_q && matches_c);
+                let show = matches_q && matches_c;
+                meta.child.set_visible(show);
+                if show {
+                    visible += 1;
+                }
             }
+            if visible == reg.len() {
+                count_rc_filter.set_text(&format!("{} Wallpapers", reg.len()));
+            } else {
+                count_rc_filter.set_text(&format!("{visible} / {}", reg.len()));
+            }
+            drop(reg);
             sync_static();
         } else if tab == "live" {
             let cat = live_cat_rc.borrow().clone();
-            for meta in live_reg_filter.borrow().iter() {
+            let reg = live_reg_filter.borrow();
+            let mut visible = 0usize;
+            for meta in reg.iter() {
                 let matches_q = query.is_empty() || meta.name_lower.contains(&query);
-                let matches_c = match cat.as_str() {
-                    "󰎈 Áudio Reativo" => matches!(meta.item.kind, WallpaperKind::Live { subtype: LiveSubtype::AudioReactive, .. }),
-                    "󰍽 Cenas 3D" => matches!(meta.item.kind, WallpaperKind::Live { subtype: LiveSubtype::Scene3D, .. }),
-                    "🎬 Vídeos MP4" => matches!(meta.item.kind, WallpaperKind::Live { subtype: LiveSubtype::Video, .. }),
-                    _ => true,
+                let matches_c = match (&meta.item.kind, cat.as_str()) {
+                    (WallpaperKind::Live { caps, subtype, .. }, "󰍽 Mouse / Interativo") => {
+                        caps.has_mouse || *subtype == LiveSubtype::Web
+                    }
+                    (WallpaperKind::Live { caps, .. }, "󰎈 Áudio Reativo") => caps.has_audio,
+                    (
+                        WallpaperKind::Live {
+                            subtype: LiveSubtype::Scene,
+                            ..
+                        },
+                        "󰐌 Cenas 2D/3D",
+                    ) => true,
+                    (
+                        WallpaperKind::Live {
+                            subtype: LiveSubtype::Video,
+                            ..
+                        },
+                        "🎬 Vídeos",
+                    ) => true,
+                    (
+                        WallpaperKind::Live {
+                            subtype: LiveSubtype::Web,
+                            ..
+                        },
+                        "󰖟 Web",
+                    ) => true,
+                    (_, "Todos") => true,
+                    _ => false,
                 };
-                meta.child.set_visible(matches_q && matches_c);
+                let show = matches_q && matches_c;
+                meta.child.set_visible(show);
+                if show {
+                    visible += 1;
+                }
             }
+            if visible == reg.len() {
+                count_rc_filter.set_text(&format!("{} Vídeos & Cenas", reg.len()));
+            } else {
+                count_rc_filter.set_text(&format!("{visible} / {} Live", reg.len()));
+            }
+            drop(reg);
             sync_live();
         } else if tab == "wa" {
             let filter = wa_filter_rc.borrow().clone();
-            for meta in wa_reg_filter.borrow().iter() {
+            let reg = wa_reg_filter.borrow();
+            let mut visible = 0usize;
+            for meta in reg.iter() {
                 let matches_q = query.is_empty() || meta.name_lower.contains(&query);
                 let matches_f = match filter.as_str() {
                     "🖼 Estáticos" => matches!(meta.item.kind, WallpaperKind::Static),
                     "🎬 Animados" => matches!(meta.item.kind, WallpaperKind::Live { .. }),
                     _ => true,
                 };
-                meta.child.set_visible(matches_q && matches_f);
+                let show = matches_q && matches_f;
+                meta.child.set_visible(show);
+                if show {
+                    visible += 1;
+                }
             }
+            if visible == reg.len() {
+                count_rc_filter.set_text(&format!("{} Criações IA", reg.len()));
+            } else {
+                count_rc_filter.set_text(&format!("{visible} / {} IA", reg.len()));
+            }
+            drop(reg);
             sync_wa();
         }
     });
@@ -2479,9 +2594,14 @@ fn build_ui(app: &Application) {
     parallax_switch.set_active(live_config.borrow().parallax);
     parallax_switch.set_valign(gtk4::Align::Center);
     let cfg_parallax = Rc::clone(&live_config);
+    let px_uc = Rc::clone(&update_scene_controls_rc);
+    let px_pbtn = scene_props_btn.clone();
+    let px_hbtn = compat_hint_btn.clone();
+    let px_sel = Rc::clone(&selected_item);
     parallax_switch.connect_active_notify(move |sw| {
         cfg_parallax.borrow_mut().parallax = sw.is_active();
         save_live_config(&cfg_parallax.borrow());
+        px_uc(&px_pbtn, &px_hbtn, &px_sel.borrow());
         if is_live_engine_running() {
             reload_live_wallpaper();
         }
@@ -2506,9 +2626,14 @@ fn build_ui(app: &Application) {
     part_switch.set_active(live_config.borrow().particles);
     part_switch.set_valign(gtk4::Align::Center);
     let cfg_part = Rc::clone(&live_config);
+    let pt_uc = Rc::clone(&update_scene_controls_rc);
+    let pt_pbtn = scene_props_btn.clone();
+    let pt_hbtn = compat_hint_btn.clone();
+    let pt_sel = Rc::clone(&selected_item);
     part_switch.connect_active_notify(move |sw| {
         cfg_part.borrow_mut().particles = sw.is_active();
         save_live_config(&cfg_part.borrow());
+        pt_uc(&pt_pbtn, &pt_hbtn, &pt_sel.borrow());
         if is_live_engine_running() {
             reload_live_wallpaper();
         }
