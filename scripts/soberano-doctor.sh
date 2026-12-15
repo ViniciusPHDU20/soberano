@@ -138,6 +138,20 @@ else
     fi
 fi
 
+# 2b. Hyprland live-wallpaper cursor shim (.so) health check
+LWE_SHIM="$DOTFILES_DIR/scripts/libsoberano_lwe_mouse.so"
+if [ -d "$DOTFILES_DIR/tools/soberano-lwe-mouse-shim" ]; then
+    if [ -s "$LWE_SHIM" ] && { ! command -v file >/dev/null 2>&1 || file "$LWE_SHIM" 2>/dev/null | grep -q 'ELF.*shared object'; }; then
+        rec_ok "Shim Live Mouse" "libsoberano_lwe_mouse.so íntegro"
+    else
+        rec_warn "Shim Live Mouse" "libsoberano_lwe_mouse.so ausente ou corrompido"
+        if [ "$DO_FIX" = true ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
+            bash "$DOTFILES_DIR/tools/build.sh" --only soberano-lwe-mouse-shim --no-sudo >/dev/null 2>&1 || true
+            rec_fix "Shim Live Mouse" "libsoberano_lwe_mouse.so recompilado"
+        fi
+    fi
+fi
+
 if [ ${#MISSING_LINKS[@]} -eq 0 ] && [ -L "$HOME/.local/bin/soberano-doctor" ] && [ -L "$HOME/.local/bin/soberano-power" ]; then
     rec_ok "Symlinks ~/.local/bin" "Todos os links de binários e comandos ativos"
 else

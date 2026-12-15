@@ -107,18 +107,18 @@ else
     printf "%s\n" "$scss_hits" >&2
 fi
 
-# 1.5 Portable x86-64 binaries (0 AVX-512 %zmm instructions)
+# 1.5 Portable x86-64 binaries and shared libs (0 AVX-512 %zmm instructions)
 if command -v objdump >/dev/null 2>&1; then
     bin_bad=0
-    for b in "$REPO_DIR"/scripts/*-rs; do
-        [ -x "$b" ] || continue
+    for b in "$REPO_DIR"/scripts/*-rs "$REPO_DIR"/scripts/*.so; do
+        [ -f "$b" ] || continue
         zmm=$(objdump -d "$b" 2>/dev/null | grep -c '%zmm' || true)
         if [ "$zmm" -gt 0 ]; then
-            fail "Binário $(basename "$b") contém $zmm instruções AVX-512 (%zmm) — recompile com --portable"
+            fail "Artefato $(basename "$b") contém $zmm instruções AVX-512 (%zmm) — recompile com --portable"
             bin_bad=1
         fi
     done
-    [ "$bin_bad" -eq 0 ] && pass "Todos os binários Rust em scripts/*-rs são portáveis (0 instruções AVX-512)"
+    [ "$bin_bad" -eq 0 ] && pass "Todos os binários e libs Rust em scripts/ são portáveis (0 instruções AVX-512)"
 fi
 
 # 1.6 No interactive sudo in keybind hardware scripts or soberano-power-rs (prevents SIGTTIN hang & pam_faillock lockout)

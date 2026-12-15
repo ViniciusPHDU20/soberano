@@ -343,7 +343,7 @@ check_power_helper_notice() {
 
 sync_symlinks_and_units() {
     mkdir -p "$CONFIG_DIR" "$CONFIG_DIR/systemd/user" "$HOME/.local/bin"
-    chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
+    chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR"/scripts/*.so "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
 
     # Ensure all config subdirectories are linked into ~/.config
     local configs=(hypr wayle matugen fuzzel kitty btop fastfetch fish swappy)
@@ -607,6 +607,11 @@ restore_runtime_backups() {
                     continue
                 fi
                 ;;
+            scripts/libsoberano_lwe_mouse.so)
+                if printf '%s\n' "$changed_files" | grep -qE "^(tools/soberano-lwe-mouse-shim/|scripts/libsoberano_lwe_mouse\.so$)"; then
+                    continue
+                fi
+                ;;
         esac
 
         if [ "$rel" = "config/wayle/config.toml" ] && [ "$wayle_upstream_changed" = true ] && [ -f "$DOTFILES_DIR/config/wayle/config.toml" ]; then
@@ -667,7 +672,7 @@ restore_runtime_backups() {
 
 post_pull() {
     # Fix permissions
-    chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
+    chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR"/scripts/*.so "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
 
     # Respeita o perfil escolhido na instalação (binary vs source).
     # Em modo binary, binários pré-compilados recém-puxados no git pull que já
