@@ -796,18 +796,29 @@ post_pull() {
     SOUND_DAEMON_RE='(^|/)soberano-soundd-rs([[:space:]]|$)'
     SOUND_SOCK_GLOB="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/hypr/*/.socket.sock
     if compgen -G "$SOUND_SOCK_GLOB" >/dev/null; then
-        if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-sound|tools/soberano-soundd-rs/|sounds/)"; then
-            pkill -f "$SOUND_DAEMON_RE" 2>/dev/null || true
-            pkill -f "soberano-soundd\.py" 2>/dev/null || true
-            for _ in $(seq 1 20); do
-                pgrep -f "$SOUND_DAEMON_RE" >/dev/null 2>&1 || break
-                sleep 0.1
-            done
-            pkill -9 -f "$SOUND_DAEMON_RE" 2>/dev/null || true
-            pkill -9 -f "soberano-soundd\.py" 2>/dev/null || true
-        fi
-        if ! pgrep -f "$SOUND_DAEMON_RE" >/dev/null 2>&1; then
-            if [ -x "$SOUND_DAEMON_RS" ]; then
+        pkill -f "soberano-soundd\.py" 2>/dev/null || true
+        if command -v systemctl >/dev/null 2>&1 && [ -f "$CONFIG_DIR/systemd/user/soberano-soundd.service" ]; then
+            systemctl --user enable soberano-soundd.service >/dev/null 2>&1 || true
+            # Migrate off any stray non-systemd setsid instance when code/sounds changed or unit wasn't active
+            if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-sound|tools/soberano-soundd-rs/|sounds/|config/systemd/user/soberano-soundd\.service$)" \
+                || ! systemctl --user is-active --quiet soberano-soundd.service 2>/dev/null; then
+                if ! systemctl --user is-active --quiet soberano-soundd.service 2>/dev/null; then
+                    pkill -f "$SOUND_DAEMON_RE" 2>/dev/null || true
+                    sleep 0.2
+                fi
+                systemctl --user reset-failed soberano-soundd.service >/dev/null 2>&1 || true
+                systemctl --user restart soberano-soundd.service >/dev/null 2>&1 || true
+            fi
+        else
+            if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-sound|tools/soberano-soundd-rs/|sounds/)"; then
+                pkill -f "$SOUND_DAEMON_RE" 2>/dev/null || true
+                for _ in $(seq 1 20); do
+                    pgrep -f "$SOUND_DAEMON_RE" >/dev/null 2>&1 || break
+                    sleep 0.1
+                done
+                pkill -9 -f "$SOUND_DAEMON_RE" 2>/dev/null || true
+            fi
+            if ! pgrep -f "$SOUND_DAEMON_RE" >/dev/null 2>&1 && [ -x "$SOUND_DAEMON_RS" ]; then
                 setsid -f "$SOUND_DAEMON_RS" >/dev/null 2>&1 || true
             fi
         fi

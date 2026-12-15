@@ -30,7 +30,7 @@ hl.on("hyprland.start", function ()
         hl.exec_cmd("bash -c 'for _ in 1 2 3 4 5 6; do awww query >/dev/null 2>&1 && break; sleep 0.05; done; systemctl --user restart wayle.service || wayle shell'")
     end
     hl.exec_cmd(home .. "/dotfiles/scripts/soberano-theme-rs restore-hud")
-    hl.exec_cmd("setsid -f " .. home .. "/dotfiles/scripts/soberano-soundd-rs")
+    hl.exec_cmd("systemctl --user restart soberano-soundd.service || setsid -f " .. home .. "/dotfiles/scripts/soberano-soundd-rs")
     hl.exec_cmd(home .. "/dotfiles/scripts/WallpaperSelect.sh --restore")
     hl.exec_cmd(home .. "/dotfiles/scripts/soberano-cursors-gen-rs --restore --quiet")
     hl.exec_cmd("setsid -f " .. home .. "/dotfiles/scripts/soberano-boot-sound.sh")

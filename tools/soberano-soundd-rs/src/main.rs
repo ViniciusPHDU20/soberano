@@ -20,7 +20,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const MIN_GAP: Duration = Duration::from_millis(60);
 const NOTIFY_MIN_GAP: Duration = Duration::from_millis(250);
 const DEFAULT_DEBOUNCE_MS: u64 = 110;
 const MAX_LOG_BYTES: u64 = 256_000;
@@ -66,6 +65,26 @@ const VALID_EVENTS: [&str; 11] = [
     "lock",
     "boot",
 ];
+
+fn resolve_sound_slug(raw: &str, sounds_dir: &Path) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "nordic-slate".to_string();
+    }
+    if sounds_dir.join(trimmed).is_dir() {
+        return trimmed.to_string();
+    }
+    // Map short aliases used by some Store theme manifests (e.g. `blueprint` -> `blueprint-cyanotype`).
+    let prefix = format!("{trimmed}-");
+    if let Some(matched) = FALLBACK_SLUGS
+        .iter()
+        .copied()
+        .find(|&s| s == trimmed || s.starts_with(&prefix))
+    {
+        return matched.to_string();
+    }
+    trimmed.to_string()
+}
 
 fn parse_valid_event(ev: &str) -> Option<&'static str> {
     VALID_EVENTS.iter().copied().find(|&k| k == ev)
@@ -305,7 +324,7 @@ impl SharedState {
         if let Ok(s) = fs::read_to_string(&state_file) {
             let t = s.trim();
             if !t.is_empty() {
-                return t.to_string();
+                return resolve_sound_slug(t, &self.paths.sounds_dir);
             }
         }
         let id_file = self.paths.cache_dir.join("soberano_active_theme.txt");
@@ -562,8 +581,6 @@ fn classify_hypr_event(line: &str) -> Option<&'static str> {
 }
 
 fn watch_windows(state: Arc<SharedState>) {
-    let mut last_fire = Instant::now() - MIN_GAP;
-
     loop {
         let Some(sock2) = state.find_socket2() else {
             thread::sleep(Duration::from_secs(1));
@@ -585,11 +602,6 @@ fn watch_windows(state: Arc<SharedState>) {
             let Some(ev) = classify_hypr_event(&line) else {
                 continue;
             };
-            let now = Instant::now();
-            if now.duration_since(last_fire) < MIN_GAP {
-                continue;
-            }
-            last_fire = now;
             state.play_event(ev);
         }
 
@@ -1009,7 +1021,9 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_hypr_event, parse_sound_conf_str, parse_valid_event};
+    use super::{
+        classify_hypr_event, parse_sound_conf_str, parse_valid_event, resolve_sound_slug,
+    };
 
     #[test]
     fn classifies_hyprland_socket2_events_without_duplicates() {
@@ -1034,5 +1048,13 @@ mod tests {
         assert_eq!(parse_sound_conf_str("", Some(0.3)), (true, 55, 0.3));
         assert_eq!(parse_valid_event("volume"), Some("volume"));
         assert_eq!(parse_valid_event("bogus"), None);
+    }
+
+    #[test]
+    fn sound_slug_resolver_handles_exact_and_short_aliases() {
+        let missing = std::path::Path::new("/nonexistent/soberano/sounds");
+        assert_eq!(resolve_sound_slug("blueprint", missing), "blueprint-cyanotype");
+        assert_eq!(resolve_sound_slug("origami-paper", missing), "origami-paper");
+        assert_eq!(resolve_sound_slug("", missing), "nordic-slate");
     }
 }

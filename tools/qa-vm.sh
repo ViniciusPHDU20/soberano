@@ -889,6 +889,10 @@ hud_pid=$(pgrep -f "soberano-theme-hud-rs --hud" | head -n1 || true)
 if [ -n "$hud_pid" ]; then
     hud_gpu_fds=$(ls -l "/proc/$hud_pid/fd" 2>/dev/null | grep -icE "nvidia|dri/render|dma_buf" || true)
 fi
+soundd_svc_ok=0
+if systemctl --user is-active --quiet soberano-soundd.service 2>/dev/null; then
+    soundd_svc_ok=1
+fi
 
 # 6. Verify autoupdate TimeoutStartSec >= 900, GTK3/GTK4 dark + Matugen import, and Nemo MIME default
 au_timeout=$(grep -m1 "^TimeoutStartSec=" ~/.config/systemd/user/soberano-autoupdate.service 2>/dev/null | cut -d= -f2 || echo 0)
@@ -902,18 +906,18 @@ if grep -q "colors\.css" ~/.config/gtk-3.0/gtk.css 2>/dev/null \
 fi
 dir_mime=$(xdg-mime query default inode/directory 2>/dev/null || echo NONE)
 
-printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM_OFF(swap=%s wayle=%s stuck=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s SND_CTL=%s SCHEME=%s ANIM=%s KILL_CLI=%s HUD_RESTORE=%s AWWW_Z=%s HUD_GPU_FDS=%s AU_TO=%s GTK_DARK=%s MIME=%s IPC=(%s)\n" \
+printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM_OFF(swap=%s wayle=%s stuck=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s SOUNDD_SVC=%s SND_CTL=%s SCHEME=%s ANIM=%s KILL_CLI=%s HUD_RESTORE=%s AWWW_Z=%s HUD_GPU_FDS=%s AU_TO=%s GTK_DARK=%s MIME=%s IPC=(%s)\n" \
     "$generic_sudo_rc" "$bad_rc" \
     "$gm_on_state" "$gm_on_swap" "$gm_on_wayle" "$gm_on_stuck" \
     "$gm_off_swap" "$gm_off_wayle" "$gm_off_stuck" \
-    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt" "$snd_log_ok" "$snd_ctl_ok" "$scheme_ok" "$anim_ok" "$kill_cli_ok" "$hud_restore_ok" "$awww_z" "$hud_gpu_fds" "$au_timeout" "$gtk_ok" "$dir_mime" "$ipc_bench"
+    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt" "$snd_log_ok" "$soundd_svc_ok" "$snd_ctl_ok" "$scheme_ok" "$anim_ok" "$kill_cli_ok" "$hud_restore_ok" "$awww_z" "$hud_gpu_fds" "$au_timeout" "$gtk_ok" "$dir_mime" "$ipc_bench"
 
 [ "$generic_sudo_rc" -ne 0 ] && [ "$bad_rc" -ne 0 ] \
     && [ "$gm_on_state" = "1" ] && [ "$gm_on_swap" = "10" ] && [ "$gm_on_wayle" != "active" ] && [ "$gm_on_stuck" = "0" ] \
     && [ "$gm_off_swap" = "60" ] && [ "$gm_off_wayle" = "active" ] && [ "$gm_off_stuck" = "0" ] \
     && [ "$sh_v" = "vibrance" ] && [ "$sh_off" = "off" ] && [ "$sh_back" = "vibrance" ] \
     && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" = "10" ] \
-    && [ "$snd_log_ok" = "1" ] && [ "$snd_ctl_ok" = "1" ] && [ "$scheme_ok" = "1" ] && [ "$anim_ok" = "1" ] && [ "$kill_cli_ok" = "1" ] && [ "$hud_restore_ok" = "1" ] && [ "$awww_z" = "0" ] && [ "$hud_gpu_fds" = "0" ] \
+    && [ "$snd_log_ok" = "1" ] && [ "$soundd_svc_ok" = "1" ] && [ "$snd_ctl_ok" = "1" ] && [ "$scheme_ok" = "1" ] && [ "$anim_ok" = "1" ] && [ "$kill_cli_ok" = "1" ] && [ "$hud_restore_ok" = "1" ] && [ "$awww_z" = "0" ] && [ "$hud_gpu_fds" = "0" ] \
     && [ "${au_timeout:-0}" -ge 900 ] && [ "$gtk_ok" = "1" ] && [ "$dir_mime" = "nemo.desktop" ] \
     && echo "$ipc_bench" | grep -q "mediana"
 ' 2>&1) && {

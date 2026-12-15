@@ -251,8 +251,13 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
     else
         rec_warn "soberano-soundd-rs" "Parado na sessão atual"
         if [ "$DO_FIX" = true ] && [ -x "$DOTFILES_DIR/scripts/soberano-soundd-rs" ]; then
-            setsid -f "$DOTFILES_DIR/scripts/soberano-soundd-rs" >/dev/null 2>&1 || true
-            rec_fix "soberano-soundd-rs" "Daemon iniciado em segundo plano"
+            if command -v systemctl >/dev/null 2>&1 && [ -f "$CONFIG_DIR/systemd/user/soberano-soundd.service" ]; then
+                systemctl --user reset-failed soberano-soundd.service >/dev/null 2>&1 || true
+                systemctl --user enable --now soberano-soundd.service >/dev/null 2>&1 || true
+            else
+                setsid -f "$DOTFILES_DIR/scripts/soberano-soundd-rs" >/dev/null 2>&1 || true
+            fi
+            rec_fix "soberano-soundd-rs" "Daemon iniciado (systemd --user)"
         fi
     fi
 else

@@ -1367,11 +1367,13 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; t
     systemctl --user enable --now hyprpolkitagent.service >/dev/null 2>&1 || true
     systemctl --user enable --now wayle.service >/dev/null 2>&1 || true
     systemctl --user enable --now awww-daemon.service >/dev/null 2>&1 || true
+    systemctl --user enable --now soberano-soundd.service >/dev/null 2>&1 || true
 else
     # Sem sessão gráfica ativa (SSH/TTY): apenas habilita para evitar processo zumbi GTK no D-Bus
     systemctl --user enable hyprpolkitagent.service >/dev/null 2>&1 || true
     systemctl --user enable wayle.service >/dev/null 2>&1 || true
     systemctl --user enable awww-daemon.service >/dev/null 2>&1 || true
+    systemctl --user enable soberano-soundd.service >/dev/null 2>&1 || true
 fi
 if [ "$INSTALL_AUTOUPDATE" = true ]; then
     systemctl --user enable --now soberano-autoupdate.timer >/dev/null 2>&1 || true
