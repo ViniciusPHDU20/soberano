@@ -236,6 +236,7 @@ flowchart LR
 
 ### Destaques da Versão `v2.1.7`
 - **Pré-visualização visual ao vivo para as 26 barras (`Barras · 26`)**: a aba de barras do estúdio GTK4 `soberano-theme-rs` passa a exibir grade de 3 colunas com mini-desktop vetorial Cairo (`264×132`) em tempo real na paleta Matugen ativa para cada um dos **26 presets Wayle**, ilustrando posição exata (`Topo`, `Base`, `Vertical`), ilhas vs barra contínua vs *notch*, opacidade translúcida, arredondamento e gaps de janelas no Hyprland, espectro CAVA e HUD secundário acompanhante (*Cockpit Dual*, *Régua CAD* ou *HUD Cairo*).
+- **Botão discreto de upgrade universal**: todos os **26 presets nativos** (incluindo botão dedicado no `soberano-cockpit-bar-rs`) e todos os **25 temas da Loja** (`v3.2.1`) passam a incluir acesso rápido de atualização com estilização discreta em estado sincronizado (`--accent` ao passar o cursor ou quando há commits pendentes).
 - **Auditoria completa de métricas, Loja `v3.2.0` e site**: alinhamento exato das capturas reais da aba `Barras · 26` e da Loja reconstruída (`25` temas em `ViniciusPHDU20/soberano-themes`), além de contagem exata dos 16 binários nativos, 48 fontes/cursores, 480 áudios `.opus` e 201 wallpapers em todos os pontos do projeto e do site oficial.
 
 ### Destaques da Versão `v2.1.6`

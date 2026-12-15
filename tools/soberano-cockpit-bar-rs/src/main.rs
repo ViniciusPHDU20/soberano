@@ -9,10 +9,11 @@ use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
 const APP_ID: &str = "org.soberano.cockpit.bottombar";
 
@@ -415,6 +416,12 @@ fn build_ui(app: &Application) {
         }}
         .cockpit-chip:hover {{
             background-color: alpha(@accent_color, 0.15);
+        }}
+        .cockpit-chip-muted {{
+            opacity: 0.74;
+        }}
+        .cockpit-chip-muted:hover {{
+            opacity: 1.0;
         }}
         .cockpit-sep {{
             color: alpha(@window_fg_color, 0.22);
@@ -877,7 +884,71 @@ fn build_ui(app: &Application) {
     let sep2 = Label::new(Some("│"));
     sep2.add_css_class("cockpit-sep");
 
-    // 3. Notifications Button
+    // 3. Discreet Upgrade Button (left-click: soberano-update, right-click: sysup)
+    let upd_box = GtkBox::new(Orientation::Horizontal, 4);
+    upd_box.add_css_class("cockpit-chip");
+    upd_box.add_css_class("cockpit-chip-muted");
+    upd_box.set_tooltip_text(Some("Soberano • Clique: atualizar | Botão direito: SysUp"));
+    let upd_icon = Label::new(Some("󰚰"));
+    upd_icon.add_css_class("cockpit-label");
+    let upd_badge = Label::new(Some(""));
+    upd_badge.add_css_class("cockpit-accent");
+    upd_badge.set_visible(false);
+    upd_box.append(&upd_icon);
+    upd_box.append(&upd_badge);
+
+    let upd_tx_ui = {
+        let (tx, rx) = mpsc::channel::<UpdatePoll>();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            loop {
+                if let Some(poll) = poll_soberano_updates() {
+                    if tx.send(poll).is_err() {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(300));
+            }
+        });
+        rx
+    };
+    let upd_box_ui = upd_box.clone();
+    let upd_ico_ui = upd_icon.clone();
+    let upd_bdg_ui = upd_badge.clone();
+    glib::timeout_add_local(Duration::from_millis(1500), move || {
+        while let Ok(poll) = upd_tx_ui.try_recv() {
+            if !poll.tooltip.is_empty() {
+                upd_box_ui.set_tooltip_text(Some(&poll.tooltip));
+            }
+            if poll.text.is_empty() {
+                upd_bdg_ui.set_visible(false);
+                upd_box_ui.add_css_class("cockpit-chip-muted");
+                upd_ico_ui.remove_css_class("cockpit-accent");
+                upd_ico_ui.add_css_class("cockpit-label");
+            } else {
+                upd_bdg_ui.set_text(&poll.text);
+                upd_bdg_ui.set_visible(true);
+                upd_box_ui.remove_css_class("cockpit-chip-muted");
+                upd_ico_ui.remove_css_class("cockpit-label");
+                upd_ico_ui.add_css_class("cockpit-accent");
+            }
+        }
+        ControlFlow::Continue
+    });
+
+    let click_upd = GestureClick::new();
+    click_upd.set_button(0);
+    click_upd.connect_released(move |g, _, _, _| match g.current_button() {
+        1 => spawn_dotfile_script("scripts/soberano-update.sh"),
+        3 => spawn_dotfile_script("scripts/soberano-sysup-rs"),
+        _ => {}
+    });
+    upd_box.add_controller(click_upd);
+
+    let sep_upd = Label::new(Some("│"));
+    sep_upd.add_css_class("cockpit-sep");
+
+    // 4. Notifications Button
     let notif_box = GtkBox::new(Orientation::Horizontal, 5);
     notif_box.add_css_class("cockpit-chip");
     let notif_icon = Label::new(Some("󰂚"));
@@ -916,10 +987,90 @@ fn build_ui(app: &Application) {
     right_island.append(&sep1);
     right_island.append(&net_box);
     right_island.append(&sep2);
+    right_island.append(&upd_box);
+    right_island.append(&sep_upd);
     right_island.append(&notif_box);
 
     root.set_end_widget(Some(&right_island));
 
     window.set_child(Some(&root));
     window.present();
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpdatePoll {
+    text: String,
+    tooltip: String,
+}
+
+fn spawn_dotfile_script(rel: &str) {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let path = PathBuf::from(home).join("dotfiles").join(rel);
+    let _ = Command::new(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn parse_json_str_field(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let pos = json.find(&needle)?;
+    let rest = &json[pos + needle.len()..];
+    let colon = rest.find(':')?;
+    let val_start = rest[colon + 1..].trim_start();
+    let mut chars = val_start.chars();
+    if chars.next()? != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    let mut esc = false;
+    for ch in chars {
+        if esc {
+            match ch {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            }
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn poll_soberano_updates() -> Option<UpdatePoll> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let script = PathBuf::from(home).join("dotfiles/scripts/soberano-check-updates.sh");
+    let out = Command::new(script).output().ok()?;
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(UpdatePoll {
+        text: parse_json_str_field(trimmed, "text").unwrap_or_default(),
+        tooltip: parse_json_str_field(trimmed, "tooltip").unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_json_str_field_extracts_text_and_unescaped_tooltip() {
+        let sample = r#"{"text": "3", "class": "soberano-updates has-updates", "tooltip": "Linha 1\n• Item 2"}"#;
+        assert_eq!(parse_json_str_field(sample, "text").as_deref(), Some("3"));
+        assert_eq!(
+            parse_json_str_field(sample, "tooltip").as_deref(),
+            Some("Linha 1\n• Item 2")
+        );
+        assert_eq!(parse_json_str_field(r#"{"text": ""}"#, "text").as_deref(), Some(""));
+    }
 }

@@ -34,3 +34,24 @@
   );
   border-color: var(--accent);
 }
+
+// Keep the upgrade button subtle when synced across both dark and light bars,
+// illuminating in `--accent` on hover or when pending updates are available.
+.bar menubutton.bar-button.soberano-updates:not(.has-updates):not(:hover) {
+  opacity: 0.76;
+}
+
+.bar menubutton.bar-button.soberano-updates:not(.block-prefix):not(.has-updates):not(:hover) .icon-container {
+  background-color: color-mix(in srgb, var(--fg-default) 8%, transparent);
+  border-color: color-mix(in srgb, var(--fg-default) 18%, transparent);
+}
+
+.bar menubutton.bar-button.soberano-updates:not(.block-prefix):not(.has-updates):not(:hover) > button.toggle image,
+.bar menubutton.bar-button.soberano-updates:not(.block-prefix):not(.has-updates):not(:hover) .icon-container image {
+  color: color-mix(in srgb, var(--fg-default) 78%, var(--accent) 22%);
+}
+
+.bar menubutton.bar-button.soberano-updates.has-updates .bar-button-label {
+  color: var(--accent);
+  font-weight: 800;
+}

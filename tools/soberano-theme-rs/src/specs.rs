@@ -176,7 +176,7 @@ const L_DOCK: &str = r#"[[bar.layout]]
 monitor = "*"
 show = true
 left = []
-center = [{ name = "dock-capsule", modules = ["dashboard", "hyprland-workspaces", "volume", "network", "clock", "notifications"] }, "systray"]
+center = [{ name = "dock-capsule", modules = ["dashboard", "hyprland-workspaces", "volume", "network", "clock", "custom-updates", "notifications"] }, "systray"]
 right = []"#;
 
 const L_WINGS: &str = r#"[[bar.layout]]
@@ -241,13 +241,13 @@ monitor = "*"
 show = true
 left = ["dashboard", "hyprland-workspaces", { name = "telemetry", modules = ["cpu", "ram", "storage"] }]
 center = ["window-title"]
-right = ["cava", "volume", "microphone", "network", "systray", "clock", "notifications"]"#;
+right = ["cava", "volume", "microphone", "network", "custom-updates", "systray", "clock", "notifications"]"#;
 
 const L_NOTCH: &str = r#"[[bar.layout]]
 monitor = "*"
 show = true
 left = []
-center = [{ name = "notch-capsule", modules = ["dashboard", "hyprland-workspaces", "clock", "media", "volume", "notifications"] }, "systray"]
+center = [{ name = "notch-capsule", modules = ["dashboard", "hyprland-workspaces", "clock", "media", "volume", "custom-updates", "notifications"] }, "systray"]
 right = []"#;
 
 const L_SWISS: &str = r#"[[bar.layout]]
@@ -269,7 +269,7 @@ monitor = "*"
 show = true
 left = [{ name = "nav-island", modules = ["dashboard", "hyprland-workspaces"] }]
 center = [{ name = "focus-island", modules = ["clock"] }]
-right = ["systray", { name = "status-island", modules = ["volume", "network", "notifications"] }]"#;
+right = ["systray", { name = "status-island", modules = ["volume", "network", "custom-updates", "notifications"] }]"#;
 
 const L_TACTICAL_BLOCKS: &str = r#"[[bar.layout]]
 monitor = "*"
@@ -324,7 +324,7 @@ left = [
 center = []
 right = [
     "systray",
-    { name = "portal-telemetry", modules = ["cpu", "ram", "volume", "clock", "notifications"] }
+    { name = "portal-telemetry", modules = ["cpu", "ram", "volume", "custom-updates", "clock", "notifications"] }
 ]"#;
 
 const L_BAPHOMET: &str = r#"[[bar.layout]]
@@ -369,7 +369,7 @@ center = [
 ]
 right = [
     "systray",
-    { name = "sonar-rig", modules = ["cpu", "ram", "netstat", "volume", "network", "notifications"] }
+    { name = "sonar-rig", modules = ["cpu", "ram", "netstat", "volume", "network", "custom-updates", "notifications"] }
 ]"#;
 
 const L_ORIGAMI: &str = r#"[[bar.layout]]
@@ -391,7 +391,7 @@ center = [
 ]
 right = [
     "systray",
-    { name = "tape-rack", modules = ["volume", "cpu", "ram", "clock", "notifications"] }
+    { name = "tape-rack", modules = ["volume", "cpu", "ram", "custom-updates", "clock", "notifications"] }
 ]"#;
 
 const L_BIOLUM: &str = r#"[[bar.layout]]
@@ -1407,6 +1407,20 @@ mod tests {
                 );
                 rest = &after[end..];
             }
+        }
+    }
+
+    #[test]
+    fn all_26_presets_provide_upgrade_control() {
+        for p in PRESETS {
+            let has_bar_updates = p.layout.contains("\"custom-updates\"");
+            let has_cockpit_updates = matches!(p.hud_companion, HudCompanion::CockpitBar);
+            assert!(
+                has_bar_updates || has_cockpit_updates,
+                "Preset {} ({}) is missing both custom-updates and CockpitBar upgrade action",
+                p.id,
+                p.title
+            );
         }
     }
 
