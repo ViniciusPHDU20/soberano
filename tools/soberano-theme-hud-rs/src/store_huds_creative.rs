@@ -238,7 +238,7 @@ pub fn draw_ruled_marginalia(cr: &cairo::Context, w: f64, h: f64, st: &HudState)
         ink.1,
         ink.2,
         0.96,
-        8.6,
+        9.6,
         true,
         false,
     );
@@ -450,7 +450,16 @@ pub fn draw_celadon_seal(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     cr.set_source_rgba(er, eg, eb, 0.90);
     let _ = cr.fill();
     let kanji = crate::kanji_ws(st.active_ws);
-    draw_text_centered(cr, sx + 17.0, sy + 24.0, kanji, 0.98, 0.96, 0.93, 0.98, 17.0, true, false);
+    cr.select_font_face("IPAexGothic", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(18.0);
+    let tx = cr
+        .text_extents(kanji)
+        .map(|e| (sx + 17.0) - (e.width() * 0.5 + e.x_bearing()))
+        .unwrap_or(sx + 8.0);
+    cr.set_source_rgba(0.98, 0.96, 0.93, 0.98);
+    cr.move_to(tx, sy + 24.0);
+    let _ = cr.show_text(kanji);
+    cr.new_path();
 
     let ink = if light { (0.09, 0.16, 0.14) } else { (fr, fg_c, fb) };
     draw_text(cr, bx + 14.0, by + 24.0, "CELADON GLAZE", ar, ag, ab, 0.95, 8.4, true, false);
@@ -531,7 +540,7 @@ pub fn draw_alpine_compass(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
         ink.1,
         ink.2,
         0.96,
-        8.6,
+        9.6,
         true,
         false,
     );
@@ -1046,7 +1055,7 @@ pub fn draw_terracotta_sundial(cr: &cairo::Context, w: f64, h: f64, st: &HudStat
         hi.1,
         hi.2,
         0.96,
-        8.6,
+        9.6,
         true,
         false,
     );
