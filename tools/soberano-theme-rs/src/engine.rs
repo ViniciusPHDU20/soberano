@@ -944,6 +944,56 @@ fn start_theme_hud_by_slug(mode: &str, dotfiles: &Path) {
     }
 }
 
+fn start_hud_by_slug(slug: &str, dotfiles: &Path) {
+    match slug {
+        "none" | "off" => {}
+        "cockpit" => start_hud_companion(HudCompanion::CockpitBar, dotfiles),
+        "ruler" => start_hud_companion(HudCompanion::DraftRuler, dotfiles),
+        other => start_theme_hud_by_slug(other, dotfiles),
+    }
+}
+
+fn resolve_hud_slug(ext_hud: Option<&str>, preset_text: Option<&str>) -> Option<String> {
+    if let Some(raw) = ext_hud {
+        let s = raw.trim().to_ascii_lowercase();
+        if matches!(s.as_str(), "none" | "off") {
+            return None;
+        }
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    let preset = resolve_preset(preset_text?.trim())?;
+    match preset.hud_companion {
+        HudCompanion::None => None,
+        HudCompanion::CockpitBar => Some("cockpit".to_string()),
+        HudCompanion::DraftRuler => Some("ruler".to_string()),
+        HudCompanion::ThemeHud(mode) => Some(mode.to_string()),
+    }
+}
+
+/// Restores the active theme/preset secondary HUD companion cleanly at session boot
+/// without duplicating preset -> HUD mappings in shell scripts.
+pub fn restore_hud_companion(dotfiles: &Path) -> Result<(), String> {
+    if !has_wayland() {
+        return Ok(());
+    }
+    let cache = cache_dir();
+    let ext_hud = fs::read_to_string(cache.join("soberano_active_ext_theme.txt"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .and_then(|slug| crate::store::find_installed_external_theme(&slug))
+        .and_then(|ext| ext.hud_mode);
+    let preset_txt = fs::read_to_string(cache.join("soberano_wayle_preset.txt")).ok();
+
+    stop_hud_companions();
+    if let Some(slug) = resolve_hud_slug(ext_hud.as_deref(), preset_txt.as_deref()) {
+        start_hud_by_slug(&slug, dotfiles);
+    }
+    Ok(())
+}
+
 pub fn apply_preset(preset: &PresetSpec, notify: bool) -> Result<(), String> {
     let dotfiles = dotfiles_dir();
     let wayle_cfg = dotfiles.join("config/wayle/config.toml");
@@ -1536,12 +1586,7 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
     // Override HUD companion when external theme specifies a dedicated `hud_mode`
     if let Some(ref hud_req) = ext.hud_mode {
         stop_hud_companions();
-        match hud_req.as_str() {
-            "none" | "off" => {}
-            "cockpit" => start_hud_companion(HudCompanion::CockpitBar, &dotfiles),
-            "ruler" => start_hud_companion(HudCompanion::DraftRuler, &dotfiles),
-            slug => start_theme_hud_by_slug(slug, &dotfiles),
-        }
+        start_hud_by_slug(hud_req, &dotfiles);
     }
 
     let styles_dir = dotfiles.join("config/wayle/styles");
@@ -1795,5 +1840,15 @@ mod tests {
                 "13. Bio-Drift",
             ]
         );
+    }
+
+    #[test]
+    fn restore_hud_slug_prefers_external_override_and_resolves_presets() {
+        assert_eq!(resolve_hud_slug(None, Some("19")), Some("ruler".to_string()));
+        assert_eq!(resolve_hud_slug(None, Some("18")), Some("cockpit".to_string()));
+        assert_eq!(resolve_hud_slug(None, Some("26")), Some("biolum".to_string()));
+        assert_eq!(resolve_hud_slug(None, Some("1")), None);
+        assert_eq!(resolve_hud_slug(Some("viewfinder"), Some("1")), Some("viewfinder".to_string()));
+        assert_eq!(resolve_hud_slug(Some("none"), Some("26")), None);
     }
 }

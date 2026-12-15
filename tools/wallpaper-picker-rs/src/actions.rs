@@ -974,6 +974,64 @@ fn kill_procs_by_name(name: &str, sig: i32) {
     }
 }
 
+fn read_proc_ppid(pid: i32) -> Option<i32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rparen = stat.rfind(')')?;
+    let rest = stat.get(rparen + 1..)?.trim_start();
+    // Fields after ')': state (0), ppid (1)
+    rest.split_whitespace().nth(1)?.parse::<i32>().ok()
+}
+
+fn is_awww_parent_wayle() -> bool {
+    for pid in find_matching_pids(|argv| argv0_basename(argv) == "awww-daemon") {
+        let Some(ppid) = read_proc_ppid(pid) else {
+            continue;
+        };
+        if let Ok(bytes) = fs::read(format!("/proc/{ppid}/cmdline")) {
+            let cmd = String::from_utf8_lossy(&bytes);
+            let first = cmd.split('\0').next().unwrap_or("");
+            let base = Path::new(first).file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if base == "wayle" || base == "wayle-bin" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Disables Wayle's built-in `awww` backend and stops any running `awww-daemon` cleanly so
+/// Wayle never respawns `awww-daemon` under live wallpaper or keeps `<defunct>` children.
+fn stop_awww_cleanly_for_live(dotfiles: &Path) {
+    let wayle_changed = update_wayle_engine_enabled(dotfiles, false);
+    let spawned_by_wayle = is_awww_parent_wayle();
+
+    run_quiet("systemctl", &["--user", "stop", "awww-daemon.service"]);
+    if is_proc_running_by_name("awww-daemon") {
+        kill_procs_by_name("awww-daemon", SIGTERM);
+        for _ in 0..10 {
+            if !is_proc_running_by_name("awww-daemon") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        if is_proc_running_by_name("awww-daemon") {
+            kill_procs_by_name("awww-daemon", SIGKILL);
+        }
+    }
+
+    if (spawned_by_wayle || wayle_changed)
+        && run_quiet("systemctl", &["--user", "is-active", "--quiet", "wayle.service"])
+    {
+        run_quiet("systemctl", &["--user", "reset-failed", "wayle.service"]);
+        let _ = Command::new("systemctl")
+            .args(["--user", "restart", "--no-block", "wayle.service"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+}
+
 fn kill_watcher_procs() {
     for pid in find_matching_pids(|argv| {
         let base = argv0_basename(argv);
@@ -1270,6 +1328,45 @@ pub fn replace_wayle_wallpaper_toml(content: &str, img_path: &str) -> String {
         }
     }
     out
+}
+
+pub fn replace_wayle_engine_enabled_toml(content: &str, enabled: bool) -> String {
+    let val = if enabled { "true" } else { "false" };
+    let mut out = String::with_capacity(content.len() + 32);
+    let mut in_wallpaper = false;
+    let mut wrote = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            if in_wallpaper && !wrote {
+                out.push_str(&format!("engine-enabled = {val}\n"));
+                wrote = true;
+            }
+            in_wallpaper = trimmed == "[wallpaper]";
+        }
+        if in_wallpaper && trimmed.starts_with("engine-enabled") && trimmed.contains('=') {
+            out.push_str(&format!("engine-enabled = {val}\n"));
+            wrote = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if in_wallpaper && !wrote {
+        out.push_str(&format!("engine-enabled = {val}\n"));
+    }
+    out
+}
+
+fn update_wayle_engine_enabled(dotfiles: &Path, enabled: bool) -> bool {
+    let wayle_cfg = dotfiles.join("config/wayle/config.toml");
+    if let Ok(content) = fs::read_to_string(&wayle_cfg) {
+        let updated = replace_wayle_engine_enabled_toml(&content, enabled);
+        if updated != content {
+            return fs::write(&wayle_cfg, updated).is_ok();
+        }
+    }
+    false
 }
 
 fn update_wayle_config_wallpaper(dotfiles: &Path, img_path: &Path) {
@@ -1770,7 +1867,8 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
     let _ = fs::remove_file(&live_state);
     kill_procs_by_name("matugen", SIGTERM);
 
-    // Ensure awww-daemon service is active for static rendering
+    // Re-enable Wayle static wallpaper backend and ensure awww-daemon service is active
+    let engine_re_enabled = update_wayle_engine_enabled(&dotfiles, true);
     run_quiet("systemctl", &["--user", "start", "awww-daemon.service"]);
     if !is_proc_running_by_name("awww-daemon") && command_exists("awww-daemon") {
         let _ = Command::new("awww-daemon")
@@ -1779,6 +1877,11 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
             .stderr(Stdio::null())
             .spawn();
         thread::sleep(Duration::from_millis(200));
+    }
+    if engine_re_enabled
+        && run_quiet("systemctl", &["--user", "is-active", "--quiet", "wayle.service"])
+    {
+        run_quiet("systemctl", &["--user", "restart", "--no-block", "wayle.service"]);
     }
 
     // Persist path in Wayle config.toml
@@ -2840,8 +2943,9 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
             )
             && is_live_req_current(&req_file, &req_token)
         {
-            run_quiet("systemctl", &["--user", "stop", "awww-daemon.service"]);
-            kill_procs_by_name("awww-daemon", SIGKILL);
+            stop_awww_cleanly_for_live(&dotfiles);
+        } else {
+            update_wayle_engine_enabled(&dotfiles, false);
         }
 
         notify(
@@ -2955,8 +3059,9 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
         )
         && is_live_req_current(&req_file, &req_token)
     {
-        run_quiet("systemctl", &["--user", "stop", "awww-daemon.service"]);
-        kill_procs_by_name("awww-daemon", SIGKILL);
+        stop_awww_cleanly_for_live(&dotfiles);
+    } else {
+        update_wayle_engine_enabled(&dotfiles, false);
     }
 
     notify(
@@ -2976,6 +3081,7 @@ pub fn stop_live_wallpaper() -> Result<(), String> {
     stop_live_units_and_procs();
     let _ = fs::remove_file(&state_file);
 
+    update_wayle_engine_enabled(&dotfiles_dir(), true);
     run_quiet("systemctl", &["--user", "start", "awww-daemon.service"]);
 
     // Restore static wallpaper asynchronously via self `--restore-static`
@@ -3341,6 +3447,16 @@ Sink Input #219
         assert!(next.contains("wallpaper = \"/home/user/dotfiles/wallpapers/New.webp\""));
         assert!(next.contains("cycling = false"));
         assert!(!next.contains("/old/path.png"));
+    }
+
+    #[test]
+    fn wayle_engine_enabled_toggles_only_wallpaper_section() {
+        let orig = "[general]\nengine-enabled = true\n[wallpaper]\nengine-enabled = true\ntransition-fps = 144\n[osd]\nenabled = true\n";
+        let off = replace_wayle_engine_enabled_toml(orig, false);
+        assert!(off.contains("[general]\nengine-enabled = true\n"));
+        assert!(off.contains("[wallpaper]\nengine-enabled = false\ntransition-fps = 144\n"));
+        let on = replace_wayle_engine_enabled_toml(&off, true);
+        assert!(on.contains("[wallpaper]\nengine-enabled = true\ntransition-fps = 144\n"));
     }
 
     #[test]

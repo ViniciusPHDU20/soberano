@@ -9,7 +9,7 @@ use std::process;
 
 use crate::engine::{
     apply_external_theme, apply_preset, apply_theme, dotfiles_dir, handle_animations_command,
-    handle_scheme_command, handle_shader_command,
+    handle_scheme_command, handle_shader_command, restore_hud_companion,
 };
 use crate::specs::{resolve_preset, resolve_theme, PRESETS, THEMES};
 use crate::store::{
@@ -37,6 +37,7 @@ fn print_help() {
                                                     Seleciona esquema Matugen e atualiza shaders\n\
            soberano-theme-rs animations [menu|<perfil>|list]\n\
                                                     Seleciona curva de animação Hyprland\n\
+           soberano-theme-rs restore-hud           Restaura o HUD secundário do tema/preset ativo\n\
            soberano-theme-rs list [presets]        Lista temas (oficiais + Loja) ou 26 presets\n\
            soberano-theme-rs -h, --help            Exibe esta ajuda\n\
            soberano-theme-rs -V, --version         Exibe a versão",
@@ -250,6 +251,13 @@ fn main() {
                 let action = args.get(1).map(String::as_str).unwrap_or("menu");
                 if let Err(e) = handle_animations_command(action, &dotfiles_dir()) {
                     eprintln!("Erro ao selecionar animação '{action}': {e}");
+                    process::exit(1);
+                }
+                return;
+            }
+            "restore-hud" | "--restore-hud" => {
+                if let Err(e) = restore_hud_companion(&dotfiles_dir()) {
+                    eprintln!("Erro ao restaurar HUD secundário: {e}");
                     process::exit(1);
                 }
                 return;

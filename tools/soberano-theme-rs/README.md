@@ -16,6 +16,7 @@ soberano-theme-rs store remove <slug>    # Remove tema instalado (~/.local/share
 soberano-theme-rs shader <nome|refresh|off>       # Aplica/atualiza shader GLSL adaptativo
 soberano-theme-rs scheme [nome | list | --no-apply] # Troca esquema Matugen sem jq
 soberano-theme-rs animations [perfil | list]        # Seleciona perfil de animações Hyprland
+soberano-theme-rs restore-hud                       # Restaura o HUD secundário do tema/preset ativo
 ```
 
 ## Pacotes de Tema da Loja (`theme.toml` — Schema v1)
