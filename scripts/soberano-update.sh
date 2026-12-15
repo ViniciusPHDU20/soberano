@@ -17,6 +17,7 @@ BACKGROUND=false
 RESUME=false
 RESUME_FROM=""
 RESUME_CONFLICT=false
+REPAIR_LOCAL=false
 for arg in "$@"; do
     case "$arg" in
         --background|--auto|--silent|--quiet|-q)
@@ -32,8 +33,42 @@ for arg in "$@"; do
         --stash-conflict)
             RESUME_CONFLICT=true
             ;;
+        --repair-local)
+            REPAIR_LOCAL=true
+            ;;
+        --doctor|--repair|--report)
+            if [ -x "$DOTFILES_DIR/scripts/soberano-doctor.sh" ]; then
+                exec bash "$DOTFILES_DIR/scripts/soberano-doctor.sh" "$@"
+            fi
+            ;;
     esac
 done
+
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+UPDATE_LOG="$STATE_DIR/last-update.log"
+PENDING_MARKER="$STATE_DIR/update-pending-from"
+
+log_event() {
+    printf '[%s] %s\n' "$(date -Is)" "$1" >> "$UPDATE_LOG" 2>/dev/null || true
+}
+
+if [ "$RESUME" = false ] && [ "$REPAIR_LOCAL" = false ]; then
+    : > "$UPDATE_LOG" 2>/dev/null || true
+    log_event "start args=($*)"
+fi
+
+on_update_err() {
+    local rc="$?" line="${1:-?}" cmd="${2:-?}"
+    log_event "ERROR rc=${rc} line=${line} cmd=${cmd}"
+    if [ "$IS_TTY" = true ]; then
+        printf ':: [Erro] soberano-update falhou na linha %s (rc=%s). Log: %s\n' "$line" "$rc" "$UPDATE_LOG" >&2
+        printf ':: Dica: rode "soberano-doctor --fix --report" para tentar auto-cura e gerar diagnóstico.\n' >&2
+    elif command -v notify-send >/dev/null 2>&1; then
+        notify-send -u critical -a "Soberano" "Falha no Update (linha ${line})" \
+            "Rode 'soberano-doctor --fix --report' para auto-cura e diagnóstico." 2>/dev/null || true
+    fi
+}
+trap 'on_update_err "$LINENO" "$BASH_COMMAND"' ERR
 
 IS_TTY=false
 if [ -t 1 ]; then
@@ -339,6 +374,7 @@ sync_symlinks_and_units() {
 
     # Ensure CLI & binary symlinks in ~/.local/bin stay current
     ln -sfn "$DOTFILES_DIR/scripts/soberano-update.sh" "$HOME/.local/bin/soberano-update"
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-doctor.sh" "$HOME/.local/bin/soberano-doctor" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-theme.sh" "$HOME/.local/bin/soberano-theme"
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sound-ctl.sh" "$HOME/.local/bin/soberano-sounds" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-power-profile.sh" "$HOME/.local/bin/soberano-power-profile"
@@ -397,6 +433,11 @@ sync_symlinks_and_units() {
     ensure_gtk_and_mime_defaults
 }
 
+if [ "$REPAIR_LOCAL" = true ]; then
+    sync_symlinks_and_units
+    exit 0
+fi
+
 # Single-instance lock (prevents systemd timer / Wayle click / CLI collisions)
 LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/soberano-update.lock"
 exec 9>"$LOCK_FILE"
@@ -454,11 +495,19 @@ if [ "$RESUME" = false ]; then
 
     if [ "$BEHIND" -eq 0 ]; then
         SHORT_LOCAL=$(git rev-parse --short HEAD 2>/dev/null || echo "ok")
+        if [ -f "$PENDING_MARKER" ]; then
+            PEND_FROM="$(tr -d '[:space:]' < "$PENDING_MARKER" 2>/dev/null || true)"
+            log_event "resuming interrupted post_pull from ${PEND_FROM:-HEAD}"
+            RESUME_ARGS=("--resume=${PEND_FROM:-$(git rev-parse HEAD)}")
+            [ "$BACKGROUND" = true ] && RESUME_ARGS+=("--background")
+            exec bash "$SCRIPT_PATH" "${RESUME_ARGS[@]}"
+        fi
         # Auto-recuperação barata e idempotente caso um update anterior tenha sido interrompido
         sync_symlinks_and_units
         run_migrations
         offer_quickshell_retirement
         check_power_helper_notice
+        log_event "up-to-date (${SHORT_LOCAL})"
         notify "Soberano" "✓ Seu sistema já está na versão mais recente (${SHORT_LOCAL})." "low"
         exit 0
     fi
@@ -779,8 +828,10 @@ post_pull() {
     run_migrations
     offer_quickshell_retirement
     check_power_helper_notice
+    rm -f "$PENDING_MARKER"
 
     NEW_REV=$(git rev-parse --short HEAD 2>/dev/null || echo "revisão recente")
+    log_event "post_pull complete (${NEW_REV})"
     if [ "$STASH_CONFLICT" = true ]; then
         local where=""
         [ -n "${EDIT_BACKUP_DIR:-}" ] && where=" Cópia das edições: ${EDIT_BACKUP_DIR}."
@@ -803,9 +854,13 @@ if [ "$RESUME" = true ]; then
     exit 0
 fi
 
+printf '%s\n' "$OLD_HEAD" > "$PENDING_MARKER" 2>/dev/null || true
+log_event "pulling origin/${BRANCH} from ${OLD_HEAD}"
+
 if git -c gc.auto=0 pull --rebase origin "$BRANCH" --quiet 2>/dev/null; then
     NEW_HEAD=$(git rev-parse HEAD)
     CHANGED_FILES=$(git diff --name-only "$OLD_HEAD" "$NEW_HEAD" 2>/dev/null || true)
+    log_event "pulled ${OLD_HEAD} -> ${NEW_HEAD}"
 
     restore_runtime_backups "$CHANGED_FILES"
 
@@ -821,11 +876,13 @@ if git -c gc.auto=0 pull --rebase origin "$BRANCH" --quiet 2>/dev/null; then
     reexec_if_updater_changed "$OLD_HEAD" "$NEW_HEAD"
     post_pull
 else
+    rm -f "$PENDING_MARKER"
     git rebase --abort 2>/dev/null || true
     restore_runtime_backups ""
     if [ "$STASHED" = true ]; then
         git stash pop --quiet 2>/dev/null || true
     fi
+    log_event "rebase failed on origin/${BRANCH}"
     notify "Falha na Sincronização" "Não foi possível aplicar o rebase automático em $DOTFILES_DIR. Verifique git status." "critical"
     exit 1
 fi
