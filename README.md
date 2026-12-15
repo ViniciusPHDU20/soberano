@@ -243,7 +243,7 @@ flowchart LR
 
 ## Como Instalar
 
-### 1. Instalação Rápida (1 comando — Arch Linux, CachyOS & Manjaro)
+### 1. Instalação Rápida (1 comando — Arch Linux & CachyOS)
 Funciona direto no TTY em `bash`, `zsh`, `fish` (shell padrão do CachyOS) e `sh`. O bootstrap valida a tag e o commit publicado no GitHub antes de entregar o controle ao `install.sh` (com TUI interativa `dialog`):
 
 ```bash
