@@ -8,18 +8,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
+const LOCK_EX: i32 = 2;
 
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
+    fn flock(fd: i32, operation: i32) -> i32;
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -283,35 +287,267 @@ pub fn is_live_engine_running() -> bool {
     is_proc_running_by_name("linux-wallpaperengine")
 }
 
-pub fn detect_monitor() -> String {
+pub(crate) fn parse_hyprland_monitors_json(json_bytes: &[u8]) -> Vec<String> {
+    let Ok(monitors) = serde_json::from_slice::<serde_json::Value>(json_bytes) else {
+        return Vec::new();
+    };
+    let Some(arr) = monitors.as_array() else {
+        return Vec::new();
+    };
+
+    let mut focused_name: Option<String> = None;
+    let mut others: Vec<String> = Vec::new();
+
+    for m in arr {
+        if m.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        if let Some(mirror) = m.get("mirrorOf").and_then(|v| v.as_str()) {
+            let trimmed = mirror.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("none") {
+                continue;
+            }
+        }
+        let Some(name) = m.get("name").and_then(|v| v.as_str()).map(str::trim) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        if m.get("focused").and_then(|v| v.as_bool()) == Some(true) && focused_name.is_none() {
+            focused_name = Some(name.to_string());
+        } else if !others.iter().any(|existing| existing == name) {
+            others.push(name.to_string());
+        }
+    }
+
+    let mut result = Vec::with_capacity(others.len() + 1);
+    if let Some(f) = focused_name {
+        others.retain(|o| o != &f);
+        result.push(f);
+    }
+    result.extend(others);
+    result
+}
+
+pub fn detect_monitors() -> Vec<String> {
     if let Ok(out) = Command::new("hyprctl").args(["monitors", "-j"]).output() {
         if out.status.success() {
-            if let Ok(monitors) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                if let Some(arr) = monitors.as_array() {
-                    if let Some(focused) = arr
-                        .iter()
-                        .find(|m| m.get("focused").and_then(|v| v.as_bool()) == Some(true))
-                        .and_then(|m| m.get("name"))
-                        .and_then(|v| v.as_str())
-                    {
-                        if !focused.is_empty() {
-                            return focused.to_string();
-                        }
-                    }
-                    if let Some(first) = arr
-                        .first()
-                        .and_then(|m| m.get("name"))
-                        .and_then(|v| v.as_str())
-                    {
-                        if !first.is_empty() {
-                            return first.to_string();
-                        }
+            let parsed = parse_hyprland_monitors_json(&out.stdout);
+            if !parsed.is_empty() {
+                return parsed;
+            }
+        }
+    }
+    vec!["DP-1".to_string()]
+}
+
+pub(crate) fn parse_hyprland_layers_has_namespace(json_bytes: &[u8], namespace: &str) -> bool {
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(json_bytes) else {
+        return false;
+    };
+    let Some(monitors_map) = root.as_object() else {
+        return false;
+    };
+    for mon_val in monitors_map.values() {
+        let Some(levels) = mon_val.get("levels").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        for entries in levels.values() {
+            let Some(arr) = entries.as_array() else {
+                continue;
+            };
+            for layer in arr {
+                if let Some(ns) = layer.get("namespace").and_then(|v| v.as_str()) {
+                    if ns == namespace || ns.starts_with(namespace) {
+                        return true;
                     }
                 }
             }
         }
     }
-    "DP-1".to_string()
+    false
+}
+
+fn hyprland_has_layer_namespace(namespace: &str) -> bool {
+    let Ok(out) = Command::new("hyprctl").args(["layers", "-j"]).output() else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    parse_hyprland_layers_has_namespace(&out.stdout, namespace)
+}
+
+fn wait_for_live_layer_ready(
+    namespace: &str,
+    expected_proc: &str,
+    max_wait: Duration,
+    req_file: &Path,
+    req_token: &str,
+) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < max_wait {
+        if !is_live_req_current(req_file, req_token) {
+            return false;
+        }
+        if hyprland_has_layer_namespace(namespace) {
+            // Brief settle so the first EGL/video frame commits before awww-daemon exits
+            thread::sleep(Duration::from_millis(120));
+            return true;
+        }
+        if start.elapsed() >= Duration::from_millis(250) && !is_proc_running_by_name(expected_proc) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    is_proc_running_by_name(expected_proc)
+}
+
+fn resolve_runtime_dir() -> PathBuf {
+    if let Ok(dir) = env::var("XDG_RUNTIME_DIR") {
+        let p = PathBuf::from(dir);
+        if p.is_dir() {
+            return p;
+        }
+    }
+    if let Ok(meta) = fs::metadata("/proc/self") {
+        let cand = PathBuf::from(format!("/run/user/{}", meta.uid()));
+        if cand.is_dir() {
+            return cand;
+        }
+    }
+    PathBuf::from("/tmp")
+}
+
+fn discover_active_hyprland_signature(runtime_dir: &Path) -> Option<String> {
+    let hypr_dir = runtime_dir.join("hypr");
+    if let Ok(sig) = env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+        let trimmed = sig.trim();
+        if !trimmed.is_empty() && hypr_dir.join(trimmed).join(".socket.sock").exists() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let entries = fs::read_dir(&hypr_dir).ok()?;
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let sock = entry.path().join(".socket.sock");
+            if !sock.exists() {
+                return None;
+            }
+            let mtime = fs::metadata(&sock)
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            let name = entry.file_name().to_str()?.to_string();
+            Some((mtime, name))
+        })
+        .max_by_key(|(mtime, _)| *mtime)
+        .map(|(_, name)| name)
+}
+
+fn discover_wayland_display(runtime_dir: &Path) -> Option<String> {
+    if let Ok(disp) = env::var("WAYLAND_DISPLAY") {
+        let trimmed = disp.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let entries = fs::read_dir(runtime_dir).ok()?;
+    let mut socks: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if name.starts_with("wayland-") && !name.ends_with(".lock") {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    socks.sort();
+    socks.into_iter().next()
+}
+
+/// Collects fresh Wayland / Hyprland / Audio / D-Bus `--setenv=K=V` arguments for
+/// `systemd-run --user`, ensuring Hyprland IPC global mouse tracking, PipeWire FFT
+/// loopback capture, and MPRIS media integration never inherit stale session env.
+fn collect_systemd_env_args() -> Vec<String> {
+    let runtime_dir = resolve_runtime_dir();
+    let mut env_args = Vec::with_capacity(8);
+
+    env_args.push(format!("--setenv=XDG_RUNTIME_DIR={}", runtime_dir.display()));
+
+    if let Some(wl) = discover_wayland_display(&runtime_dir) {
+        env_args.push(format!("--setenv=WAYLAND_DISPLAY={wl}"));
+    }
+    if let Some(sig) = discover_active_hyprland_signature(&runtime_dir) {
+        env_args.push(format!("--setenv=HYPRLAND_INSTANCE_SIGNATURE={sig}"));
+        let desktop = env::var("XDG_CURRENT_DESKTOP")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Hyprland".to_string());
+        env_args.push(format!("--setenv=XDG_CURRENT_DESKTOP={desktop}"));
+    } else if let Ok(desktop) = env::var("XDG_CURRENT_DESKTOP") {
+        if !desktop.trim().is_empty() {
+            env_args.push(format!("--setenv=XDG_CURRENT_DESKTOP={desktop}"));
+        }
+    }
+
+    for key in [
+        "DBUS_SESSION_BUS_ADDRESS",
+        "PULSE_SERVER",
+        "PIPEWIRE_RUNTIME_DIR",
+        "DISPLAY",
+    ] {
+        if let Ok(val) = env::var(key) {
+            if !val.trim().is_empty() {
+                env_args.push(format!("--setenv={key}={val}"));
+            }
+        }
+    }
+
+    env_args
+}
+
+struct LiveTransitionLock {
+    _file: fs::File,
+}
+
+fn next_req_token(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{prefix}:{}:{nanos}", std::process::id())
+}
+
+fn live_req_file(cache: &Path) -> PathBuf {
+    cache.join("soberano_livewallpaper.req")
+}
+
+fn is_live_req_current(req_file: &Path, expected_token: &str) -> bool {
+    fs::read_to_string(req_file)
+        .ok()
+        .map(|s| s.trim() == expected_token)
+        .unwrap_or(false)
+}
+
+fn acquire_live_transition_lock(cache: &Path) -> Option<LiveTransitionLock> {
+    let _ = fs::create_dir_all(cache);
+    let lock_path = cache.join("soberano_livewallpaper.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)
+        .ok()?;
+    let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
+    if rc == 0 {
+        Some(LiveTransitionLock { _file: file })
+    } else {
+        None
+    }
 }
 
 pub fn replace_wayle_wallpaper_toml(content: &str, img_path: &str) -> String {
@@ -415,46 +651,100 @@ pub fn set_live_mute(mute: bool) {
     set_runtime_mute(mute);
 }
 
-pub fn find_workshop_dirs() -> Vec<PathBuf> {
-    let home = home_dir();
-    let mut dirs = Vec::new();
-
-    // 1. Default Steam library
-    let default_ws = home.join(".local/share/Steam/steamapps/workshop/content/431960");
-    if default_ws.is_dir() {
-        dirs.push(default_ws);
-    }
-
-    // 2. Secondary Steam libraries from libraryfolders.vdf
-    let vdf_candidates = [
-        home.join(".local/share/Steam/steamapps/libraryfolders.vdf"),
-        home.join(".steam/steam/steamapps/libraryfolders.vdf"),
-    ];
-    for vdf in &vdf_candidates {
-        if let Ok(content) = fs::read_to_string(vdf) {
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with("\"path\"") {
-                    let parts: Vec<&str> = trimmed.split('"').collect();
-                    if parts.len() >= 4 {
-                        let ws = PathBuf::from(parts[3]).join("steamapps/workshop/content/431960");
-                        if ws.is_dir() && !dirs.contains(&ws) {
-                            dirs.push(ws);
+pub(crate) fn parse_libraryfolders_vdf_paths(content: &str) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for line in content.lines() {
+        let mut iter = line.split('"');
+        let _prefix = iter.next();
+        while let Some(key) = iter.next() {
+            let Some(sep) = iter.next() else {
+                break;
+            };
+            if key.eq_ignore_ascii_case("path") && sep.trim().is_empty() {
+                if let Some(val) = iter.next() {
+                    let raw = val.replace("\\\\", "/");
+                    if !raw.is_empty() {
+                        let p = PathBuf::from(raw);
+                        if !roots.contains(&p) {
+                            roots.push(p);
                         }
                     }
+                    // Consume trailing delimiter outside quotes before next key
+                    let _ = iter.next();
+                }
+            }
+        }
+    }
+    roots
+}
+
+fn find_steam_library_roots() -> Vec<PathBuf> {
+    let home = home_dir();
+    let mut roots = Vec::new();
+    let base_candidates = [
+        home.join(".local/share/Steam"),
+        home.join(".steam/steam"),
+        home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+    ];
+
+    for cand in &base_candidates {
+        if cand.is_dir() && !roots.contains(cand) {
+            roots.push(cand.clone());
+        }
+    }
+
+    for base in &base_candidates {
+        let vdf = base.join("steamapps/libraryfolders.vdf");
+        if let Ok(content) = fs::read_to_string(&vdf) {
+            for lib in parse_libraryfolders_vdf_paths(&content) {
+                if lib.is_dir() && !roots.contains(&lib) {
+                    roots.push(lib);
                 }
             }
         }
     }
 
-    // 3. User custom live wallpaper directory
+    roots
+}
+
+pub fn find_steam_assets_dir() -> Option<PathBuf> {
+    for root in find_steam_library_roots() {
+        let cand = root.join("steamapps/common/wallpaper_engine/assets");
+        if cand.is_dir() {
+            return Some(cand);
+        }
+    }
+    for sys in [
+        Path::new("/usr/share/linux-wallpaperengine/assets"),
+        Path::new("/opt/linux-wallpaperengine/assets"),
+    ] {
+        if sys.is_dir() {
+            return Some(sys.to_path_buf());
+        }
+    }
+    None
+}
+
+pub fn find_workshop_dirs() -> Vec<PathBuf> {
+    let home = home_dir();
+    let mut dirs = Vec::new();
+
+    // 1. Default & secondary Steam libraries (native + Flatpak + libraryfolders.vdf)
+    for root in find_steam_library_roots() {
+        let ws = root.join("steamapps/workshop/content/431960");
+        if ws.is_dir() && !dirs.contains(&ws) {
+            dirs.push(ws);
+        }
+    }
+
+    // 2. User custom live wallpaper directory
     let user_live = home.join("wallpapers/live");
     let _ = fs::create_dir_all(&user_live);
     if user_live.is_dir() && !dirs.contains(&user_live) {
         dirs.push(user_live);
     }
 
-    // 4. Wallpaper Animator custom/downloaded directories (if present)
+    // 3. Wallpaper Animator custom/downloaded directories (if present)
     let wa_dirs = [
         home.join(".local/share/wallpaper-animator/wallpapers"),
         home.join(".local/share/wallpaper-animator/downloads"),
@@ -469,20 +759,71 @@ pub fn find_workshop_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+fn systemd_unit_needs_cleanup(unit: &str) -> bool {
+    let Ok(out) = Command::new("systemctl")
+        .args(["--user", "is-active", unit])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    let state = String::from_utf8_lossy(&out.stdout);
+    let trimmed = state.trim();
+    !matches!(trimmed, "inactive" | "")
+}
+
 fn stop_live_units_and_procs() {
-    run_quiet("systemctl", &["--user", "stop", "soberano-wallpaper-watcher"]);
-    run_quiet(
-        "systemctl",
-        &["--user", "reset-failed", "soberano-wallpaper-watcher"],
-    );
-    kill_watcher_procs();
-    run_quiet("systemctl", &["--user", "stop", "soberano-livewallpaper"]);
-    run_quiet(
-        "systemctl",
-        &["--user", "reset-failed", "soberano-livewallpaper"],
-    );
-    kill_procs_by_name("linux-wallpaperengine", SIGKILL);
-    kill_procs_by_name("mpvpaper", SIGTERM);
+    let watcher_alive = !find_matching_pids(|argv| {
+        argv0_basename(argv).starts_with("soberano-wallpaper-watcher")
+    })
+    .is_empty();
+    let watcher_unit = systemd_unit_needs_cleanup("soberano-wallpaper-watcher");
+    if watcher_alive {
+        kill_watcher_procs();
+    }
+    if watcher_unit {
+        run_quiet("systemctl", &["--user", "stop", "soberano-wallpaper-watcher"]);
+        run_quiet(
+            "systemctl",
+            &["--user", "reset-failed", "soberano-wallpaper-watcher"],
+        );
+    }
+
+    let lwe_alive = is_proc_running_by_name("linux-wallpaperengine");
+    let mpv_alive = is_proc_running_by_name("mpvpaper");
+    let live_unit = systemd_unit_needs_cleanup("soberano-livewallpaper");
+
+    if lwe_alive || mpv_alive {
+        // Send SIGTERM first so EGL/PipeWire/CEF release resources cleanly, then bound wait to 300ms
+        if lwe_alive {
+            kill_procs_by_name("linux-wallpaperengine", SIGTERM);
+        }
+        if mpv_alive {
+            kill_procs_by_name("mpvpaper", SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < deadline
+            && (is_proc_running_by_name("linux-wallpaperengine")
+                || is_proc_running_by_name("mpvpaper"))
+        {
+            thread::sleep(Duration::from_millis(25));
+        }
+        if is_proc_running_by_name("linux-wallpaperengine") {
+            kill_procs_by_name("linux-wallpaperengine", SIGKILL);
+        }
+        if is_proc_running_by_name("mpvpaper") {
+            kill_procs_by_name("mpvpaper", SIGKILL);
+        }
+    }
+
+    if live_unit {
+        run_quiet("systemctl", &["--user", "stop", "soberano-livewallpaper"]);
+        run_quiet(
+            "systemctl",
+            &["--user", "reset-failed", "soberano-livewallpaper"],
+        );
+    }
 }
 
 fn refresh_adaptive_shader(dotfiles: &Path) {
@@ -510,6 +851,8 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
 
     let img_str = img.to_string_lossy().into_owned();
     atomic_write_string(&state_file, &format!("{img_str}\n"));
+    // Supersede any in-flight live wallpaper transition so it does not stop awww-daemon
+    atomic_write_string(&live_req_file(&cache), &format!("{}\n", next_req_token("static")));
 
     // Terminate any previous live wallpaper engines and matugen
     stop_live_units_and_procs();
@@ -628,7 +971,6 @@ fn random_index(len: usize) -> usize {
     }
     let mut buf = [0u8; 8];
     if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        use std::io::Read;
         if f.read_exact(&mut buf).is_ok() {
             return (u64::from_le_bytes(buf) as usize) % len;
         }
@@ -1033,57 +1375,81 @@ fn extract_gif_midframe(gif: &Path, out_png: &Path) -> bool {
     false
 }
 
-fn extract_scene_screenshot(target: &Path, out_png: &Path) -> bool {
-    if !is_live_engine_installed() || !target.is_dir() {
-        return false;
-    }
-    let has_scene = target.join("scene.pkg").is_file()
-        || target.join("gifscene.pkg").is_file()
-        || target.join("project.json").is_file();
-    if !has_scene {
-        return false;
-    }
-    if let Some(p) = out_png.parent() {
-        let _ = fs::create_dir_all(p);
-    }
-    let _ = fs::remove_file(out_png);
-    let out_s = out_png.to_string_lossy().into_owned();
-    let tgt_s = target.to_string_lossy().into_owned();
-    if run_quiet(
-        "timeout",
-        &[
-            "8",
-            "linux-wallpaperengine",
-            "--silent",
-            "--screenshot",
-            &out_s,
-            "--screenshot-delay",
-            "25",
-            &tgt_s,
-        ],
-    ) && is_frame_usable(out_png)
-    {
-        return true;
-    }
-    let _ = fs::remove_file(out_png);
-    false
+fn cached_palette_frame_path(cache: &Path, item_id: &str) -> PathBuf {
+    let safe_id: String = item_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    cache
+        .join("soberano_thumbnails")
+        .join(format!("palette_{safe_id}.png"))
 }
 
-fn resolve_live_palette_image(
+pub(crate) fn is_png_complete(path: &Path) -> bool {
+    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    const PNG_IEND: [u8; 12] = [
+        0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < (PNG_SIG.len() + PNG_IEND.len()) as u64 {
+        return false;
+    }
+    let mut head = [0u8; 8];
+    if f.read_exact(&mut head).is_err() || head != PNG_SIG {
+        return false;
+    }
+    let mut tail = [0u8; 12];
+    if f.seek(SeekFrom::End(-(PNG_IEND.len() as i64))).is_err()
+        || f.read_exact(&mut tail).is_err()
+    {
+        return false;
+    }
+    tail == PNG_IEND
+}
+
+pub(crate) fn is_live_target_current(state_file: &Path, expected_target: &str) -> bool {
+    fs::read_to_string(state_file)
+        .ok()
+        .map(|s| s.trim() == expected_target)
+        .unwrap_or(false)
+}
+
+fn find_project_static_image(target: &Path) -> Option<PathBuf> {
+    if !target.is_dir() {
+        return None;
+    }
+    let rel = read_json_string_field(&target.join("project.json"), "file")?;
+    let cand = target.join(rel);
+    if cand.is_file() && is_static_image_ext(&cand) && is_frame_usable(&cand) {
+        Some(cand)
+    } else {
+        None
+    }
+}
+
+/// Resolves a representative palette image for a live wallpaper WITHOUT ever spawning
+/// a secondary `linux-wallpaperengine` window. Scene framebuffer screenshots are taken
+/// silently by the real `--screen-root` background instance itself.
+fn resolve_live_palette_image_offline(
     target: &Path,
     wa_video: Option<&Path>,
     item_id: &str,
     cache: &Path,
 ) -> Option<PathBuf> {
-    let safe_id: String = item_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    let cached_frame = cache
-        .join("soberano_thumbnails")
-        .join(format!("palette_{safe_id}.png"));
+    let cached_frame = cached_palette_frame_path(cache, item_id);
 
-    // 1. Reuse already-verified extracted real frame
+    // 1. Reuse already-verified extracted real frame (from ffmpeg or background --screenshot)
     if cached_frame.is_file() && is_frame_usable(&cached_frame) {
         return Some(cached_frame);
     }
@@ -1096,21 +1462,11 @@ fn resolve_live_palette_image(
     }
 
     // 3. Static full-res image declared in project.json ("file": "bg.jpg")
-    if target.is_dir() {
-        if let Some(rel) = read_json_string_field(&target.join("project.json"), "file") {
-            let cand = target.join(rel);
-            if cand.is_file() && is_static_image_ext(&cand) && is_frame_usable(&cand) {
-                return Some(cand);
-            }
-        }
+    if let Some(img) = find_project_static_image(target) {
+        return Some(img);
     }
 
-    // 4. Rendered real screenshot for Wallpaper Engine scene.pkg / gifscene.pkg
-    if extract_scene_screenshot(target, &cached_frame) {
-        return Some(cached_frame);
-    }
-
-    // 5. High-res static preview images (skipping animated GIFs)
+    // 4. High-res static preview images (skipping animated GIFs)
     let hires_preview = cache
         .join("soberano_thumbnails")
         .join(format!("hires_{item_id}.jpg"));
@@ -1118,20 +1474,32 @@ fn resolve_live_palette_image(
         return Some(hires_preview);
     }
     if target.is_dir() {
-        for cand in ["thumb.jpg", "image.png", "preview.jpg", "preview.png", "preview.webp"] {
+        for cand in [
+            "thumb.jpg",
+            "image.png",
+            "preview.jpg",
+            "preview.png",
+            "preview.webp",
+        ] {
             let p = target.join(cand);
             if p.is_file() && is_frame_usable(&p) {
                 return Some(p);
             }
         }
-        // 6. Last resort: extract representative non-black mid-frame from preview.gif (never pass raw GIF!)
+        // 5. Last resort: extract representative non-black mid-frame from preview.gif (never pass raw GIF!)
         let gif = target.join("preview.gif");
         if gif.is_file() && extract_gif_midframe(&gif, &cached_frame) {
             return Some(cached_frame);
         }
     } else if target.is_file() {
         let parent = target.parent().unwrap_or_else(|| Path::new("/"));
-        for cand in ["thumb.jpg", "image.png", "preview.jpg", "preview.png", "preview.webp"] {
+        for cand in [
+            "thumb.jpg",
+            "image.png",
+            "preview.jpg",
+            "preview.png",
+            "preview.webp",
+        ] {
             let p = parent.join(cand);
             if p.is_file() && is_frame_usable(&p) {
                 return Some(p);
@@ -1142,6 +1510,268 @@ fn resolve_live_palette_image(
         }
     }
     None
+}
+
+fn wait_for_background_screenshot(
+    cached_frame: &Path,
+    state_file: &Path,
+    expected_target: &str,
+) -> Option<PathBuf> {
+    let mut last_len: Option<u64> = None;
+    let mut stable_ticks: u8 = 0;
+
+    // Poll up to ~6 seconds for linux-wallpaperengine's detached screenshot thread to finish
+    for _ in 0..40 {
+        if !is_live_target_current(state_file, expected_target) {
+            return None;
+        }
+        if let Ok(meta) = fs::metadata(cached_frame) {
+            let len = meta.len();
+            if len >= 32 {
+                let complete = is_png_complete(cached_frame);
+                if complete || last_len == Some(len) {
+                    stable_ticks = stable_ticks.saturating_add(1);
+                    if complete || stable_ticks >= 2 {
+                        if is_frame_usable(cached_frame) {
+                            return Some(cached_frame.to_path_buf());
+                        }
+                        // Screenshot finished cleanly but captured a black/faded frame: discard & fall back
+                        let _ = fs::remove_file(cached_frame);
+                        return None;
+                    }
+                } else {
+                    stable_ticks = 0;
+                }
+                last_len = Some(len);
+            }
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    None
+}
+
+pub fn sync_live_palette_async(
+    target_str: &str,
+    cached_frame: &Path,
+    wait_screenshot: bool,
+) -> Result<(), String> {
+    let dotfiles = dotfiles_dir();
+    let cache = dirs_or_home_cache();
+    let state_file = cache.join("soberano_livewallpaper.state");
+    let scheme_file = cache.join("soberano_matugen_scheme.txt");
+    let contrast_file = cache.join("soberano_matugen_contrast.txt");
+
+    if !is_live_target_current(&state_file, target_str) {
+        return Ok(());
+    }
+
+    let target = resolve_live_target(target_str);
+    let wa_video = detect_wa_video(&target);
+    let item_id = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("live");
+
+    let mut palette_img = if wait_screenshot {
+        wait_for_background_screenshot(cached_frame, &state_file, target_str)
+    } else {
+        None
+    };
+
+    if !is_live_target_current(&state_file, target_str) {
+        return Ok(());
+    }
+
+    if palette_img.is_none() {
+        palette_img =
+            resolve_live_palette_image_offline(&target, wa_video.as_deref(), item_id, &cache);
+    }
+
+    let Some(prev) = palette_img else {
+        return Ok(());
+    };
+    if !prev.is_file() || !is_live_target_current(&state_file, target_str) {
+        return Ok(());
+    }
+
+    let scheme = fs::read_to_string(&scheme_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "vibrant".to_string());
+    let contrast = fs::read_to_string(&contrast_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "0.0".to_string());
+    let scheme_arg = format!("scheme-{scheme}");
+
+    if matugen_would_fallback_black(&prev, &scheme_arg, &contrast) {
+        return Ok(());
+    }
+    if !is_live_target_current(&state_file, target_str) {
+        return Ok(());
+    }
+
+    kill_procs_by_name("matugen", SIGTERM);
+    let prev_str = prev.to_string_lossy().into_owned();
+    run_quiet(
+        "matugen",
+        &[
+            "image",
+            &prev_str,
+            "--source-color-index",
+            "0",
+            "-t",
+            &scheme_arg,
+            "-m",
+            "dark",
+            "--prefer",
+            "dominant",
+            "--contrast",
+            &contrast,
+        ],
+    );
+    update_wayle_config_wallpaper(&dotfiles, &prev);
+    run_quiet("timeout", &["2", "wayle", "wallpaper", "set", &prev_str]);
+    refresh_adaptive_shader(&dotfiles);
+    Ok(())
+}
+
+fn spawn_detached_palette_sync(target_str: &str, cached_frame: &Path, wait_screenshot: bool) {
+    let wait_flag = if wait_screenshot { "1" } else { "0" };
+    if let Ok(exe) = env::current_exe() {
+        let _ = Command::new(exe)
+            .args([
+                "--sync-live-palette",
+                target_str,
+                &cached_frame.to_string_lossy(),
+                wait_flag,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+}
+
+pub(crate) fn sanitize_scaling(scaling: &str) -> &str {
+    match scaling.trim() {
+        "fill" | "fit" | "stretch" | "default" => scaling.trim(),
+        _ => "fill",
+    }
+}
+
+pub(crate) struct LweLaunchSpec<'a> {
+    pub monitors: &'a [String],
+    pub target: &'a str,
+    pub cfg: &'a LiveWallpaperConfig,
+    pub assets_dir: Option<&'a Path>,
+    pub screenshot_out: Option<&'a Path>,
+    pub screenshot_delay: u32,
+}
+
+/// Builds canonical `linux-wallpaperengine` CLI arguments.
+///
+/// Key compatibility guarantees:
+/// - Uses explicit `--screen-root <mon> --bg <target> --scaling <mode> --clamp border`
+///   for every active monitor (no bare positional arg -> never opens a preview window).
+/// - Passes `--assets-dir` when Steam Wallpaper Engine shared assets are discovered.
+/// - Emits ZERO blind `--set-property` overrides so every Workshop scene/web/video item
+///   preserves its author-authored defaults, sliders, combos, rain, X-ray, and mouse trails.
+/// - Uses only native engine kill-switches (`--no-audio-processing`, `--disable-mouse`,
+///   `--disable-parallax`, `--disable-particles`) when the corresponding toggle is off.
+pub(crate) fn build_lwe_args(spec: &LweLaunchSpec<'_>) -> Vec<String> {
+    let mut args = Vec::with_capacity(28);
+    let scaling = sanitize_scaling(&spec.cfg.scaling);
+
+    let fallback_mon = ["DP-1".to_string()];
+    let monitors: &[String] = if spec.monitors.is_empty() {
+        &fallback_mon
+    } else {
+        spec.monitors
+    };
+
+    for mon in monitors {
+        args.push("--screen-root".to_string());
+        args.push(mon.clone());
+        args.push("--bg".to_string());
+        args.push(spec.target.to_string());
+        args.push("--scaling".to_string());
+        args.push(scaling.to_string());
+        args.push("--clamp".to_string());
+        args.push("border".to_string());
+    }
+
+    args.push("--layer".to_string());
+    args.push("background".to_string());
+    args.push("--fps".to_string());
+    args.push(spec.cfg.fps.clamp(15, 360).to_string());
+
+    if let Some(assets) = spec.assets_dir {
+        args.push("--assets-dir".to_string());
+        args.push(assets.to_string_lossy().into_owned());
+    }
+
+    if spec.cfg.silent {
+        args.push("--silent".to_string());
+    } else {
+        args.push("--volume".to_string());
+        args.push(map_perceptual_volume(spec.cfg.volume).to_string());
+    }
+
+    // Dynamic workspace/focus auto-mute is handled by soberano-wallpaper-watcher-rs
+    // so Discord / browser / CAVA loopback never silently mute wallpaper audio.
+    args.push("--noautomute".to_string());
+
+    if !spec.cfg.audio_processing {
+        args.push("--no-audio-processing".to_string());
+    }
+
+    if spec.cfg.fullscreen_pause {
+        args.push("--fullscreen-pause-only-active".to_string());
+    } else {
+        args.push("--no-fullscreen-pause".to_string());
+    }
+
+    if !spec.cfg.mouse_interaction {
+        args.push("--disable-mouse".to_string());
+    }
+    if !spec.cfg.parallax {
+        args.push("--disable-parallax".to_string());
+    }
+    if !spec.cfg.particles {
+        args.push("--disable-particles".to_string());
+    }
+
+    if let Some(shot) = spec.screenshot_out {
+        args.push("--screenshot".to_string());
+        args.push(shot.to_string_lossy().into_owned());
+        args.push("--screenshot-delay".to_string());
+        args.push(spec.screenshot_delay.max(5).to_string());
+    }
+
+    args
+}
+
+fn spawn_systemd_transient_unit(unit: &str, env_args: &[String], program_and_args: &[String]) -> bool {
+    let mut cmd_args = Vec::with_capacity(6 + env_args.len() + program_and_args.len());
+    cmd_args.push("--user".to_string());
+    cmd_args.push("--collect".to_string());
+    cmd_args.push("-p".to_string());
+    cmd_args.push("TimeoutStopSec=2".to_string());
+    cmd_args.push(format!("--unit={unit}"));
+    cmd_args.extend(env_args.iter().cloned());
+    cmd_args.extend(program_and_args.iter().cloned());
+
+    let refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
+    if run_quiet("systemd-run", &refs) {
+        return true;
+    }
+    // Recover once if a leftover transient unit existed in systemd state
+    run_quiet("systemctl", &["--user", "stop", unit]);
+    run_quiet("systemctl", &["--user", "reset-failed", unit]);
+    run_quiet("systemd-run", &refs)
 }
 
 pub fn restore_wallpaper_smart() -> Result<(), String> {
@@ -1162,6 +1792,10 @@ pub fn restore_wallpaper_smart() -> Result<(), String> {
 }
 
 pub fn apply_live_wallpaper(target_arg: &str) -> Result<(), String> {
+    apply_live_wallpaper_with_opts(target_arg, false)
+}
+
+fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> Result<(), String> {
     let target = resolve_live_target(target_arg);
     let wa_video = detect_wa_video(&target);
 
@@ -1185,26 +1819,36 @@ pub fn apply_live_wallpaper(target_arg: &str) -> Result<(), String> {
         return Err(format!("Caminho ou ID inválido: {}", target.display()));
     }
 
-    let cfg = load_live_config();
-    let mon = detect_monitor();
     let dotfiles = dotfiles_dir();
     let cache = dirs_or_home_cache();
     let state_file = cache.join("soberano_livewallpaper.state");
-    let scheme_file = cache.join("soberano_matugen_scheme.txt");
-    let contrast_file = cache.join("soberano_matugen_contrast.txt");
+    let req_file = live_req_file(&cache);
+    let req_token = next_req_token("live");
+    atomic_write_string(&req_file, &format!("{req_token}\n"));
 
-    // 1. Cleanly terminate any running live wallpaper and suspend awww-daemon
-    stop_live_units_and_procs();
-    run_quiet("systemctl", &["--user", "stop", "awww-daemon.service"]);
-    kill_procs_by_name("awww-daemon", SIGKILL);
+    // Serialize overlapping clicks (A -> B -> C) so systemd unit transitions never race
+    let _guard = acquire_live_transition_lock(&cache);
+    if !is_live_req_current(&req_file, &req_token) {
+        return Ok(());
+    }
 
-    // 2. Extract real representative frame for palette & title (never raw black-frame preview.gif)
+    let cfg = load_live_config();
+    let monitors = detect_monitors();
+    let mon_label = if monitors.len() > 1 {
+        format!("{} monitores", monitors.len())
+    } else {
+        monitors
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "DP-1".to_string())
+    };
+    let env_args = collect_systemd_env_args();
+    let had_awww = is_proc_running_by_name("awww-daemon");
+
     let item_id = target
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("live");
-    let palette_img = resolve_live_palette_image(&target, wa_video.as_deref(), item_id, &cache);
-
     let mut title = item_id.to_string();
     if target.is_dir() {
         if let Some(t) = read_json_string_field(&target.join("project.json"), "title")
@@ -1218,49 +1862,16 @@ pub fn apply_live_wallpaper(target_arg: &str) -> Result<(), String> {
         }
     }
 
-    if let Some(ref prev) = palette_img {
-        if prev.is_file() {
-            let scheme = fs::read_to_string(&scheme_file)
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "vibrant".to_string());
-            let contrast = fs::read_to_string(&contrast_file)
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "0.0".to_string());
-            let scheme_arg = format!("scheme-{scheme}");
-            if !matugen_would_fallback_black(prev, &scheme_arg, &contrast) {
-                kill_procs_by_name("matugen", SIGTERM);
-                let prev_str = prev.to_string_lossy().into_owned();
-                run_quiet(
-                    "matugen",
-                    &[
-                        "image",
-                        &prev_str,
-                        "--source-color-index",
-                        "0",
-                        "-t",
-                        &scheme_arg,
-                        "-m",
-                        "dark",
-                        "--prefer",
-                        "dominant",
-                        "--contrast",
-                        &contrast,
-                    ],
-                );
-                update_wayle_config_wallpaper(&dotfiles, prev);
-                run_quiet("timeout", &["2", "wayle", "wallpaper", "set", &prev_str]);
-                refresh_adaptive_shader(&dotfiles);
-            }
-        }
+    let target_str = target.to_string_lossy().into_owned();
+    let cached_frame = cached_palette_frame_path(&cache, item_id);
+
+    // 1. Stop previous live wallpaper ONLY (keep awww-daemon alive during handoff to avoid black flash)
+    stop_live_units_and_procs();
+    if !is_live_req_current(&req_file, &req_token) {
+        return Ok(());
     }
 
-    let target_str = target.to_string_lossy().into_owned();
-
-    // 3. Standalone video / Wallpaper Animator folder -> mpvpaper
+    // 2. Standalone video / Wallpaper Animator folder -> mpvpaper
     if let Some(video_file) = wa_video {
         let mut mpvpaper_cmd = "mpvpaper".to_string();
         if !command_exists("mpvpaper") {
@@ -1275,133 +1886,131 @@ pub fn apply_live_wallpaper(target_arg: &str) -> Result<(), String> {
         } else {
             format!("loop volume={}", map_perceptual_volume(cfg.volume))
         };
+        let mpv_output = if monitors.len() > 1 {
+            "ALL".to_string()
+        } else {
+            monitors
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "DP-1".to_string())
+        };
         let vid_str = video_file.to_string_lossy().into_owned();
-        run_quiet(
-            "systemd-run",
-            &[
-                "--user",
-                "--unit=soberano-livewallpaper",
-                &mpvpaper_cmd,
-                "-p",
-                "-o",
-                &audio_opts,
-                &mon,
-                &vid_str,
-            ],
-        );
+        let prog = vec![
+            mpvpaper_cmd,
+            "-p".to_string(),
+            "-o".to_string(),
+            audio_opts,
+            mpv_output,
+            vid_str,
+        ];
+        spawn_systemd_transient_unit("soberano-livewallpaper", &env_args, &prog);
         atomic_write_string(&state_file, &format!("{target_str}\n"));
+
+        if !skip_palette_sync {
+            spawn_detached_palette_sync(&target_str, &cached_frame, false);
+        }
+
+        if had_awww
+            && wait_for_live_layer_ready(
+                "mpvpaper",
+                "mpvpaper",
+                Duration::from_millis(1600),
+                &req_file,
+                &req_token,
+            )
+            && is_live_req_current(&req_file, &req_token)
+        {
+            run_quiet("systemctl", &["--user", "stop", "awww-daemon.service"]);
+            kill_procs_by_name("awww-daemon", SIGKILL);
+        }
+
         notify(
             "normal",
             "Soberano Wallpapers",
             "🎬 Live Wallpaper IA Ativo",
-            &format!("{title} ({mon} • mpvpaper • Vol: {}%)", cfg.volume),
+            &format!("{title} ({mon_label} • mpvpaper • Vol: {}%)", cfg.volume),
         );
         return Ok(());
     }
 
-    // 4. Assemble linux-wallpaperengine flags
-    let fps_str = cfg.fps.to_string();
-    let eff_vol_str = map_perceptual_volume(cfg.volume).to_string();
-    let mut cmd_args: Vec<&str> = vec![
-        "--user",
-        "--unit=soberano-livewallpaper",
-        "linux-wallpaperengine",
-        "--screen-root",
-        &mon,
-        "--fps",
-        &fps_str,
-        "--scaling",
-        &cfg.scaling,
-        "--clamp",
-        "border",
-        "--layer",
-        "background",
-    ];
+    // 3. Determine whether the real background linux-wallpaperengine instance should silently
+    //    capture a real framebuffer screenshot (only for scene/web items without a cached frame)
+    let has_cached = cached_frame.is_file() && is_frame_usable(&cached_frame);
+    let has_video = find_live_video_source(&target, None).is_some();
+    let has_static_file = find_project_static_image(&target).is_some();
+    let need_engine_screenshot = !skip_palette_sync && !has_cached && !has_video && !has_static_file;
 
-    if cfg.silent {
-        cmd_args.push("--silent");
+    let screenshot_delay = if target.is_dir()
+        && read_json_string_field(&target.join("project.json"), "type")
+            .map(|t| t.eq_ignore_ascii_case("web"))
+            .unwrap_or(false)
+    {
+        45
     } else {
-        cmd_args.push("--volume");
-        cmd_args.push(&eff_vol_str);
-    }
+        18
+    };
 
-    // Dynamic workspace/focus auto-mute is handled by soberano-wallpaper-watcher-rs
-    cmd_args.push("--noautomute");
-
-    if !cfg.audio_processing {
-        cmd_args.extend_from_slice(&[
-            "--no-audio-processing",
-            "--set-property",
-            "audioresponsive=0",
-            "--set-property",
-            "glitchaudioresponsive=0",
-            "--set-property",
-            "visualizer=0",
-            "--set-property",
-            "audiobars1=0",
-            "--set-property",
-            "audiovisualiser=0",
-            "--set-property",
-            "rain=0",
-        ]);
+    let screenshot_opt = if need_engine_screenshot {
+        if let Some(p) = cached_frame.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        let _ = fs::remove_file(&cached_frame);
+        Some(cached_frame.as_path())
     } else {
-        cmd_args.extend_from_slice(&[
-            "--set-property",
-            "audioresponsive=1",
-            "--set-property",
-            "glitchaudioresponsive=1",
-            "--set-property",
-            "visualizer=1",
-            "--set-property",
-            "audiobars1=1",
-            "--set-property",
-            "audiovisualiser=1",
-            "--set-property",
-            "rain=1",
-        ]);
-    }
+        None
+    };
 
-    if cfg.fullscreen_pause {
-        cmd_args.push("--fullscreen-pause-only-active");
-    } else {
-        cmd_args.push("--no-fullscreen-pause");
-    }
+    let assets_dir = find_steam_assets_dir();
+    let lwe_args = build_lwe_args(&LweLaunchSpec {
+        monitors: &monitors,
+        target: &target_str,
+        cfg: &cfg,
+        assets_dir: assets_dir.as_deref(),
+        screenshot_out: screenshot_opt,
+        screenshot_delay,
+    });
 
-    if !cfg.mouse_interaction {
-        cmd_args.extend_from_slice(&["--disable-mouse", "--set-property", "mouseinfluence=0"]);
-    } else {
-        cmd_args.extend_from_slice(&["--set-property", "mouseinfluence=1"]);
-    }
+    let mut prog = Vec::with_capacity(1 + lwe_args.len());
+    prog.push("linux-wallpaperengine".to_string());
+    prog.extend(lwe_args);
 
-    if !cfg.parallax {
-        cmd_args.push("--disable-parallax");
-    }
-
-    if !cfg.particles {
-        cmd_args.extend_from_slice(&["--disable-particles", "--set-property", "particles=0"]);
-    } else {
-        cmd_args.extend_from_slice(&["--set-property", "particles=1"]);
-    }
-
-    cmd_args.push(&target_str);
-
-    run_quiet("systemd-run", &cmd_args);
+    spawn_systemd_transient_unit("soberano-livewallpaper", &env_args, &prog);
+    atomic_write_string(&state_file, &format!("{target_str}\n"));
 
     let watcher_bin = dotfiles.join("scripts/soberano-wallpaper-watcher-rs");
     if watcher_bin.is_file() {
-        let watcher_str = watcher_bin.to_string_lossy().into_owned();
-        run_quiet(
-            "systemd-run",
-            &["--user", "--unit=soberano-wallpaper-watcher", &watcher_str],
-        );
+        let watcher_prog = vec![watcher_bin.to_string_lossy().into_owned()];
+        spawn_systemd_transient_unit("soberano-wallpaper-watcher", &env_args, &watcher_prog);
     }
 
-    atomic_write_string(&state_file, &format!("{target_str}\n"));
+    // 4. Kick off Matugen + Wayle + adaptive shader sync completely off the critical path
+    if !skip_palette_sync {
+        spawn_detached_palette_sync(&target_str, &cached_frame, need_engine_screenshot);
+    }
+
+    // 5. Seamless Static -> Live handoff: stop awww-daemon only after linux-wallpaperengine maps
+    if had_awww
+        && wait_for_live_layer_ready(
+            "linux-wallpaperengine",
+            "linux-wallpaperengine",
+            Duration::from_millis(1800),
+            &req_file,
+            &req_token,
+        )
+        && is_live_req_current(&req_file, &req_token)
+    {
+        run_quiet("systemctl", &["--user", "stop", "awww-daemon.service"]);
+        kill_procs_by_name("awww-daemon", SIGKILL);
+    }
+
     notify(
         "normal",
         "Soberano Wallpapers",
         "󰸉 Live Wallpaper Ativo",
-        &format!("{title} ({mon} • {} FPS • Vol: {}%)", cfg.fps, cfg.volume),
+        &format!(
+            "{title} ({mon_label} • {} FPS • Vol: {}%)",
+            cfg.fps, cfg.volume
+        ),
     );
     Ok(())
 }
@@ -1439,7 +2048,7 @@ pub fn reload_live_wallpaper() -> Result<(), String> {
     if let Ok(raw) = fs::read_to_string(&state_file) {
         let current = raw.trim();
         if !current.is_empty() && Path::new(current).exists() {
-            return apply_live_wallpaper(current);
+            return apply_live_wallpaper_with_opts(current, true);
         }
     }
     notify(
@@ -1729,6 +2338,13 @@ pub fn try_handle_cli(args: &[String]) -> Option<i32> {
         "--live-menu" => finish(fuzzel_live_menu()),
         "--launch-wa-studio" => finish(launch_wa_studio_detached()),
         "--wa-studio-supervisor" => finish(run_wa_studio_supervisor()),
+        "--sync-live-palette" => {
+            let (Some(target), Some(cached_frame)) = (args.get(1), args.get(2)) else {
+                return Some(1);
+            };
+            let wait_shot = args.get(3).map(|s| s == "1" || s == "true").unwrap_or(false);
+            finish(sync_live_palette_async(target, Path::new(cached_frame), wait_shot))
+        }
         _ => None,
     }
 }
@@ -1802,6 +2418,157 @@ Sink Input #219
         .unwrap();
         let found = find_live_video_source(&dir, None);
         assert_eq!(found, Some(dir.join("Comp 1_3_1.mp4")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_lwe_args_never_emits_blind_set_property_and_binds_all_monitors() {
+        let cfg = LiveWallpaperConfig::default();
+        let monitors = vec!["DP-2".to_string(), "HDMI-A-1".to_string()];
+        let assets = Path::new("/mnt/games/Steam/steamapps/common/wallpaper_engine/assets");
+        let shot = Path::new("/tmp/palette_2020779272.png");
+        let args = build_lwe_args(&LweLaunchSpec {
+            monitors: &monitors,
+            target: "/steam/431960/2020779272",
+            cfg: &cfg,
+            assets_dir: Some(assets),
+            screenshot_out: Some(shot),
+            screenshot_delay: 18,
+        });
+
+        assert!(
+            !args.iter().any(|a| a == "--set-property" || a == "--property"),
+            "must never emit blind --set-property overrides: {args:?}"
+        );
+        // Both monitors explicitly bound via --screen-root <m> --bg <target>
+        assert_eq!(args.iter().filter(|a| a.as_str() == "--screen-root").count(), 2);
+        assert_eq!(args.iter().filter(|a| a.as_str() == "--bg").count(), 2);
+        assert!(args.windows(2).any(|w| w == ["--screen-root", "DP-2"]));
+        assert!(args.windows(2).any(|w| w == ["--screen-root", "HDMI-A-1"]));
+        assert!(args.windows(2).any(|w| w == ["--assets-dir", assets.to_str().unwrap()]));
+        assert!(args.windows(2).any(|w| w == ["--screenshot", shot.to_str().unwrap()]));
+        assert!(args.windows(2).any(|w| w == ["--screenshot-delay", "18"]));
+        // Enabled toggles emit zero disable flags
+        assert!(!args.iter().any(|a| a == "--disable-mouse"));
+        assert!(!args.iter().any(|a| a == "--disable-parallax"));
+        assert!(!args.iter().any(|a| a == "--disable-particles"));
+        assert!(!args.iter().any(|a| a == "--no-audio-processing"));
+        // No bare trailing positional target (prevents fallback preview window)
+        assert_ne!(args.last().map(String::as_str), Some("/steam/431960/2020779272"));
+    }
+
+    #[test]
+    fn build_lwe_args_emits_only_native_kill_switches_when_disabled() {
+        let cfg = LiveWallpaperConfig {
+            fps: 60,
+            volume: 80,
+            silent: true,
+            automute: false,
+            audio_processing: false,
+            fullscreen_pause: false,
+            scaling: "bogus".to_string(),
+            mouse_interaction: false,
+            parallax: false,
+            particles: false,
+        };
+        let monitors = vec!["DP-1".to_string()];
+        let args = build_lwe_args(&LweLaunchSpec {
+            monitors: &monitors,
+            target: "/steam/431960/12345",
+            cfg: &cfg,
+            assets_dir: None,
+            screenshot_out: None,
+            screenshot_delay: 18,
+        });
+
+        assert!(args.iter().any(|a| a == "--silent"));
+        assert!(!args.iter().any(|a| a == "--volume"));
+        assert!(args.iter().any(|a| a == "--no-audio-processing"));
+        assert!(args.iter().any(|a| a == "--no-fullscreen-pause"));
+        assert!(args.iter().any(|a| a == "--disable-mouse"));
+        assert!(args.iter().any(|a| a == "--disable-parallax"));
+        assert!(args.iter().any(|a| a == "--disable-particles"));
+        assert!(!args.iter().any(|a| a == "--set-property"));
+        assert!(!args.iter().any(|a| a == "--screenshot"));
+        assert!(args.windows(2).any(|w| w == ["--scaling", "fill"]));
+    }
+
+    #[test]
+    fn parse_hyprland_monitors_prioritizes_focused_and_skips_disabled_and_mirrored() {
+        let sample = br#"[
+            {"name":"HDMI-A-1","focused":false,"disabled":false,"mirrorOf":"none"},
+            {"name":"DP-3","focused":false,"disabled":true,"mirrorOf":"none"},
+            {"name":"DP-4","focused":false,"disabled":false,"mirrorOf":"DP-2"},
+            {"name":"DP-2","focused":true,"disabled":false,"mirrorOf":"none"}
+        ]"#;
+        assert_eq!(
+            parse_hyprland_monitors_json(sample),
+            vec!["DP-2".to_string(), "HDMI-A-1".to_string()]
+        );
+    }
+
+    #[test]
+    fn parse_hyprland_layers_detects_live_engine_namespace() {
+        let sample = br#"{
+            "DP-2": {
+                "levels": {
+                    "0": [{"namespace": "linux-wallpaperengine", "pid": 4242}],
+                    "2": [{"namespace": "wayle-bar-DP-2", "pid": 1111}]
+                }
+            }
+        }"#;
+        assert!(parse_hyprland_layers_has_namespace(sample, "linux-wallpaperengine"));
+        assert!(!parse_hyprland_layers_has_namespace(sample, "mpvpaper"));
+    }
+
+    #[test]
+    fn parse_libraryfolders_vdf_extracts_secondary_steam_roots() {
+        let vdf = r#"
+        "libraryfolders"
+        {
+            "0"
+            {
+                "path"		"/home/u/.local/share/Steam"
+                "label"		""
+            }
+            "1" { "path" "/mnt/nvme/SteamLibrary" }
+        }
+        "#;
+        let roots = parse_libraryfolders_vdf_paths(vdf);
+        assert_eq!(
+            roots,
+            vec![
+                PathBuf::from("/home/u/.local/share/Steam"),
+                PathBuf::from("/mnt/nvme/SteamLibrary"),
+            ]
+        );
+    }
+
+    #[test]
+    fn png_complete_and_stale_target_guard_work_reliably() {
+        let dir = env::temp_dir().join(format!("soberano-png-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let partial = dir.join("partial.png");
+        fs::write(&partial, b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR").unwrap();
+        assert!(!is_png_complete(&partial));
+
+        let complete = dir.join("complete.png");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        bytes.extend_from_slice(&[0u8; 16]);
+        bytes.extend_from_slice(&[
+            0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+        ]);
+        fs::write(&complete, &bytes).unwrap();
+        assert!(is_png_complete(&complete));
+
+        let state = dir.join("state");
+        fs::write(&state, "/steam/431960/2020779272\n").unwrap();
+        assert!(is_live_target_current(&state, "/steam/431960/2020779272"));
+        assert!(!is_live_target_current(&state, "/steam/431960/1858651714"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
