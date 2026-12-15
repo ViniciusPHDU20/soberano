@@ -370,6 +370,26 @@ pub fn is_valid_hud_mode(s: &str) -> bool {
             | "lframe-rail"
             | "bezel-pill"
             | "editorial-ticker"
+            | "combine-citadel"
+            | "aperture-overgrown"
+            | "hev-biosuit"
+            | "cs-tactical"
+            | "ancient-battle"
+            | "mannco-brass"
+            | "saferoom-stash"
+            | "xen-resonance"
+            | "ink-marginalia"
+            | "cassette-deck"
+            | "cad-schematic"
+            | "orbital-orrery"
+            | "bauhaus-poster"
+            | "tachometer-arc"
+            | "runic-monolith"
+            | "crt-waveform"
+            | "herbarium-arch"
+            | "foundry-crucible"
+            | "hydrophone-strip"
+            | "vinyl-plinth"
             | "cyberpunk"
             | "swiss"
             | "retro"
@@ -1416,6 +1436,30 @@ right = ["volume", "systray"]
             hud_mode = "$(whoami)"
         "#;
         assert!(parse_theme_toml("bad-hud", Path::new("/tmp/bad-hud"), bad_hud).is_err());
+        for mode in [
+            "combine-citadel",
+            "aperture-overgrown",
+            "hev-biosuit",
+            "cs-tactical",
+            "ancient-battle",
+            "mannco-brass",
+            "saferoom-stash",
+            "xen-resonance",
+            "ink-marginalia",
+            "cassette-deck",
+            "cad-schematic",
+            "orbital-orrery",
+            "bauhaus-poster",
+            "tachometer-arc",
+            "runic-monolith",
+            "crt-waveform",
+            "herbarium-arch",
+            "foundry-crucible",
+            "hydrophone-strip",
+            "vinyl-plinth",
+        ] {
+            assert!(is_valid_hud_mode(mode), "missing hud_mode {mode}");
+        }
     }
 
     #[test]

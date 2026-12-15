@@ -1316,13 +1316,16 @@ pub fn resolve_theme(selector: &str) -> Option<&'static ThemeSpec> {
         .trim()
         .trim_start_matches("👉")
         .trim();
+    let low = clean.to_ascii_lowercase();
+    if low.starts_with("ext:") {
+        return None;
+    }
     let first = clean.split_whitespace().next().unwrap_or("");
     if let Ok(id) = first.parse::<u8>() {
         if let Some(t) = THEMES.iter().find(|t| t.id == id) {
             return Some(t);
         }
     }
-    let low = clean.to_ascii_lowercase();
     THEMES.iter().find(|t| {
         t.name.to_ascii_lowercase().contains(&low)
             || t.sound_slug == low
@@ -1414,5 +1417,10 @@ mod tests {
         assert_eq!(resolve_theme("origami").unwrap().id, 21);
         assert_eq!(resolve_theme("👉 18 — Baphomet Sigil").unwrap().id, 18);
         assert!(resolve_theme("999").is_none());
+        assert!(resolve_theme("ext:zenith-xen").is_none());
+        assert!(resolve_theme("ext:cassette-80s").is_none());
+        assert!(resolve_theme("ext:cad-blueprint").is_none());
+        assert!(resolve_theme("ext:arctic-sonar").is_none());
+        assert!(resolve_theme("ext:velvet-vinyl").is_none());
     }
 }

@@ -61,7 +61,7 @@ O **Soberano** foi desenvolvido com um motor de temas responsivo integrado ao Ma
 | <img src="assets/screenshots/tema-biolum-reef.webp" width="100%"> | <img src="assets/screenshots/ferramenta-temas.webp" width="100%"> |
 
 > [!TIP]
-> **São 23 bundles nativos + Loja GitHub oficial (`ViniciusPHDU20/soberano-themes` · `v3.0.0`) com 5 arquiteturas multi-edge sob demanda verificadas por SHA-256 — 28 fontes oficiais distintas do Arch e zero asset reaproveitado; todas as capturas são da sessão real, sem mockup.**
+> **São 23 bundles nativos + Loja GitHub oficial (`ViniciusPHDU20/soberano-themes` · `v3.1.0`) com 25 arquiteturas multi-edge sob demanda verificadas por SHA-256 — 48 fontes oficiais distintas do Arch e zero asset reaproveitado; todas as capturas são da sessão real, sem mockup.**
 > Alterne com **`Super + Ctrl + B`** ou **`soberano-theme`** no terminal (estúdio GTK4 nativo `soberano-theme-rs`, abas **Temas**, **Barras · 26** e **Loja · GitHub**). Cada tema aplica wallpaper, geometria da barra Wayle (26 presets + bordas customizadas), tipografia própria sincronizada em barra/GTK4/HUD/Fuzzel/Kitty, dashboard e esquema Matugen, shaders GLSL 300 es adaptativos, curva de animação, cursor vetorial (`Hyprcursor` + `Xcursor`), emblema SVG e pack de 10 sons DSP em Opus — de uma vez, sem Python residente.
 
 ### Som interativo por tema
@@ -198,7 +198,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ---
 
-## Fluxo do Projeto (Arquitetura v2.1.4)
+## Fluxo do Projeto (Arquitetura v2.1.5)
 
 Apenas **4 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs` e `soberano-wallpaper-watcher-rs`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
@@ -213,7 +213,7 @@ flowchart LR
 
   subgraph T["02 - Temas, Live Wallpaper e Shaders"]
     Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["Wayle SCSS, Kitty, Fuzzel, Btop, GTK, Cursores"]
-    Theme["soberano-theme-rs (Temas, Loja SHA-256, scheme, animations)"] --> Matugen
+    Theme["soberano-theme-rs (23 Temas, 26 Barras, Loja 25 SHA-256, scheme, animations)"] --> Matugen
     Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (Cairo)"]
     WP["wallpaper-picker-rs (awww + linux-wallpaperengine + mpvpaper)"] --> Overlay["Overlay v3-hardlink + PKGV + Shim Mouse 125 Hz"]
     WP --> Matugen
@@ -233,6 +233,11 @@ flowchart LR
   Hypr -->|Super + A / K / G / Shift + Q| O
   BootInstall --> Boot
 ```
+
+### Destaques da Versão `v2.1.5`
+- **20 novos temas multi-edge exclusivos na Loja (`soberano-themes` · total 25 na Loja / 48 temas)**: inclui 8 arquiteturas inspiradas no universo Valve (*City 17 Combine*, *Aperture Sector 7*, *Black Mesa HEV*, *CS2 Tactical*, *Dota Ancients*, *Mann Co. Badlands*, *Quarantine Parish*, *Zenith Xen*) e 12 arquiteturas inéditas (*Ink Notebook*, *Cassette 80s*, *Master CAD Schematic*, *Vortex Observatory*, *Brutalist Bauhaus*, *Akira Neo-Tokyo*, *Valkyrie Basalt*, *Amber Oscilloscope*, *Botanical Herbarium*, *Magma Foundry*, *Arctic Hydrophone* e *Velvet Vinyl Lounge*) — cada um com HUD Cairo exclusivo em `soberano-theme-hud-rs`, cursor dual dedicado, pack próprio de 10 sons DSP `.opus` (total 250 sons na Loja), emblema SVG e 48/48 fontes oficiais distintas do Arch.
+- **Ícones da barra Wayle 100% alinhados ao `--accent`**: corrigido o mapeamento dos módulos `volume`, `netstat`, `network`, `cpu`, `ram`, `storage`, `weather` e `notifications` em `_icons_depth.scss`, `_nordic.scss`, `_everforest.scss` e `config/wayle/config.toml` (`border-accent`), eliminando o fallback padrão laranja (`--red`) do Wayle 0.7.1 no som e internet.
+- **Resolução estrita `ext:<slug>`**: `soberano-theme-rs` resolve prefixos `ext:` diretamente para os temas externos instalados sem sombreamento por aliases de temas nativos.
 
 ### Destaques da Versão `v2.1.4`
 - **Zero `jq` em atalhos e runtime**: encerramento de janela/processo ativo (`Super + Shift + Q` → `soberano-power-rs --kill-active`), troca de esquema Matugen (`MatugenSchemeSelect.sh` → `soberano-theme-rs scheme`), seleção de animações (`HyprAnimationsSelector.sh` → `soberano-theme-rs animations`) e boot/controle/menu de áudio (`soberano-sound*.sh` → `soberano-soundd-rs`) migrados para Rust puro lendo diretamente o `.socket.sock` e TOML/conf sem forks externos.

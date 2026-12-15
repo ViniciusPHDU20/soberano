@@ -263,6 +263,17 @@ fn main() {
                 return;
             }
             sel => {
+                if sel.trim().to_ascii_lowercase().starts_with("ext:") {
+                    if let Some(ext) = find_installed_external_theme(sel) {
+                        if let Err(e) = apply_external_theme(&ext) {
+                            eprintln!("Erro ao aplicar tema externo '{}': {e}", ext.name);
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    eprintln!("Tema externo da Loja não encontrado: {sel}");
+                    process::exit(1);
+                }
                 if let Some(theme) = resolve_theme(sel) {
                     if let Err(e) = apply_theme(theme) {
                         eprintln!("Erro ao aplicar tema '{}': {e}", theme.name);

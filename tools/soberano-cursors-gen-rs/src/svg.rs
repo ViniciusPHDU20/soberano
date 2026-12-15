@@ -279,6 +279,79 @@ fn pointer_geometry(spec: &CursorSpec, mirror_x: bool) -> (String, String) {
                 ),
             )
         }
+        PointerStyle::City17Combine | PointerStyle::CadBlueprint => {
+            let base = "M3.5 2.5 L18.5 11.4 L12.6 12.6 L15.6 19.8 L13.0 21.0 L9.8 13.9 L5.2 17.6 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.5" stroke-linejoin="miter"/><path d="M5.2 4.8 L15.2 11.0 L10.6 12.0 L6.4 15.0 Z" fill="{f2}"/><path d="M4.8 4.4 L10.8 12.2" stroke="{ac}" stroke-width="1.25"/><circle cx="13.6" cy="19.0" r="1.1" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::ApertureOvergrown | PointerStyle::VortexAstro => {
+            let base = "M3.5 2.5 L18.2 11.8 L12.2 12.8 L15.4 19.6 L12.8 20.9 L9.5 13.8 L5.0 17.8 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.45" stroke-linejoin="round"/><circle cx="9.2" cy="10.4" r="2.7" fill="{f2}" stroke="{ac}" stroke-width="1.2"/><circle cx="9.2" cy="10.4" r="1.0" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::BlackMesaHev | PointerStyle::AmberOscilloscope | PointerStyle::MagmaFoundry => {
+            let base = "M3.5 2.5 L18.4 12.0 L12.0 13.0 L15.2 19.8 L12.4 21.0 L9.2 14.0 L4.6 18.0 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.55" stroke-linejoin="miter"/><path d="M5.4 5.2 L11.4 12.2 M7.2 11.2 L12.4 8.2" stroke="{ac}" stroke-width="1.35" stroke-linecap="square"/><circle cx="5.2" cy="4.8" r="0.9" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::CsTactical | PointerStyle::QuarantineL4d2 | PointerStyle::ArcticSonar => {
+            let base = "M3.5 2.5 L18.6 11.8 L12.4 12.8 L15.8 19.8 L13.1 21.0 L9.8 13.8 L5.0 17.8 L4.2 13.4 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.5" stroke-linejoin="miter"/><path d="M4.8 4.4 L15.4 11.2 L11.0 12.0 Z" fill="{f2}"/><path d="M7.6 10.2 H11.2 M9.4 8.4 V12.0" stroke="{ac}" stroke-width="1.25" stroke-linecap="square"/><circle cx="9.4" cy="10.2" r="0.8" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::DotaAncients | PointerStyle::ZenithXen | PointerStyle::ValkyrieNord => {
+            let base = "M3.5 2.5 L17.8 11.4 L13.4 12.6 L16.2 19.8 L13.2 21.0 L10.0 14.2 L5.4 18.2 L4.0 13.6 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.5" stroke-linejoin="miter"/><path d="M8.8 7.8 L11.4 10.6 L8.8 13.4 L6.2 10.6 Z" fill="{ac}" stroke="{a2}" stroke-width="0.9"/>"#
+                ),
+            )
+        }
+        PointerStyle::ManncoTf2 | PointerStyle::BrutalistBauhaus | PointerStyle::AkiraKaneda | PointerStyle::Cassette80s => {
+            let base = "M3.5 2.5 L18.4 12.2 L12.2 13.0 L15.4 19.8 L12.6 21.0 L9.4 14.0 L4.8 18.0 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.6" stroke-linejoin="miter"/><path d="M5.2 4.6 L14.8 11.2 L10.6 12.0 L6.0 15.2 Z" fill="{f2}"/><rect x="7.8" y="9.2" width="3.0" height="3.0" fill="{ac}"/><circle cx="13.4" cy="19.0" r="1.0" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::InkNotebook => {
+            // Architectural Fountain Pen Nib Pointer
+            let base = "M3.5 2.5 L17.6 11.2 L13.4 13.2 L15.6 19.8 L13.0 21.0 L10.0 14.4 L5.8 17.6 L4.6 11.8 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.6" stroke-linejoin="miter"/><path d="M3.8 2.8 L10.4 11.6" stroke="{st}" stroke-width="1.2"/><circle cx="10.4" cy="11.6" r="1.45" fill="{ac}"/><circle cx="3.8" cy="2.8" r="1.0" fill="{a2}"/>"#
+                ),
+            )
+        }
+        PointerStyle::BotanicalHerbarium | PointerStyle::VelvetVinyl => {
+            let base = "M3.5 2.5 C9.0 4.4 15.2 8.8 17.8 12.4 C14.6 13.0 12.6 13.0 11.4 13.5 L14.4 19.8 L12.0 21.0 L8.8 14.3 C6.6 15.8 5.2 17.4 4.2 18.5 C3.4 13.2 3.2 7.6 3.5 2.5 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.55" stroke-linejoin="round"/><path d="M5.0 4.6 Q8.8 9.2 10.6 12.2" fill="none" stroke="{ac}" stroke-width="1.25" stroke-linecap="round"/><circle cx="10.6" cy="12.2" r="1.2" fill="{a2}"/>"#
+                ),
+            )
+        }
     };
 
     if mirror_x {

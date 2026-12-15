@@ -18,6 +18,13 @@
   border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
 }
 
+// Keep symbolic bar icons aligned with Matugen accent across `basic` and `icon-square`
+// (Wayle 0.7.1 resolves `icon-color = "auto"` on volume/netstat/microphone to --red).
+.bar menubutton.bar-button:not(.block-prefix) > button.toggle image,
+.bar menubutton.bar-button:not(.block-prefix) .icon-container image {
+  color: var(--accent);
+}
+
 .bar menubutton.bar-button:hover .icon-container {
   background-image: linear-gradient(
     180deg,

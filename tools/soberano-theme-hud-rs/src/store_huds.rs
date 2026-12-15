@@ -13,7 +13,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use crate::creative_fx;
 use crate::{active_font_or, draw_text, kanji_ws, HudState};
 
-fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+pub(crate) fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
     if r <= 0.01 {
         cr.rectangle(x, y, w, h);
@@ -28,7 +28,7 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_text_centered(
+pub(crate) fn draw_text_centered(
     cr: &cairo::Context,
     cx: f64,
     baseline_y: f64,
@@ -96,7 +96,7 @@ fn draw_text_centered_face(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_text_right(
+pub(crate) fn draw_text_right(
     cr: &cairo::Context,
     right_x: f64,
     baseline_y: f64,
@@ -133,7 +133,7 @@ fn draw_text_right(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_sparkline(
+pub(crate) fn draw_sparkline(
     cr: &cairo::Context,
     x: f64,
     y: f64,
@@ -199,7 +199,7 @@ fn draw_sparkline(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_radial_gauge(
+pub(crate) fn draw_radial_gauge(
     cr: &cairo::Context,
     cx: f64,
     cy: f64,
