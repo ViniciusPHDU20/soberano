@@ -249,8 +249,9 @@ for crate in "${TO_BUILD[@]}"; do
             cd "$src_dir"
             cargo build --release --quiet
         )
-        cp -f "$SHARED_TARGET_DIR/release/$crate" "$DOTFILES_DIR/scripts/$crate"
-        chmod +x "$DOTFILES_DIR/scripts/$crate"
+        _tmp_bin="$DOTFILES_DIR/scripts/.${crate}.tmp.$$"
+        install -m 0755 "$SHARED_TARGET_DIR/release/$crate" "$_tmp_bin"
+        mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/$crate"
         link_crate_binaries "$crate"
         log_success "$crate compilado e instalado com sucesso."
     fi

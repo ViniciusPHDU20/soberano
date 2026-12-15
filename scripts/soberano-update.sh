@@ -545,11 +545,11 @@ restore_runtime_backups() {
     for rel in "${BACKED_UP_RUNTIME[@]}"; do
         [ -f "$BACKUP_DIR/$rel" ] || continue
 
-        # Skip restoring precompiled binaries if their Rust crate (or shared style lib) changed upstream
+        # Skip restoring precompiled binaries if their Rust crate, binary, or shared style lib changed upstream
         case "$rel" in
             scripts/*-rs)
                 _crate_name="${rel#scripts/}"
-                if printf '%s\n' "$changed_files" | grep -q "^tools/${_crate_name}/"; then
+                if printf '%s\n' "$changed_files" | grep -qE "^(tools/${_crate_name}/|scripts/${_crate_name}$)"; then
                     continue
                 fi
                 if grep -q 'soberano-theme-style' "$DOTFILES_DIR/tools/${_crate_name}/Cargo.toml" 2>/dev/null \
@@ -604,7 +604,10 @@ restore_runtime_backups() {
         fi
 
         mkdir -p "$DOTFILES_DIR/$(dirname "$rel")"
-        cp -a "$BACKUP_DIR/$rel" "$DOTFILES_DIR/$rel"
+        # Substituição atômica via rename(2): evita ETXTBUSY ("Área de texto ocupada")
+        # quando o arquivo restaurado é um binário Rust atualmente em execução (ex.: HUD/soundd).
+        _tmp_restore="${DOTFILES_DIR}/${rel}.soberano-tmp.$$"
+        cp -a "$BACKUP_DIR/$rel" "$_tmp_restore" && mv -f "$_tmp_restore" "$DOTFILES_DIR/$rel"
     done
 }
 
