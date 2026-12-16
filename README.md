@@ -202,7 +202,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ---
 
-## Fluxo do Projeto (Arquitetura v2.2.0)
+## Fluxo do Projeto (Arquitetura v2.2.1)
 
 Apenas **4 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs` e `soberano-wallpaper-watcher-rs`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
@@ -237,6 +237,9 @@ flowchart LR
   Hypr -->|Super + A / K / G / Shift + Q| O
   BootInstall --> Boot
 ```
+
+### Destaques da Versão `v2.2.1`
+- **Blindagem S4 em NVIDIA moderna (`595+`/`620+`), Early KMS & `gpu_unlock`**: `soberano-power-rs` agora detecta `NVreg_UseKernelSuspendNotifiers=1` (evitando conflito com serviços legados `nvidia-hibernate`/`nvidia-resume` em drivers novos), bloqueia tentativa insegura de hibernação S4 quando o initramfs carrega Early KMS NVIDIA (`10-chwd.conf`) ou quando o módulo `gpu_unlock` está ativo (`PM_POST_SUSPEND` apenas, incompatível com `PM_POST_HIBERNATION`), prevenindo tela preta na retomada e orientando para `Suspender` (S3 na RAM em ~1-2s).
 
 ### Destaques da Versão `v2.2.0`
 - **Latência mínima de Input, Tearing competitivo & Áudio PipeWire**: `inputs.lua` fixa curva `flat` (`sensitivity = 0.0`) com resposta rápida de teclado (`repeat_delay = 220`, `repeat_rate = 45`); `windowrules.lua` habilita `immediate = true` nas janelas de jogos para scanout sem fila VSync quando o `GameMode` liga `allow_tearing = true`; `soberano-power-rs` corrige a chave removida `misc.vfr` no Hyprland e aplica `clock.force-quantum = 256` em jogo em cima do perfil PipeWire `50-soberano-lowlatency.conf` (`quantum = 512`, `min-quantum = 64`).

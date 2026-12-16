@@ -29,6 +29,9 @@ pub struct HibernateStatus {
     pub cmdline_has_offset: bool,
     pub needs_offset: bool,
     pub nvidia_present: bool,
+    pub nvidia_kernel_notifiers: bool,
+    pub nvidia_early_kms: bool,
+    pub gpu_unlock_active: bool,
     pub nvidia_preserve_ok: bool,
     pub nvidia_services_ok: bool,
     pub bootloader_configured: bool,
@@ -44,7 +47,7 @@ impl HibernateStatus {
             .map(|b| format!("\"{}\"", b.replace('\\', "\\\\").replace('"', "\\\"")))
             .collect();
         format!(
-            "{{\"ready\":{},\"disk_state_supported\":{},\"lockdown_ok\":{},\"ram_gib\":{:.2},\"disk_swap_gib\":{:.2},\"cmdline_has_resume\":{},\"cmdline_has_offset\":{},\"needs_offset\":{},\"nvidia_present\":{},\"nvidia_preserve_ok\":{},\"nvidia_services_ok\":{},\"bootloader_configured\":{},\"var_tmp_on_disk\":{},\"blockers\":[{}]}}",
+            "{{\"ready\":{},\"disk_state_supported\":{},\"lockdown_ok\":{},\"ram_gib\":{:.2},\"disk_swap_gib\":{:.2},\"cmdline_has_resume\":{},\"cmdline_has_offset\":{},\"needs_offset\":{},\"nvidia_present\":{},\"nvidia_kernel_notifiers\":{},\"nvidia_early_kms\":{},\"gpu_unlock_active\":{},\"nvidia_preserve_ok\":{},\"nvidia_services_ok\":{},\"bootloader_configured\":{},\"var_tmp_on_disk\":{},\"blockers\":[{}]}}",
             self.ready,
             self.disk_state_supported,
             self.lockdown_ok,
@@ -54,6 +57,9 @@ impl HibernateStatus {
             self.cmdline_has_offset,
             self.needs_offset,
             self.nvidia_present,
+            self.nvidia_kernel_notifiers,
+            self.nvidia_early_kms,
+            self.gpu_unlock_active,
             self.nvidia_preserve_ok,
             self.nvidia_services_ok,
             self.bootloader_configured,
@@ -349,13 +355,91 @@ fn detect_nvidia_gpu() -> bool {
     false
 }
 
-fn nvidia_preserve_ready() -> bool {
+pub fn parse_mkinitcpio_has_nvidia(conf: &str) -> bool {
+    for raw in conf.lines() {
+        let t = raw.trim();
+        if t.starts_with('#') {
+            continue;
+        }
+        if t.starts_with("MODULES=(") || t.starts_with("MODULES+=(") {
+            if let (Some(open), Some(close)) = (t.find('('), t.rfind(')')) {
+                if close > open {
+                    let inner = &t[open + 1..close];
+                    for modname in inner.split_whitespace() {
+                        let clean = modname.trim_matches('"').trim_matches('\'');
+                        if matches!(
+                            clean,
+                            "nvidia" | "nvidia_modeset" | "nvidia_uvm" | "nvidia_drm"
+                        ) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn detect_nvidia_early_kms() -> bool {
+    if let Ok(main_conf) = fs::read_to_string("/etc/mkinitcpio.conf") {
+        if parse_mkinitcpio_has_nvidia(&main_conf) {
+            return true;
+        }
+    }
+    if let Ok(rd) = fs::read_dir("/etc/mkinitcpio.conf.d") {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("conf") {
+                if let Ok(txt) = fs::read_to_string(&p) {
+                    if parse_mkinitcpio_has_nvidia(&txt) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn detect_nvidia_kernel_suspend_notifiers() -> Option<bool> {
+    let sys_p = Path::new("/sys/module/nvidia/parameters/NVreg_UseKernelSuspendNotifiers");
+    if let Ok(raw) = fs::read_to_string(sys_p) {
+        let v = raw.trim();
+        return Some(v == "1" || v.eq_ignore_ascii_case("y"));
+    }
+    if let Ok(params) = fs::read_to_string("/proc/driver/nvidia/params") {
+        for line in params.lines() {
+            if let Some(rest) = line.strip_prefix("UseKernelSuspendNotifiers:") {
+                return Some(rest.trim() == "1");
+            }
+        }
+    }
+    None
+}
+
+fn detect_gpu_unlock_active(cmdline: &str) -> bool {
+    cmdline.split_whitespace().any(|t| t.starts_with("gpu_unlock.targets="))
+        || Path::new("/sys/module/gpu_unlock").exists()
+}
+
+fn nvidia_preserve_ready(kernel_notifiers: bool) -> bool {
     let sys_param = fs::read_to_string(
         "/sys/module/nvidia/parameters/NVreg_PreserveVideoMemoryAllocations",
     )
     .unwrap_or_default();
     let proc_params = fs::read_to_string("/proc/driver/nvidia/params").unwrap_or_default();
-    let has_preserve_1 = sys_param.trim() == "1"
+    let preserve_val = sys_param.trim();
+    if kernel_notifiers {
+        // NVIDIA 595+/620+ uses `2` (auto with kernel suspend notifiers) or `1`.
+        return preserve_val == "1"
+            || preserve_val == "2"
+            || proc_params.lines().any(|l| {
+                l.starts_with("PreserveVideoMemoryAllocations:")
+                    && (l.ends_with(": 1") || l.ends_with(": 2"))
+            });
+    }
+    let has_preserve_1 = preserve_val == "1"
         || proc_params
             .lines()
             .any(|l| l.starts_with("PreserveVideoMemoryAllocations:") && l.ends_with(": 1"));
@@ -452,15 +536,48 @@ pub fn probe_hibernate_readiness() -> HibernateStatus {
     let cmdline_has_offset = off_opt.is_some();
 
     let nvidia_present = detect_nvidia_gpu();
+    let kernel_notifiers_opt = if nvidia_present {
+        detect_nvidia_kernel_suspend_notifiers()
+    } else {
+        None
+    };
+    let nvidia_kernel_notifiers = kernel_notifiers_opt.unwrap_or(false);
+    let nvidia_early_kms = if nvidia_present {
+        detect_nvidia_early_kms()
+    } else {
+        false
+    };
+    let gpu_unlock_active = if nvidia_present {
+        detect_gpu_unlock_active(&cmdline)
+    } else {
+        false
+    };
+
     let nvidia_preserve_ok = if nvidia_present {
-        nvidia_preserve_ready()
+        nvidia_preserve_ready(nvidia_kernel_notifiers)
+    } else {
+        true
+    };
+    let legacy_svcs_any_enabled = if nvidia_present {
+        service_is_enabled("nvidia-hibernate.service")
+            || service_is_enabled("nvidia-resume.service")
+            || service_is_enabled("nvidia-suspend.service")
+    } else {
+        false
+    };
+    let legacy_svcs_all_enabled = if nvidia_present {
+        service_is_enabled("nvidia-hibernate.service")
+            && service_is_enabled("nvidia-resume.service")
+            && service_is_enabled("nvidia-suspend.service")
     } else {
         true
     };
     let nvidia_services_ok = if nvidia_present {
-        service_is_enabled("nvidia-hibernate.service")
-            && service_is_enabled("nvidia-resume.service")
-            && service_is_enabled("nvidia-suspend.service")
+        if nvidia_kernel_notifiers {
+            !legacy_svcs_any_enabled
+        } else {
+            legacy_svcs_all_enabled
+        }
     } else {
         true
     };
@@ -489,18 +606,30 @@ pub fn probe_hibernate_readiness() -> HibernateStatus {
         }
     }
     if nvidia_present {
-        if !var_tmp_on_disk {
+        if nvidia_early_kms {
+            blockers.push("Initramfs carrega Early KMS NVIDIA (ex.: 10-chwd.conf), incompatível com retomada S4".to_string());
+        }
+        if gpu_unlock_active {
+            blockers.push("Módulo gpu_unlock ativo (suporta apenas S3 Suspender; ignora PM_POST_HIBERNATION)".to_string());
+        }
+        if !nvidia_kernel_notifiers && !var_tmp_on_disk {
             blockers.push("/var/tmp está em tmpfs/RAM em vez de disco para VRAM NVIDIA".to_string());
         }
         if !nvidia_preserve_ok {
-            if Path::new("/etc/modprobe.d/60-soberano-nvidia-hibernate.conf").exists() {
+            if nvidia_kernel_notifiers {
+                blockers.push("Driver NVIDIA exige NVreg_UseKernelSuspendNotifiers=1".to_string());
+            } else if Path::new("/etc/modprobe.d/60-soberano-nvidia-hibernate.conf").exists() {
                 blockers.push("NVIDIA PreserveVideoMemoryAllocations=1 pendente de reinício".to_string());
             } else {
-                blockers.push("NVIDIA precisa PreserveVideoMemoryAllocations=1 + TemporaryFilePath=/var/tmp".to_string());
+                blockers.push("NVIDIA legado precisa PreserveVideoMemoryAllocations=1 + TemporaryFilePath=/var/tmp".to_string());
             }
         }
         if !nvidia_services_ok {
-            blockers.push("Serviços nvidia-{hibernate,resume,suspend}.service desabilitados".to_string());
+            if nvidia_kernel_notifiers {
+                blockers.push("Serviços legados nvidia-{hibernate,resume,suspend}.service conflitam com UseKernelSuspendNotifiers=1".to_string());
+            } else {
+                blockers.push("Serviços nvidia-{hibernate,resume,suspend}.service desabilitados".to_string());
+            }
         }
     }
 
@@ -515,6 +644,9 @@ pub fn probe_hibernate_readiness() -> HibernateStatus {
         cmdline_has_offset,
         needs_offset,
         nvidia_present,
+        nvidia_kernel_notifiers,
+        nvidia_early_kms,
+        gpu_unlock_active,
         nvidia_preserve_ok,
         nvidia_services_ok,
         bootloader_configured,
@@ -543,8 +675,12 @@ pub fn print_hibernate_status(json_mode: bool) -> i32 {
     );
     if st.nvidia_present {
         println!(
-            "  gpu nvidia       : preserve={} • servicos={} • /var/tmp={}",
-            st.nvidia_preserve_ok, st.nvidia_services_ok, st.var_tmp_on_disk
+            "  gpu nvidia       : notifiers={} • early_kms={} • gpu_unlock={} • preserve={} • servicos={}",
+            st.nvidia_kernel_notifiers,
+            st.nvidia_early_kms,
+            st.gpu_unlock_active,
+            st.nvidia_preserve_ok,
+            st.nvidia_services_ok
         );
     } else {
         println!("  gpu              : AMD/Intel (suporte DRM nativo)");
@@ -601,10 +737,12 @@ pub fn trigger_hibernate(suspend_then: bool, dry_run: bool) -> i32 {
             .stderr(Stdio::null())
             .status();
 
-        // Launch guided interactive setup ONLY when configuration on disk is still missing
-        // (avoid popping a terminal if user just needs a reboot or booted into EAC lockdown).
+        // Launch guided interactive setup ONLY when configuration on disk is fixable
+        // (never loop or suggest setup if Early KMS, gpu_unlock, or EAC lockdown blocks S4).
         if st.lockdown_ok
             && st.disk_state_supported
+            && !st.nvidia_early_kms
+            && !st.gpu_unlock_active
             && (!st.bootloader_configured || st.disk_swap_bytes == 0 || (st.nvidia_present && !st.nvidia_services_ok))
         {
             spawn_terminal_setup();
@@ -705,6 +843,14 @@ pub fn run_hibernate_setup(dry_run: bool) -> i32 {
     }
     if !st.lockdown_ok {
         eprintln!("✗ Kernel em modo lockdown (EAC/Secure Boot). Reinicie na entrada padrão antes de configurar hibernação.");
+        return 1;
+    }
+    if st.gpu_unlock_active {
+        eprintln!("✗ gpu_unlock ativo neste boot: o módulo só re-desbloqueia em S3 (PM_POST_SUSPEND) e não suporta S4 (PM_POST_HIBERNATION). Use Suspender (RAM).");
+        return 1;
+    }
+    if st.nvidia_present && st.nvidia_early_kms {
+        eprintln!("✗ Initramfs carrega Early KMS NVIDIA (ex.: /etc/mkinitcpio.conf.d/10-chwd.conf), o que causa tela preta na retomada S4. Use Suspender (S3, ~1-2s) ou remova nvidia* do initramfs antes.");
         return 1;
     }
 
@@ -885,39 +1031,56 @@ HibernateDelaySec=30min
     }
     println!("✓ Política systemd configurada em /etc/systemd/sleep.conf.d/50-soberano-hibernate.conf");
 
-    // 3. Configure NVIDIA VRAM preservation + services ONLY if NVIDIA GPU exists
+    // 3. Configure NVIDIA power path ONLY if NVIDIA GPU exists (595+/620+ kernel notifiers vs legacy services)
     let mut need_initramfs_rebuild = false;
     if st.nvidia_present {
-        if !st.var_tmp_on_disk {
-            eprintln!("✗ /var/tmp não está em disco persistente; abortando setup NVIDIA para não estourar RAM.");
-            return 1;
-        }
         let mod_path = Path::new("/etc/modprobe.d/60-soberano-nvidia-hibernate.conf");
-        let mod_body = "\
+        if st.nvidia_kernel_notifiers {
+            for svc in [
+                "nvidia-suspend.service",
+                "nvidia-hibernate.service",
+                "nvidia-resume.service",
+                "nvidia-suspend-then-hibernate.service",
+            ] {
+                if service_is_enabled(svc) {
+                    let _ = run_status("systemctl", &["disable", svc]);
+                }
+            }
+            if mod_path.exists() && fs::remove_file(mod_path).is_ok() {
+                need_initramfs_rebuild = true;
+            }
+            println!("✓ NVIDIA 595+/620+: usando NVreg_UseKernelSuspendNotifiers=1 nativo (serviços legados desativados)");
+        } else {
+            if !st.var_tmp_on_disk {
+                eprintln!("✗ /var/tmp não está em disco persistente; abortando setup NVIDIA para não estourar RAM.");
+                return 1;
+            }
+            let mod_body = "\
 # Managed by soberano-power-rs --hibernate-setup
 # Preserves full NVIDIA VRAM to disk (/var/tmp) across Wayland/Hyprland suspend & hibernate.
 options nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var/tmp
 ";
-        let mod_changed = fs::read_to_string(mod_path).ok().as_deref() != Some(mod_body);
-        if mod_changed {
-            let _ = fs::create_dir_all("/etc/modprobe.d");
-            if let Err(e) = fs::write(mod_path, mod_body) {
-                eprintln!("✗ Erro ao gravar {}: {e}", mod_path.display());
-                return 1;
+            let mod_changed = fs::read_to_string(mod_path).ok().as_deref() != Some(mod_body);
+            if mod_changed {
+                let _ = fs::create_dir_all("/etc/modprobe.d");
+                if let Err(e) = fs::write(mod_path, mod_body) {
+                    eprintln!("✗ Erro ao gravar {}: {e}", mod_path.display());
+                    return 1;
+                }
+                need_initramfs_rebuild = true;
             }
-            need_initramfs_rebuild = true;
-        }
-        for svc in [
-            "nvidia-suspend.service",
-            "nvidia-hibernate.service",
-            "nvidia-resume.service",
-            "nvidia-suspend-then-hibernate.service",
-        ] {
-            if Path::new(&format!("/usr/lib/systemd/system/{svc}")).exists() {
-                let _ = run_status("systemctl", &["enable", svc]);
+            for svc in [
+                "nvidia-suspend.service",
+                "nvidia-hibernate.service",
+                "nvidia-resume.service",
+                "nvidia-suspend-then-hibernate.service",
+            ] {
+                if Path::new(&format!("/usr/lib/systemd/system/{svc}")).exists() {
+                    let _ = run_status("systemctl", &["enable", svc]);
+                }
             }
+            println!("✓ NVIDIA legado: VRAM preservation (/var/tmp) e serviços systemd habilitados");
         }
-        println!("✓ NVIDIA VRAM preservation (/var/tmp) e serviços systemd habilitados");
     }
 
     // 4. Update mkinitcpio only for udev-based initramfs (`systemd` hook already supports `resume=`)
@@ -1123,5 +1286,13 @@ File size of /swapfile is 34359738368 (8388608 blocks of 4096 bytes)
             ensure_udev_resume_hook(udev).as_deref(),
             Some("HOOKS=(base udev autodetect block filesystems resume fsck)\n")
         );
+    }
+
+    #[test]
+    fn early_kms_and_gpu_unlock_detectors_catch_chwd_and_cmdline() {
+        let chwd = "MODULES+=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)\n";
+        assert!(parse_mkinitcpio_has_nvidia(chwd));
+        assert!(!parse_mkinitcpio_has_nvidia("# MODULES=(nvidia)\nMODULES=()\n"));
+        assert!(detect_gpu_unlock_active("quiet root=UUID=1 gpu_unlock.targets=0000:01:00.0"));
     }
 }
