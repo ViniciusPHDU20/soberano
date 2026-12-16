@@ -157,7 +157,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ### 2. Utilitários Nativos Soberano (`tools/` em Rust + GTK4)
 - **`soberano-overview-rs` (Super + A)**: Overview de workspaces em GTK4 + `wlr-layer-shell`, com miniaturas ao vivo via `ext-image-copy-capture`, arrasto de janelas entre workspaces e retorno automático ao lugar de origem quando o solto acontece fora da grade.
-- **`wallpaper-picker-rs` (Super + W)**: Cofre e motor nativo para papéis de parede estáticos (`awww`) e animados (`linux-wallpaperengine` / `mpvpaper`) com transição instantânea em plano de fundo sem janela piscando, overlay de compatibilidade de shaders (`v3-hardlink` com patch `_rt_FullDepthBuffer`), detecção rápida de capabilities em `PKGV`, deduplicação canônica da Steam Workshop, painel por cena de `project.json` e extração instantânea via Matugen.
+- **`wallpaper-picker-rs` (Super + W)**: Cofre e motor nativo para papéis de parede estáticos (`awww`), **Oficina Steam (`AppID 431960`) integrada com login via QR Code do Steam Mobile**, filtros multi-critério combináveis (`SFW` / `18+` / período / resolução do monitor / gênero / exclusão de `.exe`), aba **Inscritos** (conta + ACF), busca/inscrição direta e pipeline enxuto de miniaturas HTTP/2 com despejo por viewport, além de motores animados (`linux-wallpaperengine` / `mpvpaper`) com transição instantânea sem janela piscando, overlay de shaders (`v3-hardlink` com `_rt_FullDepthBuffer`), scanner `PKGV`, deduplicação canônica da Workshop, painel de `project.json` e Matugen.
 - **`libsoberano_lwe_mouse.so` (`soberano-lwe-mouse-shim`, 125 Hz)**: Shared library (`cdylib`) em Rust puro (`libc` mínimo) carregada via `LD_PRELOAD` no `linux-wallpaperengine` para sincronizar o ponteiro global do Hyprland direto pelo `.socket.sock` em cenas e partículas reativas ao mouse.
 - **`display-picker-rs` (Super + M)**: Gerenciador gráfico de monitores, resoluções, taxas de atualização (Hz) e escala HiDPI. Utiliza `gtk4::WindowHandle` integrado à GPU do Hyprland, eliminando qualquer atraso de arrasto do cursor (movimentação 1:1 com latência zero).
 - **`soberano-cockpit-bar-rs` (Preset 18)**: Barra inferior GTK4 `layer-shell` do bundle Cockpit Split Dual-Surface — relógio com calendário, notificações, volume e rede em ilhas. Sobe e desce junto com o preset 18 e herda a paleta do Matugen via `~/.config/gtk-4.0/gtk.css`, sem extração de cor própria.
@@ -202,7 +202,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ---
 
-## Fluxo do Projeto (Arquitetura v2.2.2)
+## Fluxo do Projeto (Arquitetura v2.2.3)
 
 Apenas **4 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs` e `soberano-wallpaper-watcher-rs`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
@@ -237,6 +237,10 @@ flowchart LR
   Hypr -->|Super + A / K / G / Shift + Q| O
   BootInstall --> Boot
 ```
+
+### Destaques da Versão `v2.2.3`
+- **Oficina Steam integrada, Login QR Code & Filtros multi-critério SFW/`18+` (`wallpaper-picker-rs --workshop`)**: nova aba **Oficina Steam** dentro do seletor GTK4 com sub-modos **Explorar** e **Inscritos** (nuvem da conta + `appworkshop_431960.acf` + fallback offline), busca por termo/URL/ID, ordenação (`Alta`, `Melhores`, `Recentes`), tipos (`Cena`, `Vídeo`, `Web`), alternador rápido de faixa (**SFW** / **Tudo (+18)** / **18+ (Mature)** / **Sugestivo**) e gaveta retrátil (`GtkRevealer`, `0 px` fechada) para **Período (`days=`)**, **Resolução** (com detecção automática do monitor ativo via Hyprland), **Gênero** e exclusão automática de aplicativos Windows (`.exe`), além de pareamento oficial sem senha via **QR Code vetorial Cairo (`IAuthenticationService` + Steam Guard Mobile)** e inscrição em 1 clique.
+- **Pipeline HTTP/2 1-round-trip, cache rápido & RAM controlada**: a listagem lê o JSON SSR embutido (`valve-ssr-data`) em requisição HTTP/2 `--compressed` (eliminando o 2º round-trip em `GetPublishedFileDetails`), mantém cache em disco com TTL (`10 min`, máx. `4` consultas em `workshop_query_cache.json`), prioriza os primeiros `9` cards visíveis em onda HTTP/2 (`curl --parallel --parallel-max 12` + `stdbuf -oL`) na qualidade nativa do criador, limita o cache em disco (`150` miniaturas em `workshop_thumbs_hq`), mantém ring cache de 4 páginas em RAM sem texturas e faz hidratação/despejo inteligente sem upscale via `Pixbuf::file_info` por viewport (`release_textures()` ao sair da aba); credenciais (`steamLoginSecure` + `sessionid`) trafegam via `stdin` (`0700`/`0600` em `~/.config/soberano/steam/`, jars efêmeros RAII fora de `/proc/<pid>/cmdline`), oferecem arranque silencioso (`steam -silent`) ou `steam://open/downloads` e monitoram `workshop/content/431960/` a cada 2s.
 
 ### Destaques da Versão `v2.2.2`
 - **Proteção contra disco cheio, swapfile adaptativo e substituição Btrfs (`soberano-power-rs`)**: ao configurar hibernação S4, `--hibernate-setup` usa tamanho cheio de RAM quando há `RAM + 12 GiB` livres, ajusta automaticamente um swapfile compacto (`>= 60%` da RAM, mínimo `4 GiB`) preservando margem rígida de `8 GiB` livres em `/` em SSDs menores, bloqueia a criação (sem abrir prompt `sudo` inútil) quando o disco não comporta nem o mínimo seguro — redirecionando para `Suspender` (`S3` na RAM, `0 GB` em disco) — e substitui automaticamente swapfiles insuficientes pré-existentes (como `/swap/swapfile` de `512 MiB` do `archinstall` Btrfs).

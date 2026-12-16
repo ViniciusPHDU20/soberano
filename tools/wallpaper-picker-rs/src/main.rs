@@ -1,4 +1,6 @@
 mod actions;
+mod workshop;
+mod workshop_ui;
 
 use actions::{
     atomic_write_string, canonical_or_self, dirs_or_home_cache, find_workshop_dirs,
@@ -23,11 +25,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use walkdir::WalkDir;
 
+static OPEN_WORKSHOP_TAB: AtomicBool = AtomicBool::new(false);
+
 const APP_ID: &str = "org.soberano.wallpaperpicker";
-const THUMB_W: i32 = 246;
-const THUMB_H: i32 = 138;
+pub(crate) const THUMB_W: i32 = 246;
+pub(crate) const THUMB_H: i32 = 138;
 const HERO_W: i32 = 440;
 const HERO_H: i32 = 248;
 
@@ -360,7 +365,7 @@ fn scan_wallpapers() -> Vec<WallpaperItem> {
     scan_wallpapers_with_options(false)
 }
 
-fn scan_wallpapers_with_options(force_refresh: bool) -> Vec<WallpaperItem> {
+pub(crate) fn scan_wallpapers_with_options(force_refresh: bool) -> Vec<WallpaperItem> {
     let cache_root = dirs_or_home_cache();
     let manifest_file = cache_root.join("soberano_wallpapers_manifest.json");
     let sig_file = cache_root.join("soberano_wallpapers_manifest.sig");
@@ -584,6 +589,19 @@ fn apply_wallpaper(item: &WallpaperItem) {
     }
 }
 
+fn apply_live_dir(dir: &Path) {
+    let exe = std::env::current_exe().unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        PathBuf::from(home).join("dotfiles/scripts/wallpaper-picker-rs")
+    });
+    let _ = Command::new(&exe)
+        .args(["--live", dir.to_string_lossy().as_ref()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 fn stop_live_wallpaper() {
     spawn_self_cli(&["--live-stop"]);
 }
@@ -796,7 +814,7 @@ fn load_css() {
             caret-color: {search_focus_border};
             font-size: 13px;
             padding: 10px 18px;
-            min-width: 240px;
+            min-width: 170px;
             outline-style: none;
             outline-width: 0px;
             outline-color: transparent;
@@ -822,7 +840,7 @@ fn load_css() {
             color: {text_secondary};
             font-size: 12px;
             font-weight: 700;
-            padding: 9px 15px;
+            padding: 9px 12px;
             transition: all 180ms ease;
         }}
 
@@ -866,6 +884,11 @@ fn load_css() {
             border-color: {accent};
             color: #ffffff;
             box-shadow: 0 4px 14px {card_hover_glow};
+        }}
+
+        .category-chip.compact-chip {{
+            font-size: 11px;
+            padding: 5px 10px;
         }}
 
         .vault-close-btn {{
@@ -1510,6 +1533,19 @@ fn build_ui(app: &Application) {
         std::process::exit(0);
     });
 
+    let ws_actions_box = GtkBox::new(Orientation::Vertical, 10);
+    ws_actions_box.set_visible(false);
+    let ws_primary_btn = Button::with_label("󰓓  Inscrever-se e Baixar");
+    ws_primary_btn.add_css_class("hero-btn-apply");
+    let ws_unsub_btn = Button::with_label("✕  Cancelar Inscrição");
+    ws_unsub_btn.add_css_class("hero-btn-stop");
+    ws_unsub_btn.set_visible(false);
+    let ws_open_steam_btn = Button::with_label("󰏌  Abrir Página na Steam");
+    ws_open_steam_btn.add_css_class("hero-btn-random");
+    ws_actions_box.append(&ws_primary_btn);
+    ws_actions_box.append(&ws_unsub_btn);
+    ws_actions_box.append(&ws_open_steam_btn);
+
     let hint_label = Label::new(Some("Atalhos:  [Enter] Aplicar  •  [Esc] Fechar  •  Duplo Clique Aplica"));
     hint_label.add_css_class("hero-hint");
     hint_label.set_halign(gtk4::Align::Center);
@@ -1521,6 +1557,7 @@ fn build_ui(app: &Application) {
     if is_wallpaper_animator_installed() {
         actions_box.append(&wa_studio_btn);
     }
+    actions_box.append(&ws_actions_box);
     actions_box.append(&hint_label);
 
     hero_stage.append(&hero_picture);
@@ -1542,20 +1579,23 @@ fn build_ui(app: &Application) {
 
     let tabs_box = GtkBox::new(Orientation::Horizontal, 6);
     let tab_static_btn = Button::with_label(if has_live_support {
-        "󰸉  Nossos Wallpapers"
+        "󰸉  Wallpapers"
     } else {
-        "󰸉  Coleção Soberano"
+        "󰸉  Coleção"
     });
     tab_static_btn.add_css_class("tab-btn");
 
-    let tab_live_btn = Button::with_label("󰑋  Vídeos & Steam Engine");
+    let tab_live_btn = Button::with_label("󰑋  Steam Engine");
     tab_live_btn.add_css_class("tab-btn");
 
-    let tab_settings_btn = Button::with_label("󰒓  Configurar Áudio & Motor");
+    let tab_workshop_btn = Button::with_label("󰓓  Oficina Steam");
+    tab_workshop_btn.add_css_class("tab-btn");
+
+    let tab_settings_btn = Button::with_label("󰒓  Áudio & Motor");
     tab_settings_btn.add_css_class("tab-btn");
 
     // Exclusive Wallpaper Animator tab (only shown when WA is installed and has items)
-    let tab_wa_btn = Button::with_label("✨  Wallpaper Animator (IA)");
+    let tab_wa_btn = Button::with_label("✨  IA");
     tab_wa_btn.add_css_class("tab-btn");
     tab_wa_btn.set_visible(has_wa_support);
 
@@ -1568,6 +1608,9 @@ fn build_ui(app: &Application) {
     tabs_box.append(&tab_static_btn);
     if has_live_support {
         tabs_box.append(&tab_live_btn);
+    }
+    tabs_box.append(&tab_workshop_btn);
+    if has_live_support {
         tabs_box.append(&tab_settings_btn);
     }
     if has_wa_support {
@@ -1626,8 +1669,14 @@ fn build_ui(app: &Application) {
     let static_reg_for_sel = Rc::clone(&static_registry);
     let live_reg_for_sel = Rc::clone(&live_registry);
     let wa_reg_for_sel = Rc::clone(&wa_registry);
+    let ws_ctrl_holder: Rc<RefCell<Option<workshop_ui::WorkshopController>>> =
+        Rc::new(RefCell::new(None));
+    let ws_ctrl_sel = Rc::clone(&ws_ctrl_holder);
 
     let select_card = Rc::new(move |item: WallpaperItem| {
+        if let Some(ws) = ws_ctrl_sel.borrow().as_ref() {
+            ws.clear_selection();
+        }
         *sel_item_rc.borrow_mut() = item.clone();
 
         update_hero_image(&hero_img_rc, &item.preview_path);
@@ -2708,6 +2757,7 @@ fn build_ui(app: &Application) {
     let wa_view_rc = wa_view.clone();
     let tab_stat_rc = tab_static_btn.clone();
     let tab_live_rc = tab_live_btn.clone();
+    let tab_ws_rc = tab_workshop_btn.clone();
     let tab_set_rc = tab_settings_btn.clone();
     let tab_wa_rc = tab_wa_btn.clone();
     let search_rc_tab = search_entry.clone();
@@ -2716,6 +2766,66 @@ fn build_ui(app: &Application) {
     let static_len = static_wallpapers.len();
     let live_len = live_wallpapers.len();
     let wa_len = wa_wallpapers.len();
+
+    let ws_ctrl = {
+        let s_reg = Rc::clone(&static_registry);
+        let l_reg = Rc::clone(&live_registry);
+        let w_reg = Rc::clone(&wa_registry);
+        let clear_local_highlight: Rc<dyn Fn()> = Rc::new(move || {
+            for meta in s_reg.borrow().iter() {
+                meta.container.remove_css_class("selected");
+            }
+            for meta in l_reg.borrow().iter() {
+                meta.container.remove_css_class("selected");
+            }
+            for meta in w_reg.borrow().iter() {
+                meta.container.remove_css_class("selected");
+            }
+        });
+        let apply_dir_fn: Rc<dyn Fn(&Path)> = Rc::new(|dir: &Path| {
+            apply_live_dir(dir);
+        });
+        workshop_ui::build_workshop_section(
+            workshop_ui::HeroBindings {
+                hero_picture: hero_picture.clone(),
+                hero_title: hero_title.clone(),
+                category_badge: category_badge.clone(),
+                status_pill: status_pill.clone(),
+                count_badge: count_badge.clone(),
+                scene_props_btn: scene_props_btn.clone(),
+                compat_hint_btn: compat_hint_btn.clone(),
+                apply_btn: apply_btn.clone(),
+                random_btn: random_btn.clone(),
+                stop_btn: stop_btn.clone(),
+                wa_studio_btn: wa_studio_btn.clone(),
+                ws_actions_box: ws_actions_box.clone(),
+                ws_primary_btn: ws_primary_btn.clone(),
+                ws_unsub_btn: ws_unsub_btn.clone(),
+                ws_open_steam_btn: ws_open_steam_btn.clone(),
+            },
+            &window,
+            apply_dir_fn,
+            clear_local_highlight,
+            has_live_support,
+            is_wallpaper_animator_installed(),
+        )
+    };
+    *ws_ctrl_holder.borrow_mut() = Some(ws_ctrl.clone());
+    let ws_view_rc = ws_ctrl.root_view.clone();
+    let ws_ctrl_search = ws_ctrl.clone();
+    let tab_state_search = Rc::clone(&active_tab_state);
+    search_entry.connect_activate(move |entry| {
+        if *tab_state_search.borrow() == "workshop" {
+            ws_ctrl_search.trigger_search(entry.text().as_str());
+        }
+    });
+    let ws_ctrl_clear = ws_ctrl.clone();
+    let tab_state_clear = Rc::clone(&active_tab_state);
+    search_entry.connect_search_changed(move |entry| {
+        if *tab_state_clear.borrow() == "workshop" && entry.text().is_empty() {
+            ws_ctrl_clear.clear_search_if_active();
+        }
+    });
 
     let rebuild_props_view: Rc<dyn Fn(&WallpaperItem)> = {
         let content_box = props_content.clone();
@@ -3050,8 +3160,10 @@ fn build_ui(app: &Application) {
         let set_v = set_view_rc.clone();
         let props_v = props_view_rc.clone();
         let wa_v = wa_view_rc.clone();
+        let ws_v = ws_view_rc.clone();
         let t_stat = tab_stat_rc.clone();
         let t_live = tab_live_rc.clone();
+        let t_ws = tab_ws_rc.clone();
         let t_set = tab_set_rc.clone();
         let t_wa = tab_wa_rc.clone();
         let search_p = search_rc_tab.clone();
@@ -3059,17 +3171,21 @@ fn build_ui(app: &Application) {
         let tab_state_p = Rc::clone(&tab_state_1);
         let sel_p = Rc::clone(&selected_item);
         let rebuild_p = Rc::clone(&rebuild_props_view);
+        let ws_rel_p = ws_ctrl.clone();
         scene_props_btn.connect_clicked(move |_| {
+            ws_rel_p.release_textures();
             let item = sel_p.borrow().clone();
             rebuild_p(&item);
             *tab_state_p.borrow_mut() = "props";
             t_stat.remove_css_class("active");
             t_live.remove_css_class("active");
+            t_ws.remove_css_class("active");
             t_set.remove_css_class("active");
             t_wa.remove_css_class("active");
 
             stat_v.set_visible(false);
             live_v.set_visible(false);
+            ws_v.set_visible(false);
             set_v.set_visible(false);
             wa_v.set_visible(false);
             props_v.set_visible(true);
@@ -3090,130 +3206,213 @@ fn build_ui(app: &Application) {
     // Tab 1: Nossos Wallpapers
     let stat_view_c1 = stat_view_rc.clone();
     let live_view_c1 = live_view_rc.clone();
+    let ws_view_c1 = ws_view_rc.clone();
     let set_view_c1 = set_view_rc.clone();
     let props_view_c1 = props_view_rc.clone();
     let wa_view_c1 = wa_view_rc.clone();
     let t_stat_c1 = tab_stat_rc.clone();
     let t_live_c1 = tab_live_rc.clone();
+    let t_ws_c1 = tab_ws_rc.clone();
     let t_set_c1 = tab_set_rc.clone();
     let t_wa_c1 = tab_wa_rc.clone();
     let search_c1 = search_rc_tab.clone();
     let count_c1 = count_rc_tab.clone();
     let tab_state_c1 = Rc::clone(&tab_state_1);
     let recomp_t1 = Rc::clone(&recompute_filter);
+    let sel_fn_t1 = Rc::clone(&select_card);
+    let sel_item_t1 = Rc::clone(&selected_item);
+    let ws_rel_t1 = ws_ctrl.clone();
     tab_static_btn.connect_clicked(move |_| {
+        ws_rel_t1.release_textures();
         *tab_state_c1.borrow_mut() = "static";
         t_stat_c1.add_css_class("active");
         t_live_c1.remove_css_class("active");
+        t_ws_c1.remove_css_class("active");
         t_set_c1.remove_css_class("active");
         t_wa_c1.remove_css_class("active");
 
         stat_view_c1.set_visible(true);
         live_view_c1.set_visible(false);
+        ws_view_c1.set_visible(false);
         set_view_c1.set_visible(false);
         props_view_c1.set_visible(false);
         wa_view_c1.set_visible(false);
 
+        search_c1.set_placeholder_text(Some("Pesquisar nesta seção..."));
         search_c1.set_visible(true);
         count_c1.set_visible(true);
         count_c1.set_text(&format!("{} Wallpapers", static_len));
+        let cur = sel_item_t1.borrow().clone();
+        sel_fn_t1(cur);
         recomp_t1();
     });
 
     // Tab 2: Vídeos & Steam Engine
     let stat_view_c2 = stat_view_rc.clone();
     let live_view_c2 = live_view_rc.clone();
+    let ws_view_c2 = ws_view_rc.clone();
     let set_view_c2 = set_view_rc.clone();
     let props_view_c2 = props_view_rc.clone();
     let wa_view_c2 = wa_view_rc.clone();
     let t_stat_c2 = tab_stat_rc.clone();
     let t_live_c2 = tab_live_rc.clone();
+    let t_ws_c2 = tab_ws_rc.clone();
     let t_set_c2 = tab_set_rc.clone();
     let t_wa_c2 = tab_wa_rc.clone();
     let search_c2 = search_rc_tab.clone();
     let count_c2 = count_rc_tab.clone();
     let tab_state_c2 = Rc::clone(&tab_state_1);
     let recomp_t2 = Rc::clone(&recompute_filter);
+    let sel_fn_t2 = Rc::clone(&select_card);
+    let sel_item_t2 = Rc::clone(&selected_item);
+    let ws_rel_t2 = ws_ctrl.clone();
     tab_live_btn.connect_clicked(move |_| {
+        ws_rel_t2.release_textures();
         *tab_state_c2.borrow_mut() = "live";
         t_live_c2.add_css_class("active");
         t_stat_c2.remove_css_class("active");
+        t_ws_c2.remove_css_class("active");
         t_set_c2.remove_css_class("active");
         t_wa_c2.remove_css_class("active");
 
         stat_view_c2.set_visible(false);
         live_view_c2.set_visible(true);
+        ws_view_c2.set_visible(false);
         set_view_c2.set_visible(false);
         props_view_c2.set_visible(false);
         wa_view_c2.set_visible(false);
 
+        search_c2.set_placeholder_text(Some("Pesquisar nesta seção..."));
         search_c2.set_visible(true);
         count_c2.set_visible(true);
         count_c2.set_text(&format!("{} Vídeos & Cenas", live_len));
+        let cur = sel_item_t2.borrow().clone();
+        sel_fn_t2(cur);
         recomp_t2();
     });
+
+    // Tab 2B: Oficina Steam (AppID 431960 + QR Auth)
+    {
+        let stat_view_cw = stat_view_rc.clone();
+        let live_view_cw = live_view_rc.clone();
+        let ws_view_cw = ws_view_rc.clone();
+        let set_view_cw = set_view_rc.clone();
+        let props_view_cw = props_view_rc.clone();
+        let wa_view_cw = wa_view_rc.clone();
+        let t_stat_cw = tab_stat_rc.clone();
+        let t_live_cw = tab_live_rc.clone();
+        let t_ws_cw = tab_ws_rc.clone();
+        let t_set_cw = tab_set_rc.clone();
+        let t_wa_cw = tab_wa_rc.clone();
+        let search_cw = search_rc_tab.clone();
+        let count_cw = count_rc_tab.clone();
+        let tab_state_cw = Rc::clone(&tab_state_1);
+        let ws_ctrl_cw = ws_ctrl.clone();
+        tab_workshop_btn.connect_clicked(move |_| {
+            *tab_state_cw.borrow_mut() = "workshop";
+            t_ws_cw.add_css_class("active");
+            t_stat_cw.remove_css_class("active");
+            t_live_cw.remove_css_class("active");
+            t_set_cw.remove_css_class("active");
+            t_wa_cw.remove_css_class("active");
+
+            stat_view_cw.set_visible(false);
+            live_view_cw.set_visible(false);
+            ws_view_cw.set_visible(true);
+            set_view_cw.set_visible(false);
+            props_view_cw.set_visible(false);
+            wa_view_cw.set_visible(false);
+
+            search_cw.set_placeholder_text(Some("Pesquisar Oficina ou colar URL / ID e Enter..."));
+            search_cw.set_visible(true);
+            count_cw.set_visible(true);
+            ws_ctrl_cw.sync_count_badge();
+            ws_ctrl_cw.ensure_loaded();
+        });
+    }
 
     // Tab 3: Configurar Áudio & Motor
     let stat_view_c3 = stat_view_rc.clone();
     let live_view_c3 = live_view_rc.clone();
+    let ws_view_c3 = ws_view_rc.clone();
     let set_view_c3 = set_view_rc.clone();
     let props_view_c3 = props_view_rc.clone();
     let wa_view_c3 = wa_view_rc.clone();
     let t_stat_c3 = tab_stat_rc.clone();
     let t_live_c3 = tab_live_rc.clone();
+    let t_ws_c3 = tab_ws_rc.clone();
     let t_set_c3 = tab_set_rc.clone();
     let t_wa_c3 = tab_wa_rc.clone();
     let search_c3 = search_rc_tab.clone();
     let count_c3 = count_rc_tab.clone();
     let tab_state_c3 = Rc::clone(&tab_state_1);
+    let sel_fn_t3 = Rc::clone(&select_card);
+    let sel_item_t3 = Rc::clone(&selected_item);
+    let ws_rel_t3 = ws_ctrl.clone();
     tab_settings_btn.connect_clicked(move |_| {
+        ws_rel_t3.release_textures();
         *tab_state_c3.borrow_mut() = "settings";
         t_set_c3.add_css_class("active");
         t_stat_c3.remove_css_class("active");
         t_live_c3.remove_css_class("active");
+        t_ws_c3.remove_css_class("active");
         t_wa_c3.remove_css_class("active");
 
         stat_view_c3.set_visible(false);
         live_view_c3.set_visible(false);
+        ws_view_c3.set_visible(false);
         set_view_c3.set_visible(true);
         props_view_c3.set_visible(false);
         wa_view_c3.set_visible(false);
 
         search_c3.set_visible(false);
         count_c3.set_visible(false);
+        let cur = sel_item_t3.borrow().clone();
+        sel_fn_t3(cur);
     });
 
     // Tab 4: Wallpaper Animator (IA) — exclusive
     if has_wa_support {
         let stat_view_c4 = stat_view_rc.clone();
         let live_view_c4 = live_view_rc.clone();
+        let ws_view_c4 = ws_view_rc.clone();
         let set_view_c4 = set_view_rc.clone();
         let props_view_c4 = props_view_rc.clone();
         let wa_view_c4 = wa_view_rc.clone();
         let t_stat_c4 = tab_stat_rc.clone();
         let t_live_c4 = tab_live_rc.clone();
+        let t_ws_c4 = tab_ws_rc.clone();
         let t_set_c4 = tab_set_rc.clone();
         let t_wa_c4 = tab_wa_rc.clone();
         let search_c4 = search_rc_tab.clone();
         let count_c4 = count_rc_tab.clone();
         let tab_state_c4 = Rc::clone(&tab_state_1);
         let recomp_t4 = Rc::clone(&recompute_filter);
+        let sel_fn_t4 = Rc::clone(&select_card);
+        let sel_item_t4 = Rc::clone(&selected_item);
+        let ws_rel_t4 = ws_ctrl.clone();
         tab_wa_btn.connect_clicked(move |_| {
+            ws_rel_t4.release_textures();
             *tab_state_c4.borrow_mut() = "wa";
             t_wa_c4.add_css_class("active");
             t_stat_c4.remove_css_class("active");
             t_live_c4.remove_css_class("active");
+            t_ws_c4.remove_css_class("active");
             t_set_c4.remove_css_class("active");
 
             stat_view_c4.set_visible(false);
             live_view_c4.set_visible(false);
+            ws_view_c4.set_visible(false);
             set_view_c4.set_visible(false);
             props_view_c4.set_visible(false);
             wa_view_c4.set_visible(true);
 
+            search_c4.set_placeholder_text(Some("Pesquisar nesta seção..."));
             search_c4.set_visible(true);
             count_c4.set_visible(true);
             count_c4.set_text(&format!("{} Criações IA", wa_len));
+            let cur = sel_item_t4.borrow().clone();
+            sel_fn_t4(cur);
             recomp_t4();
         });
     }
@@ -3225,6 +3424,7 @@ fn build_ui(app: &Application) {
         vault_stage.append(&settings_view);
         vault_stage.append(&props_view);
     }
+    vault_stage.append(&ws_ctrl.root_view);
     if has_wa_support {
         vault_stage.append(&wa_view);
     }
@@ -3260,12 +3460,26 @@ fn build_ui(app: &Application) {
     key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let win_key = window.clone();
     let sel_for_key = Rc::clone(&selected_item);
+    let tab_state_key = Rc::clone(&active_tab_state);
+    let search_key = search_entry.clone();
+    let ws_btn_key = ws_primary_btn.clone();
+    let ws_box_key = ws_actions_box.clone();
 
     key_controller.connect_key_pressed(move |_, keyval, _, _| {
         if keyval == gdk::Key::Escape {
             win_key.close();
             std::process::exit(0);
         } else if keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter {
+            if *tab_state_key.borrow() == "workshop" {
+                if search_key.has_focus() {
+                    return glib::Propagation::Proceed;
+                }
+                if ws_box_key.is_visible() {
+                    ws_btn_key.emit_clicked();
+                    return glib::Propagation::Stop;
+                }
+                return glib::Propagation::Proceed;
+            }
             let item = sel_for_key.borrow();
             apply_wallpaper(&item);
             win_key.close();
@@ -3278,6 +3492,9 @@ fn build_ui(app: &Application) {
     window.add_controller(key_controller);
 
     window.set_child(Some(&root_box));
+    if OPEN_WORKSHOP_TAB.load(Ordering::Relaxed) {
+        tab_workshop_btn.emit_clicked();
+    }
     window.present();
 }
 
@@ -3293,9 +3510,13 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::from(code as u8);
     }
 
+    if args.iter().any(|a| a == "--workshop") {
+        OPEN_WORKSHOP_TAB.store(true, Ordering::Relaxed);
+    }
+
     let app = Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
-    app.run()
+    app.run_with_args(&["wallpaper-picker-rs"])
 }
 
 #[cfg(test)]

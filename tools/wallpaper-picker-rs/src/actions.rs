@@ -1053,7 +1053,13 @@ pub fn is_live_engine_running() -> bool {
     is_proc_running_by_name("linux-wallpaperengine")
 }
 
-pub(crate) fn parse_hyprland_monitors_json(json_bytes: &[u8]) -> Vec<String> {
+struct ParsedMonitor {
+    name: String,
+    focused: bool,
+    resolution: Option<(u32, u32)>,
+}
+
+fn parse_active_monitors(json_bytes: &[u8]) -> Vec<ParsedMonitor> {
     let Ok(monitors) = serde_json::from_slice::<serde_json::Value>(json_bytes) else {
         return Vec::new();
     };
@@ -1061,9 +1067,7 @@ pub(crate) fn parse_hyprland_monitors_json(json_bytes: &[u8]) -> Vec<String> {
         return Vec::new();
     };
 
-    let mut focused_name: Option<String> = None;
-    let mut others: Vec<String> = Vec::new();
-
+    let mut out: Vec<ParsedMonitor> = Vec::new();
     for m in arr {
         if m.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
             continue;
@@ -1077,23 +1081,53 @@ pub(crate) fn parse_hyprland_monitors_json(json_bytes: &[u8]) -> Vec<String> {
         let Some(name) = m.get("name").and_then(|v| v.as_str()).map(str::trim) else {
             continue;
         };
-        if name.is_empty() {
+        if name.is_empty() || out.iter().any(|existing| existing.name == name) {
             continue;
         }
-        if m.get("focused").and_then(|v| v.as_bool()) == Some(true) && focused_name.is_none() {
-            focused_name = Some(name.to_string());
-        } else if !others.iter().any(|existing| existing == name) {
-            others.push(name.to_string());
-        }
+        let focused = m.get("focused").and_then(|v| v.as_bool()) == Some(true);
+        let resolution = match (
+            m.get("width").and_then(|v| v.as_u64()),
+            m.get("height").and_then(|v| v.as_u64()),
+        ) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => {
+                let rot = m.get("transform").and_then(|v| v.as_u64()).unwrap_or(0) % 2 == 1;
+                if rot {
+                    Some((h as u32, w as u32))
+                } else {
+                    Some((w as u32, h as u32))
+                }
+            }
+            _ => None,
+        };
+        out.push(ParsedMonitor {
+            name: name.to_string(),
+            focused,
+            resolution,
+        });
     }
+    out.sort_by_key(|m| !m.focused);
+    out
+}
 
-    let mut result = Vec::with_capacity(others.len() + 1);
-    if let Some(f) = focused_name {
-        others.retain(|o| o != &f);
-        result.push(f);
+pub(crate) fn parse_hyprland_monitors_json(json_bytes: &[u8]) -> Vec<String> {
+    parse_active_monitors(json_bytes)
+        .into_iter()
+        .map(|m| m.name)
+        .collect()
+}
+
+pub(crate) fn parse_primary_monitor_resolution_json(json_bytes: &[u8]) -> Option<(u32, u32)> {
+    parse_active_monitors(json_bytes)
+        .into_iter()
+        .find_map(|m| m.resolution)
+}
+
+pub fn detect_primary_monitor_resolution() -> Option<(u32, u32)> {
+    let out = Command::new("hyprctl").args(["monitors", "-j"]).output().ok()?;
+    if !out.status.success() {
+        return None;
     }
-    result.extend(others);
-    result
+    parse_primary_monitor_resolution_json(&out.stdout)
 }
 
 pub fn detect_monitors() -> Vec<String> {
@@ -3337,6 +3371,7 @@ fn print_help() {
            wallpaper-picker-rs --live-status        Exibe estado (active: ... | inactive)\n\
            wallpaper-picker-rs --live-toggle        Para live wallpaper se ativo, ou abre seletor\n\
            wallpaper-picker-rs --live-menu          Abre seletor Fuzzel de live wallpapers\n\
+           wallpaper-picker-rs --workshop           Abre o painel direto na aba Oficina Steam (QR Code)\n\
            wallpaper-picker-rs --launch-wa-studio   Inicia Wallpaper Animator Studio com auto-restore\n\
            wallpaper-picker-rs --refresh-cache      Reindexa cache do catálogo (estático + Steam + IA)\n\
            wallpaper-picker-rs -h, --help           Exibe esta ajuda\n\
@@ -3591,14 +3626,18 @@ Sink Input #219
     #[test]
     fn parse_hyprland_monitors_prioritizes_focused_and_skips_disabled_and_mirrored() {
         let sample = br#"[
-            {"name":"HDMI-A-1","focused":false,"disabled":false,"mirrorOf":"none"},
-            {"name":"DP-3","focused":false,"disabled":true,"mirrorOf":"none"},
-            {"name":"DP-4","focused":false,"disabled":false,"mirrorOf":"DP-2"},
-            {"name":"DP-2","focused":true,"disabled":false,"mirrorOf":"none"}
+            {"name":"HDMI-A-1","width":1920,"height":1080,"transform":0,"focused":false,"disabled":false,"mirrorOf":"none"},
+            {"name":"DP-3","width":2560,"height":1440,"transform":0,"focused":false,"disabled":true,"mirrorOf":"none"},
+            {"name":"DP-4","width":3840,"height":2160,"transform":0,"focused":false,"disabled":false,"mirrorOf":"DP-2"},
+            {"name":"DP-2","width":2560,"height":1440,"transform":1,"focused":true,"disabled":false,"mirrorOf":"none"}
         ]"#;
         assert_eq!(
             parse_hyprland_monitors_json(sample),
             vec!["DP-2".to_string(), "HDMI-A-1".to_string()]
+        );
+        assert_eq!(
+            parse_primary_monitor_resolution_json(sample),
+            Some((1440, 2560))
         );
     }
 

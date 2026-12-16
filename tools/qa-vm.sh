@@ -582,7 +582,7 @@ studio_wh=$(capture_studio "ferramenta-temas")
 
 # Helper to open, verify surface, optionally screenshot, and close any GTK4 tool
 capture_layer_tool() {
-    local cmd="$1" ns="$2" out_name="$3" close_cmd="$4" max_tries="${5:-30}"
+    local cmd="$1" ns="$2" out_name="$3" close_cmd="$4" max_tries="${5:-30}" settle="${6:-1.4}"
     systemd-run --user --scope --quiet -- $cmd >/dev/null 2>&1 &
     local twh=""
     for _ in $(seq 1 "$max_tries"); do
@@ -591,7 +591,7 @@ capture_layer_tool() {
         [ -n "$twh" ] && break
         sleep 0.15
     done
-    sleep 1.4
+    sleep "$settle"
     if [ "$CAPTURE_FLAG" -eq 1 ] && [ -n "$twh" ] && [ -n "$out_name" ]; then
         grim "/tmp/qa-shots/${out_name}.png" 2>/dev/null || bad=1
     fi
@@ -612,6 +612,7 @@ kb_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-keybinds-rs" "sober
 hw_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-hardware-menu-rs" "soberano-hardware-menu" "suite-hardware-origami" "$HOME/dotfiles/scripts/soberano-hardware-menu-rs")
 sys_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-sysup-rs" "soberano-sysup" "suite-sysup-origami" "$HOME/dotfiles/scripts/soberano-sysup-rs")
 wp_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/wallpaper-picker-rs" "soberano-wallpaper-picker" "suite-wallpaper-origami" "pkill -f wallpaper-picker-rs" 40)
+wp_ws=$(capture_layer_tool "$HOME/dotfiles/scripts/wallpaper-picker-rs --workshop" "soberano-wallpaper-picker" "suite-wallpaper-workshop" "pkill -f wallpaper-picker-rs" 40 3.2)
 ov_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-overview.sh" "soberano-overview-rs" "suite-overview-origami" "$HOME/dotfiles/scripts/soberano-overview.sh")
 pkill -f '^/.*soberano-overview-rs$' >/dev/null 2>&1 || true
 
@@ -638,10 +639,10 @@ else
     printf "FAIL Studio   | biolum=%-10s | origami=%-10s\n" "${studio_wh:-NONE}" "${studio_origami_wh:-NONE}"
     bad=1
 fi
-if [ -n "$kb_bio" ] && [ -n "$hw_bio" ] && [ -n "$kb_ori" ] && [ -n "$hw_ori" ] && [ -n "$sys_ori" ] && [ -n "$wp_ori" ] && [ -n "$ov_ori" ] && [ -n "$dp_ori" ]; then
-    printf "OK   GTK4Suite| kb=%s/%s | hw=%s/%s | sys=%s | wp=%s | ov=%s | disp=%s\n" "$kb_bio" "$kb_ori" "$hw_bio" "$hw_ori" "$sys_ori" "$wp_ori" "$ov_ori" "$dp_ori"
+if [ -n "$kb_bio" ] && [ -n "$hw_bio" ] && [ -n "$kb_ori" ] && [ -n "$hw_ori" ] && [ -n "$sys_ori" ] && [ -n "$wp_ori" ] && [ -n "$wp_ws" ] && [ -n "$ov_ori" ] && [ -n "$dp_ori" ]; then
+    printf "OK   GTK4Suite| kb=%s/%s | hw=%s/%s | sys=%s | wp=%s | ws=%s | ov=%s | disp=%s\n" "$kb_bio" "$kb_ori" "$hw_bio" "$hw_ori" "$sys_ori" "$wp_ori" "$wp_ws" "$ov_ori" "$dp_ori"
 else
-    printf "FAIL GTK4Suite| kb=%s/%s | hw=%s/%s | sys=%s | wp=%s | ov=%s | disp=%s\n" "${kb_bio:-NONE}" "${kb_ori:-NONE}" "${hw_bio:-NONE}" "${hw_ori:-NONE}" "${sys_ori:-NONE}" "${wp_ori:-NONE}" "${ov_ori:-NONE}" "${dp_ori:-NONE}"
+    printf "FAIL GTK4Suite| kb=%s/%s | hw=%s/%s | sys=%s | wp=%s | ws=%s | ov=%s | disp=%s\n" "${kb_bio:-NONE}" "${kb_ori:-NONE}" "${hw_bio:-NONE}" "${hw_ori:-NONE}" "${sys_ori:-NONE}" "${wp_ori:-NONE}" "${wp_ws:-NONE}" "${ov_ori:-NONE}" "${dp_ori:-NONE}"
     bad=1
 fi
 
