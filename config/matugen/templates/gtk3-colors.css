@@ -34,12 +34,15 @@
 @define-color borders {{colors.outline_variant.default.hex}};
 @define-color unfocused_borders {{colors.outline_variant.default.hex}};
 
-/* Nemo / XApp toolbar & headerbar dark-palette alignment */
+/* Nemo / XApp complete Matugen alignment (overrides adw-gtk3 background-image & fixes rubberband trails) */
+.nemo-window,
+.nemo-window window.background,
 .nemo-window headerbar,
 .nemo-window menubar,
 .nemo-window toolbar,
 .nemo-window .primary-toolbar,
-.nemo-window .nemo-pathbar-button {
+.nemo-window .nemo-pathbar-button,
+.nemo-window statusbar {
     background-image: none;
     background-color: @headerbar_bg_color;
     color: @headerbar_fg_color;
@@ -47,8 +50,73 @@
 }
 
 .nemo-window .sidebar,
+.nemo-window .sidebar scrolledwindow.frame.nemo-places-sidebar,
+.nemo-window .sidebar viewport.frame,
+.nemo-window .sidebar viewport.frame box.vertical,
+.nemo-window .sidebar viewport.frame box.vertical treeview.view.places-treeview,
 .nemo-window placessidebar,
 .nemo-window placessidebar list {
+    background-image: none;
     background-color: @sidebar_bg_color;
     color: @sidebar_fg_color;
+}
+
+.nemo-window .sidebar treeview.view.places-treeview:selected,
+.nemo-window .sidebar viewport.frame box.vertical treeview.view.places-treeview:selected,
+.nemo-window placessidebar row:selected {
+    background-image: none;
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
+
+.nemo-window .sidebar viewport.frame box.vertical treeview.view.places-treeview:not(:selected):not(:backdrop):hover {
+    background-image: none;
+    background-color: alpha(@window_fg_color, 0.08);
+}
+
+.nemo-window .nemo-window-pane .view,
+.nemo-window .nemo-window-pane iconview,
+.nemo-window .nemo-window-pane treeview.view {
+    background-image: none;
+    background-color: @view_bg_color;
+    color: @view_fg_color;
+}
+
+.nemo-window .nemo-inactive-pane .view,
+.nemo-window .nemo-inactive-pane iconview {
+    background-image: none;
+    background-color: @window_bg_color;
+    color: @window_fg_color;
+}
+
+.nemo-window .view:selected,
+.nemo-window .view:selected:focus,
+.nemo-window iconview.view:selected,
+.nemo-window treeview.view:selected,
+.nemo-window .nemo-window-pane widget.entry:selected {
+    background-image: none;
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
+
+.nemo-window .nemo-window-pane widget.entry {
+    border: 1px solid @accent_bg_color;
+    color: @view_fg_color;
+    background-color: @view_bg_color;
+}
+
+/* Crisp rubberband selection without GTK3 EelCanvas Wayland line trails */
+.nemo-window .rubberband,
+.nemo-window rubberband,
+.nemo-window .view .rubberband,
+.nemo-window iconview .rubberband,
+.nemo-window treeview.view .rubberband,
+.rubberband,
+rubberband {
+    border: 1px solid @accent_color;
+    background-color: alpha(@accent_color, 0.18);
+    background-image: none;
+    border-radius: 3px;
+    outline: none;
+    box-shadow: none;
 }

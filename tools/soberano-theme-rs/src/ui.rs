@@ -33,8 +33,9 @@ use crate::engine::{
 use crate::preview::{draw_preset_preview, PreviewPalette};
 use crate::specs::{resolve_preset, PRESETS, THEMES};
 use crate::store::{
-    download_store_preview, fetch_registry, format_size_mb, install_store_theme, is_version_newer,
-    list_installed_external_themes, remove_external_theme, resolve_registry_url,
+    cache_symbolic_svg, download_store_emblem, download_store_preview, fetch_registry,
+    format_size_mb, install_store_theme, is_version_newer, list_installed_external_themes,
+    remove_external_theme, resolve_registry_url, store_emblems_dir,
     upgrade_installed_store_themes, StoreEntry, StoreRegistry, StoreUpgradeReport,
 };
 
@@ -829,18 +830,56 @@ fn make_chip(text: &str, accent: bool) -> Label {
     lbl
 }
 
-fn load_emblem_image(dotfiles: &Path, icon_name: &str) -> Image {
-    let svg_path = dotfiles
-        .join("config/wayle/icons")
-        .join(format!("{icon_name}.svg"));
-    let img = if svg_path.is_file() {
-        Image::from_file(&svg_path)
-    } else {
-        Image::from_icon_name("preferences-desktop-theme-symbolic")
+fn load_emblem_image_sized(
+    dotfiles: &Path,
+    slug_hint: Option<&str>,
+    custom_svg: Option<&Path>,
+    icon_name: &str,
+    size: i32,
+) -> Image {
+    let mut resolved: Option<PathBuf> = None;
+
+    if let Some(p) = custom_svg {
+        if p.is_file() {
+            let is_sym = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.ends_with("-symbolic.svg"))
+                .unwrap_or(false);
+            resolved = if is_sym {
+                Some(p.to_path_buf())
+            } else {
+                cache_symbolic_svg(slug_hint.unwrap_or("ext"), p)
+            };
+        }
+    }
+
+    if resolved.is_none() && !icon_name.is_empty() {
+        let stem = icon_name.strip_suffix(".svg").unwrap_or(icon_name);
+        let candidate = dotfiles.join("config/wayle/icons").join(format!("{stem}.svg"));
+        if candidate.is_file() {
+            resolved = Some(candidate);
+        }
+    }
+
+    if resolved.is_none() {
+        let beastie = dotfiles.join("config/wayle/icons/cm-beastie-symbolic.svg");
+        if beastie.is_file() {
+            resolved = Some(beastie);
+        }
+    }
+
+    let img = match resolved {
+        Some(path) => Image::from_file(path),
+        None => Image::from_icon_name("applications-system-symbolic"),
     };
-    img.set_pixel_size(18);
+    img.set_pixel_size(size);
     img.add_css_class("ts-emblem");
     img
+}
+
+fn load_emblem_image(dotfiles: &Path, icon_name: &str) -> Image {
+    load_emblem_image_sized(dotfiles, None, None, icon_name, 18)
 }
 
 pub fn launch_picker(initial_tab: PickerTab) -> glib::ExitCode {
@@ -916,11 +955,22 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     let hero_emblem = GtkBox::new(Orientation::Horizontal, 0);
     hero_emblem.add_css_class("ts-hero-emblem");
     hero_emblem.set_valign(gtk4::Align::Center);
-    let hero_icon_name = active_ext
-        .map(|e| e.dash_icon.as_str())
-        .unwrap_or(cur_spec.dash_icon);
-    let hero_img = load_emblem_image(&dotfiles, hero_icon_name);
-    hero_img.set_pixel_size(24);
+    let (hero_slug_hint, hero_custom_svg, hero_icon_name) = if let Some(ext) = active_ext {
+        (
+            Some(ext.slug.as_str()),
+            Some(ext.dir.join(&ext.dash_icon)),
+            ext.dash_icon.as_str(),
+        )
+    } else {
+        (None, None, cur_spec.dash_icon)
+    };
+    let hero_img = load_emblem_image_sized(
+        &dotfiles,
+        hero_slug_hint,
+        hero_custom_svg.as_deref(),
+        hero_icon_name,
+        24,
+    );
     hero_emblem.append(&hero_img);
 
     let title_col = GtkBox::new(Orientation::Vertical, 2);
@@ -1020,7 +1070,14 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         card.append(&pic);
 
         let top_meta = GtkBox::new(Orientation::Horizontal, 6);
-        top_meta.append(&load_emblem_image(&dotfiles, &ext.dash_icon));
+        let ext_svg_path = ext.dir.join(&ext.dash_icon);
+        top_meta.append(&load_emblem_image_sized(
+            &dotfiles,
+            Some(&ext.slug),
+            Some(&ext_svg_path),
+            &ext.dash_icon,
+            18,
+        ));
         let name_lbl = Label::new(Some(&ext.name));
         name_lbl.add_css_class("ts-card-name");
         name_lbl.set_halign(gtk4::Align::Start);
@@ -1244,6 +1301,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     enum StoreMsg {
         Registry(Result<(StoreRegistry, bool), String>),
         Preview(String, PathBuf),
+        Emblem(String, PathBuf),
         Installed {
             slug: String,
             apply: bool,
@@ -1302,6 +1360,8 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         Rc::new(RefCell::new(Vec::new()));
     let store_pics_rc: Rc<RefCell<HashMap<String, Picture>>> =
         Rc::new(RefCell::new(HashMap::new()));
+    let store_emblems_rc: Rc<RefCell<HashMap<String, Image>>> =
+        Rc::new(RefCell::new(HashMap::new()));
     let store_loaded = Rc::new(Cell::new(false));
     let store_entries_rc: Rc<RefCell<(Vec<StoreEntry>, bool)>> =
         Rc::new(RefCell::new((Vec::new(), false)));
@@ -1344,6 +1404,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let flow = store_flow.clone();
         let cards_ref = Rc::clone(&store_cards_rc);
         let pics_ref = Rc::clone(&store_pics_rc);
+        let emblems_ref = Rc::clone(&store_emblems_rc);
         let entries_ref = Rc::clone(&store_entries_rc);
         let status_lbl = store_status_lbl.clone();
         let upgrade_btn = btn_upgrade_all.clone();
@@ -1351,6 +1412,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let tx_actions = store_tx.clone();
         let closer_store = Rc::clone(&close_window);
         let reg_url_str = reg_url_display.clone();
+        let dotfiles_store = dotfiles.clone();
 
         Rc::new(move || {
             while let Some(child) = flow.first_child() {
@@ -1358,6 +1420,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
             }
             cards_ref.borrow_mut().clear();
             pics_ref.borrow_mut().clear();
+            emblems_ref.borrow_mut().clear();
 
             let (entries, is_custom) = entries_ref.borrow().clone();
             let installed_now = list_installed_external_themes();
@@ -1408,6 +1471,22 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 card.append(&pic);
 
                 let row1 = GtkBox::new(Orientation::Horizontal, 6);
+                let cached_emblem = store_emblems_dir().join(format!("{}-symbolic.svg", entry.slug));
+                let local_emblem = installed_ext.map(|ext| ext.dir.join(&ext.dash_icon));
+                let initial_svg = local_emblem
+                    .as_deref()
+                    .filter(|p| p.is_file())
+                    .or_else(|| cached_emblem.is_file().then_some(cached_emblem.as_path()));
+                let emblem_img = load_emblem_image_sized(
+                    &dotfiles_store,
+                    Some(&entry.slug),
+                    initial_svg,
+                    "",
+                    18,
+                );
+                let needs_emblem_fetch = initial_svg.is_none();
+                row1.append(&emblem_img);
+
                 let name_lbl = Label::new(Some(&entry.name));
                 name_lbl.add_css_class("ts-card-name");
                 name_lbl.set_halign(gtk4::Align::Start);
@@ -1594,6 +1673,17 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
 
                 cards_ref.borrow_mut().push((hay, child));
                 pics_ref.borrow_mut().insert(entry.slug.clone(), pic);
+                emblems_ref.borrow_mut().insert(entry.slug.clone(), emblem_img);
+
+                if needs_emblem_fetch {
+                    let e_em = entry.clone();
+                    let tx_em = tx_actions.clone();
+                    thread::spawn(move || {
+                        if let Some(p) = download_store_emblem(&e_em, is_custom) {
+                            let _ = tx_em.send(StoreMsg::Emblem(e_em.slug, p));
+                        }
+                    });
+                }
 
                 // Kick off async preview fetch (cached on disk)
                 if !entry.preview_url.is_empty() {
@@ -1621,6 +1711,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let status_lbl = store_status_lbl.clone();
         let entries_ref = Rc::clone(&store_entries_rc);
         let pics_ref = Rc::clone(&store_pics_rc);
+        let emblems_ref = Rc::clone(&store_emblems_rc);
         let rebuild = Rc::clone(&rebuild_store_grid);
         let closer_rx = Rc::clone(&close_window);
         glib::timeout_add_local(Duration::from_millis(80), move || {
@@ -1653,6 +1744,11 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                             } else {
                                 pic.set_filename(Some(&path));
                             }
+                        }
+                    }
+                    StoreMsg::Emblem(slug, path) => {
+                        if let Some(img) = emblems_ref.borrow().get(&slug) {
+                            img.set_from_file(Some(&path));
                         }
                     }
                     StoreMsg::Installed { slug, apply, res } => match res {

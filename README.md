@@ -202,7 +202,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ---
 
-## Fluxo do Projeto (Arquitetura v2.1.8)
+## Fluxo do Projeto (Arquitetura v2.1.9)
 
 Apenas **4 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs` e `soberano-wallpaper-watcher-rs`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
@@ -237,6 +237,10 @@ flowchart LR
   Hypr -->|Super + A / K / G / Shift + Q| O
   BootInstall --> Boot
 ```
+
+### Destaques da Versão `v2.1.9`
+- **Emblemas personalizados em 100% dos temas (`Temas`, `Loja · GitHub` e `Dashboard`)**: `soberano-theme-rs` passa a cachear os `emblem.svg` dos 25 temas da Loja como `-symbolic.svg` (recoloridos automaticamente via GTK4) e remove o fallback `preferences-desktop-theme-symbolic` (ícone azul do Papirus), exibindo emblema exclusivo também em todos os cards da Loja, no cabeçalho do Studio e no `soberano-dashboard-rs`.
+- **Integração completa Matugen/GTK no Gerenciador de Arquivos (Nemo & compatibilidade Libadwaita/GTK4)**: corrigido conflito de especificidade com `adw-gtk3` em `gtk3-colors.css` (`places-treeview` e `.nemo-window .view`), adicionado sincronismo de fonte/raios por tema via `soberano-theme.css`, atualização ao vivo das janelas GTK3 abertas logo após o `matugen`, regra `opacity = 1.0 override` no Hyprland e estilo `rubberband` limpo contra rastros de seleção.
 
 ### Destaques da Versão `v2.1.8`
 - **Atualização nativa da Loja GitHub (`store upgrade`)**: a aba `Loja · GitHub` do `soberano-theme-rs` agora compara a versão instalada localmente contra o catálogo remoto (`is_version_newer`), exibe chip `↻ vX.Y.Z` + versão antiga/nova e oferece botões **`⬆ Atualizar`** / **`⬆ Atualizar & Aplicar`** / **`⬆ Atualizar instalados (N)`** com substituição atômica protegida por SHA-256 (nunca remove o tema local se offline ou corrompido). No CLI/updater, `soberano-theme-rs store upgrade [--quiet] [--no-apply]` atualiza os pacotes externos automaticamente durante `soberano-update`.

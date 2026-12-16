@@ -121,6 +121,94 @@ pub fn store_thumbs_dir() -> PathBuf {
     cache_dir().join("soberano_store_thumbs")
 }
 
+pub fn store_emblems_dir() -> PathBuf {
+    cache_dir().join("soberano_emblems")
+}
+
+pub fn sanitize_symbolic_svg(raw: &str) -> Option<String> {
+    let low = raw.to_ascii_lowercase();
+    if !low.contains("<svg") || low.contains("<script") || raw.len() > 65_536 {
+        return None;
+    }
+    Some(
+        raw.replace("fill='rgb(0,0,0)'", "fill='currentColor'")
+            .replace("fill=\"rgb(0,0,0)\"", "fill=\"currentColor\""),
+    )
+}
+
+/// Ensures an arbitrary SVG file (such as `emblem.svg` from a Store package) is cached with
+/// GTK4's `-symbolic.svg` filename suffix so librsvg/GTK4 automatically recolors `currentColor`
+/// to match the active theme instead of rendering black-on-dark.
+pub fn cache_symbolic_svg(slug: &str, svg_path: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(svg_path).ok()?;
+    let clean = sanitize_symbolic_svg(&raw)?;
+    let dir = store_emblems_dir();
+    let dst = dir.join(format!("{slug}-symbolic.svg"));
+    if dst.is_file() {
+        if let Ok(existing) = fs::read_to_string(&dst) {
+            if existing == clean {
+                return Some(dst);
+            }
+        }
+    }
+    write_file_ensuring_dir(&dst, &clean).ok()?;
+    Some(dst)
+}
+
+pub fn resolve_store_emblem_url(entry: &StoreEntry) -> Option<String> {
+    let prev_suffix = format!("/previews/{}.webp", entry.slug);
+    if let Some(base) = entry.preview_url.strip_suffix(&prev_suffix) {
+        return Some(format!("{base}/themes/{}/emblem.svg", entry.slug));
+    }
+    let pkg_suffix = format!("/packages/{}.tar.zst", entry.slug);
+    if let Some(base) = entry.archive_url.strip_suffix(&pkg_suffix) {
+        return Some(format!("{base}/themes/{}/emblem.svg", entry.slug));
+    }
+    None
+}
+
+pub fn download_store_emblem(entry: &StoreEntry, allow_localhost: bool) -> Option<PathBuf> {
+    if !is_valid_slug(&entry.slug) {
+        return None;
+    }
+    let installed_emblem = external_themes_dir().join(&entry.slug).join("emblem.svg");
+    if installed_emblem.is_file() {
+        return cache_symbolic_svg(&entry.slug, &installed_emblem);
+    }
+    let dst = store_emblems_dir().join(format!("{}-symbolic.svg", entry.slug));
+    if dst.is_file() && fs::metadata(&dst).map(|m| m.len() > 32).unwrap_or(false) {
+        return Some(dst);
+    }
+    let url = resolve_store_emblem_url(entry)?;
+    if !is_allowed_url(&url, allow_localhost) {
+        return None;
+    }
+    let dir = store_emblems_dir();
+    let _ = fs::create_dir_all(&dir);
+    let out = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "10",
+            "--max-filesize",
+            "65536",
+            &url,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8(out.stdout).ok()?;
+    let clean = sanitize_symbolic_svg(&raw)?;
+    write_file_ensuring_dir(&dst, &clean).ok()?;
+    Some(dst)
+}
+
 pub fn store_registry_cache_path() -> PathBuf {
     cache_dir().join("soberano_store_registry.json")
 }
@@ -1319,7 +1407,19 @@ pub fn install_store_theme(
     let _ = fs::remove_dir_all(&backup_dir);
     let _ = fs::remove_dir_all(&stage_dir);
 
-    load_external_theme_dir(&final_dir)
+    let loaded = load_external_theme_dir(&final_dir)?;
+    if loaded.dash_icon.ends_with(".svg") {
+        let svg_src = loaded.dir.join(&loaded.dash_icon);
+        if let Some(sym) = cache_symbolic_svg(&loaded.slug, &svg_src) {
+            if let Ok(body) = fs::read_to_string(&sym) {
+                let wayle_dst = data_dir()
+                    .join("wayle/icons/hicolor/scalable/actions")
+                    .join(format!("cm-store-{}-symbolic.svg", loaded.slug));
+                let _ = write_file_ensuring_dir(&wayle_dst, &body);
+            }
+        }
+    }
+    Ok(loaded)
 }
 
 /// Removes an installed external theme safely. Returns `true` if it was the currently active theme.
@@ -1555,5 +1655,29 @@ right = ["volume", "systray"]
         assert!(is_version_newer("3.2.1.1", "3.2.1"));
         assert!(!is_version_newer("3.2.1", "3.2.1"));
         assert!(!is_version_newer("3.2.0", "3.2.1"));
+    }
+
+    #[test]
+    fn store_emblem_url_and_svg_sanitization_preserve_symbolic_semantics() {
+        let entry = StoreEntry {
+            slug: "solaris-frame".to_string(),
+            name: "Solaris Frame".to_string(),
+            tagline: String::new(),
+            author: String::new(),
+            version: "3.0.1".to_string(),
+            min_soberano: None,
+            size_bytes: 1024,
+            tags: Vec::new(),
+            preview_url: "https://raw.githubusercontent.com/ViniciusPHDU20/soberano-themes/main/previews/solaris-frame.webp".to_string(),
+            archive_url: "https://raw.githubusercontent.com/ViniciusPHDU20/soberano-themes/main/packages/solaris-frame.tar.zst".to_string(),
+            sha256: "a".repeat(64),
+        };
+        assert_eq!(
+            resolve_store_emblem_url(&entry).as_deref(),
+            Some("https://raw.githubusercontent.com/ViniciusPHDU20/soberano-themes/main/themes/solaris-frame/emblem.svg")
+        );
+        let cleaned = sanitize_symbolic_svg("<svg><path fill=\"rgb(0,0,0)\"/></svg>").unwrap();
+        assert!(cleaned.contains("currentColor"));
+        assert!(sanitize_symbolic_svg("<svg><script>alert(1)</script></svg>").is_none());
     }
 }

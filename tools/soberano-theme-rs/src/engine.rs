@@ -719,11 +719,11 @@ pub fn apply_shader(shader_name: &str, dotfiles: &Path) -> Result<(), String> {
 // Icon Theme Synchronization
 // ============================================================================
 
-fn ensure_gtk_palette(is_light: bool) {
+fn resolve_gtk_theme_name(is_light: bool) -> &'static str {
     let want_light = is_light
         && (Path::new("/usr/share/themes/adw-gtk3").is_dir()
             || home_dir().join(".local/share/themes/adw-gtk3").is_dir());
-    let gtk_theme = if is_light {
+    if is_light {
         if want_light {
             "adw-gtk3"
         } else {
@@ -735,7 +735,11 @@ fn ensure_gtk_palette(is_light: bool) {
         "adw-gtk3-dark"
     } else {
         "Adwaita-dark"
-    };
+    }
+}
+
+fn ensure_gtk_palette(is_light: bool) {
+    let gtk_theme = resolve_gtk_theme_name(is_light);
     let prefer_dark_val = if is_light { "0" } else { "1" };
     let color_scheme_val = if is_light { "prefer-light" } else { "prefer-dark" };
 
@@ -743,12 +747,21 @@ fn ensure_gtk_palette(is_light: bool) {
         let dir = home_dir().join(gver);
         let css_path = dir.join("gtk.css");
         let cur_css = fs::read_to_string(&css_path).unwrap_or_default();
-        if !cur_css.contains("colors.css") {
-            let next_css = if cur_css.trim().is_empty() {
+        let mut next_css = cur_css.clone();
+        if !next_css.contains("colors.css") {
+            next_css = if next_css.trim().is_empty() {
                 "@import url(\"colors.css\");\n".to_string()
             } else {
-                format!("@import url(\"colors.css\");\n{cur_css}")
+                format!("@import url(\"colors.css\");\n{next_css}")
             };
+        }
+        if !next_css.contains("soberano-theme.css") {
+            if !next_css.ends_with('\n') && !next_css.is_empty() {
+                next_css.push('\n');
+            }
+            next_css.push_str("@import url(\"soberano-theme.css\");\n");
+        }
+        if next_css != cur_css || !css_path.is_file() {
             let _ = write_file_ensuring_dir(&css_path, &next_css);
         }
 
@@ -779,6 +792,21 @@ fn ensure_gtk_palette(is_light: bool) {
         "gsettings",
         &["set", "org.gnome.desktop.interface", "gtk-theme", gtk_theme],
     );
+}
+
+/// Forces running GTK3 windows (such as already-open Nemo instances) to re-parse
+/// the newly generated `colors.css` and `soberano-theme.css` right after Matugen completes.
+fn refresh_open_gtk_windows(is_light: bool) {
+    ensure_gtk_palette(is_light);
+    if !has_wayland() {
+        return;
+    }
+    let target = resolve_gtk_theme_name(is_light);
+    let bounce = if is_light { "Adwaita" } else { "Adwaita-dark" };
+    if target != bounce {
+        run_quiet("gsettings", &["set", "org.gnome.desktop.interface", "gtk-theme", bounce]);
+        run_quiet("gsettings", &["set", "org.gnome.desktop.interface", "gtk-theme", target]);
+    }
 }
 
 fn apply_icon_theme(requested: &str, dotfiles: &Path, is_light: bool) {
@@ -1224,12 +1252,61 @@ fn sync_wayle_icons(dotfiles: &Path, dash_icon: &str) {
 }
 
 /// Synchronizes the active theme's unique typography across Cairo HUDs, Wayle SCSS,
-/// Fuzzel launcher, and Kitty (keeping Kitty strictly monospace).
-fn sync_theme_typography(font_stack: &str, dotfiles: &Path) {
+/// Fuzzel launcher, Kitty (strictly monospace), and scoped file manager CSS (Nemo/Nautilus).
+fn sync_theme_typography(font_stack: &str, card_radius: u16, dotfiles: &Path) {
     let primary = soberano_theme_style::primary_font_name(font_stack);
     let _ = write_file_ensuring_dir(
         &cache_dir().join(soberano_theme_style::ACTIVE_FONT_FILE),
         &format!("{primary}\n"),
+    );
+
+    let radius = card_radius.min(8);
+    let gtk3_override = format!(
+        "/* Managed automatically by soberano-theme-rs — Nemo / GTK3 theme sync */\n\
+         window.nemo-window,\n\
+         window.nemo-window treeview,\n\
+         window.nemo-window iconview,\n\
+         window.nemo-window .nemo-pathbar-button,\n\
+         window.nemo-window statusbar {{\n\
+             font-family: {font_stack};\n\
+         }}\n\
+         window.nemo-window .nemo-pathbar-button,\n\
+         window.nemo-window .primary-toolbar button,\n\
+         window.nemo-window .view:selected {{\n\
+             border-radius: {radius}px;\n\
+         }}\n\
+         window.nemo-window .rubberband,\n\
+         window.nemo-window rubberband,\n\
+         rubberband,\n\
+         .rubberband {{\n\
+             border: 1px solid @accent_color;\n\
+             background-color: alpha(@accent_color, 0.18);\n\
+             background-image: none;\n\
+             border-radius: 3px;\n\
+             outline: none;\n\
+             box-shadow: none;\n\
+         }}\n"
+    );
+    let _ = write_file_ensuring_dir(
+        &home_dir().join(".config/gtk-3.0/soberano-theme.css"),
+        &gtk3_override,
+    );
+
+    let gtk4_override = format!(
+        "/* Managed automatically by soberano-theme-rs — Nautilus / GTK4 file manager sync */\n\
+         window.nautilus-window {{\n\
+             font-family: {font_stack};\n\
+         }}\n\
+         window.nautilus-window rubberband,\n\
+         filechooser rubberband {{\n\
+             border: 1px solid @accent_color;\n\
+             background-color: alpha(@accent_color, 0.18);\n\
+             border-radius: 3px;\n\
+         }}\n"
+    );
+    let _ = write_file_ensuring_dir(
+        &home_dir().join(".config/gtk-4.0/soberano-theme.css"),
+        &gtk4_override,
     );
 
     // Wayle SCSS typography partial (zero hardcoded hex colors, preserves Nerd icon fallback)
@@ -1312,7 +1389,7 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
     write_file_ensuring_dir(&cache.join("soberano_active_sound.txt"), &format!("{}\n", theme.sound_slug))?;
 
     let ui_style = soberano_theme_style::ThemeUiStyle::for_theme(theme.id);
-    sync_theme_typography(ui_style.font_family, &dotfiles);
+    sync_theme_typography(ui_style.font_family, ui_style.card_radius, &dotfiles);
 
     let _ = fs::remove_file(cache.join("soberano_theme_custom.txt"));
     println!(":: Aplicando Tema Soberano: {}", theme.name);
@@ -1413,7 +1490,8 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
         }
     }
 
-    // 6. Apply adaptive GLSL screen shader (reads fresh Matugen gtk-4.0/colors.css)
+    // 6. Refresh open GTK3/GTK4 file manager windows + apply adaptive GLSL shader
+    refresh_open_gtk_windows(false);
     let _ = apply_shader(theme.shader, &dotfiles);
 
     // 7. Reload Hyprland + Kitty
@@ -1493,9 +1571,9 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
 
     println!(":: Aplicando Tema da Loja: {} ({})", ext.name, ext.slug);
 
-    // Sync unique Store typography (Cairo HUD, Wayle SCSS, Fuzzel, Kitty)
+    // Sync unique Store typography (Cairo HUD, Wayle SCSS, Fuzzel, Kitty, File Manager)
     let active_ui = soberano_theme_style::ThemeUiStyle::active();
-    sync_theme_typography(active_ui.font_family, &dotfiles);
+    sync_theme_typography(active_ui.font_family, active_ui.card_radius, &dotfiles);
 
     // 0. Sound chime + icon theme + dual Hyprcursor/Xcursor pack (custom Store cursor or base fallback)
     let soundd_bin = dotfiles.join("scripts/soberano-soundd-rs");
@@ -1764,7 +1842,8 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
         }
     }
 
-    // 5. Adaptive GLSL screen shader (supports external .glsl inside theme dir OR built-in shader name)
+    // 5. Refresh open GTK3/GTK4 file manager windows + adaptive GLSL screen shader
+    refresh_open_gtk_windows(ext.matugen_light);
     if ext.shader.ends_with(".glsl") {
         let sh_abs = ext.dir.join(&ext.shader);
         if sh_abs.is_file() {

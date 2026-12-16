@@ -128,11 +128,51 @@ fn parse_viewbox_dims(vb: &str) -> (f64, f64) {
     }
 }
 
+fn active_store_emblem_path() -> Option<PathBuf> {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(home_dir()).join(".cache"));
+    let slug = fs::read_to_string(cache.join("soberano_active_ext_theme.txt"))
+        .ok()?
+        .trim()
+        .to_string();
+    if slug.is_empty() {
+        return None;
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(home_dir()).join(".local/share"));
+    let dir = data.join("soberano/themes").join(&slug);
+    let direct = dir.join("emblem.svg");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    if let Ok(manifest) = fs::read_to_string(dir.join("theme.toml")) {
+        for line in manifest.lines() {
+            let trimmed = line.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim() == "dash_icon" {
+                    let rel = v.trim().trim_matches('"').trim_matches('\'');
+                    if rel.ends_with(".svg") && !rel.starts_with('/') && !rel.contains("..") {
+                        let p = dir.join(rel);
+                        if p.is_file() {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn render_theme_icon_svg(icon_file: &str, accent_hex: &str) -> Option<PathBuf> {
     let home = home_dir();
-    let src = Path::new(&home)
-        .join("dotfiles/config/wayle/icons")
-        .join(icon_file);
+    let src = active_store_emblem_path().unwrap_or_else(|| {
+        Path::new(&home)
+            .join("dotfiles/config/wayle/icons")
+            .join(icon_file)
+    });
     let raw = fs::read_to_string(src).ok()?;
 
     let svg_start = raw.find("<svg")?;

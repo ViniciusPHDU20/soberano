@@ -261,8 +261,24 @@ reexec_if_updater_changed() {
 ensure_gtk_and_mime_defaults() {
     mkdir -p "$CONFIG_DIR/gtk-3.0" "$CONFIG_DIR/gtk-4.0" 2>/dev/null || true
 
+    local is_light="false"
+    local light_file="${XDG_CACHE_HOME:-$HOME/.cache}/soberano_matugen_light.txt"
+    if [ -f "$light_file" ] && [ "$(tr -d '[:space:]' < "$light_file" 2>/dev/null || true)" = "true" ]; then
+        is_light="true"
+    fi
+
     local gtk_theme="Adwaita-dark"
-    if [ -d "/usr/share/themes/adw-gtk3-dark" ] || [ -d "$HOME/.local/share/themes/adw-gtk3-dark" ]; then
+    local prefer_dark="1"
+    local color_scheme="prefer-dark"
+    if [ "$is_light" = "true" ]; then
+        prefer_dark="0"
+        color_scheme="prefer-light"
+        if [ -d "/usr/share/themes/adw-gtk3" ] || [ -d "$HOME/.local/share/themes/adw-gtk3" ]; then
+            gtk_theme="adw-gtk3"
+        else
+            gtk_theme="Adwaita"
+        fi
+    elif [ -d "/usr/share/themes/adw-gtk3-dark" ] || [ -d "$HOME/.local/share/themes/adw-gtk3-dark" ]; then
         gtk_theme="adw-gtk3-dark"
     fi
 
@@ -277,16 +293,19 @@ ensure_gtk_and_mime_defaults() {
             cat "$gcss" >> "$tmp_css"
             mv -f "$tmp_css" "$gcss"
         fi
+        if [ -f "$CONFIG_DIR/$gver/soberano-theme.css" ] && ! grep -q 'soberano-theme\.css' "$gcss" 2>/dev/null; then
+            printf '@import url("soberano-theme.css");\n' >> "$gcss"
+        fi
 
         local gini="$CONFIG_DIR/$gver/settings.ini"
         if [ ! -f "$gini" ]; then
-            printf '[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-theme-name=%s\n' "$gtk_theme" > "$gini"
+            printf '[Settings]\ngtk-application-prefer-dark-theme=%s\ngtk-theme-name=%s\n' "$prefer_dark" "$gtk_theme" > "$gini"
         else
             grep -q '^\[Settings\]' "$gini" || sed -i '1i [Settings]' "$gini"
             if grep -q '^gtk-application-prefer-dark-theme=' "$gini"; then
-                sed -i 's/^gtk-application-prefer-dark-theme=.*/gtk-application-prefer-dark-theme=1/' "$gini"
+                sed -i "s/^gtk-application-prefer-dark-theme=.*/gtk-application-prefer-dark-theme=${prefer_dark}/" "$gini"
             else
-                printf 'gtk-application-prefer-dark-theme=1\n' >> "$gini"
+                printf 'gtk-application-prefer-dark-theme=%s\n' "$prefer_dark" >> "$gini"
             fi
             if grep -q '^gtk-theme-name=' "$gini"; then
                 # Atualiza apenas se estava no Adwaita claro padrão ou vazio
@@ -299,10 +318,10 @@ ensure_gtk_and_mime_defaults() {
     done
 
     if command -v gsettings >/dev/null 2>&1; then
-        gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' >/dev/null 2>&1 || true
+        gsettings set org.gnome.desktop.interface color-scheme "$color_scheme" >/dev/null 2>&1 || true
         local cur_gt
         cur_gt="$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null | tr -d "'" || true)"
-        if [ -z "$cur_gt" ] || [ "$cur_gt" = "Adwaita" ] || [ "$cur_gt" = "Adwaita-dark" -a "$gtk_theme" = "adw-gtk3-dark" ]; then
+        if [ -z "$cur_gt" ] || [ "$cur_gt" = "Adwaita" ] || [ "$cur_gt" = "Adwaita-dark" ]; then
             gsettings set org.gnome.desktop.interface gtk-theme "$gtk_theme" >/dev/null 2>&1 || true
         fi
     fi
@@ -794,6 +813,21 @@ post_pull() {
                 "$DOTFILES_DIR/scripts/WayleBarPresetSelect.sh" "$SAVED_PRESET" >/dev/null 2>&1 || true
                 WAYLE_RELOADED=true
             fi
+        fi
+    fi
+
+    if printf '%s\n' "$CHANGED_FILES" | grep -q "^config/matugen/" && command -v matugen >/dev/null 2>&1; then
+        local cur_wp=""
+        local wp_cache="${XDG_CACHE_HOME:-$HOME/.cache}/soberano_wallpaper.txt"
+        [ -f "$wp_cache" ] && cur_wp=$(tr -d '\r\n' < "$wp_cache" 2>/dev/null || true)
+        if [ -n "$cur_wp" ] && [ -f "$cur_wp" ]; then
+            local mat_scheme="scheme-vibrant"
+            local mat_mode="dark"
+            local sc_cache="${XDG_CACHE_HOME:-$HOME/.cache}/soberano_matugen_scheme.txt"
+            local lt_cache="${XDG_CACHE_HOME:-$HOME/.cache}/soberano_matugen_light.txt"
+            [ -f "$sc_cache" ] && mat_scheme="scheme-$(tr -d '[:space:]' < "$sc_cache" 2>/dev/null | sed 's/^scheme-//')"
+            [ -f "$lt_cache" ] && [ "$(tr -d '[:space:]' < "$lt_cache" 2>/dev/null || true)" = "true" ] && mat_mode="light"
+            matugen image "$cur_wp" -t "$mat_scheme" -m "$mat_mode" >/dev/null 2>&1 || true
         fi
     fi
 
