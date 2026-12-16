@@ -1050,13 +1050,14 @@ pub fn is_live_engine_running() -> bool {
     ) {
         return true;
     }
-    is_proc_running_by_name("linux-wallpaperengine")
+    is_proc_running_by_name("linux-wallpaperengine") || is_proc_running_by_name("mpvpaper")
 }
 
 struct ParsedMonitor {
     name: String,
     focused: bool,
     resolution: Option<(u32, u32)>,
+    refresh_hz: Option<u32>,
 }
 
 fn parse_active_monitors(json_bytes: &[u8]) -> Vec<ParsedMonitor> {
@@ -1099,10 +1100,16 @@ fn parse_active_monitors(json_bytes: &[u8]) -> Vec<ParsedMonitor> {
             }
             _ => None,
         };
+        let refresh_hz = m
+            .get("refreshRate")
+            .and_then(|v| v.as_f64())
+            .filter(|r| *r > 1.0 && r.is_finite())
+            .map(|r| r.round().max(1.0) as u32);
         out.push(ParsedMonitor {
             name: name.to_string(),
             focused,
             resolution,
+            refresh_hz,
         });
     }
     out.sort_by_key(|m| !m.focused);
@@ -1128,6 +1135,21 @@ pub fn detect_primary_monitor_resolution() -> Option<(u32, u32)> {
         return None;
     }
     parse_primary_monitor_resolution_json(&out.stdout)
+}
+
+pub(crate) fn parse_primary_monitor_refresh_json(json_bytes: &[u8]) -> Option<u32> {
+    parse_active_monitors(json_bytes)
+        .into_iter()
+        .find_map(|m| m.refresh_hz)
+}
+
+/// Returns the rounded refresh rate (Hz) of the active/focused Hyprland monitor.
+pub fn detect_primary_refresh_rate() -> Option<u32> {
+    let out = Command::new("hyprctl").args(["monitors", "-j"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_primary_monitor_refresh_json(&out.stdout)
 }
 
 pub fn detect_monitors() -> Vec<String> {
@@ -2720,6 +2742,27 @@ pub(crate) fn sanitize_scaling(scaling: &str) -> &str {
     }
 }
 
+/// Builds the `mpvpaper -o "<options>"` string so video wallpapers honor the
+/// same audio, scaling and looping controls as the scene engine.
+pub(crate) fn build_mpvpaper_options(cfg: &LiveWallpaperConfig) -> String {
+    let mut opts: Vec<String> = vec!["loop".to_string()];
+    if cfg.silent {
+        opts.push("no-audio".to_string());
+    } else {
+        opts.push(format!("volume={}", map_perceptual_volume(cfg.volume)));
+    }
+    match sanitize_scaling(&cfg.scaling) {
+        "fill" => opts.push("panscan=1.0".to_string()),
+        "fit" => {
+            opts.push("panscan=0.0".to_string());
+            opts.push("keepaspect=yes".to_string());
+        }
+        "stretch" => opts.push("keepaspect=no".to_string()),
+        _ => {}
+    }
+    opts.join(" ")
+}
+
 pub(crate) struct LweLaunchSpec<'a> {
     pub monitors: &'a [String],
     pub target: &'a str,
@@ -2839,6 +2882,14 @@ fn spawn_systemd_transient_unit(unit: &str, env_args: &[String], program_and_arg
     run_quiet("systemctl", &["--user", "stop", unit]);
     run_quiet("systemctl", &["--user", "reset-failed", unit]);
     run_quiet("systemd-run", &refs)
+}
+
+fn spawn_live_watcher(dotfiles: &Path, env_args: &[String]) {
+    let watcher_bin = dotfiles.join("scripts/soberano-wallpaper-watcher-rs");
+    if watcher_bin.is_file() {
+        let watcher_prog = vec![watcher_bin.to_string_lossy().into_owned()];
+        spawn_systemd_transient_unit("soberano-wallpaper-watcher", env_args, &watcher_prog);
+    }
 }
 
 pub fn restore_live_from_gamemode(target_opt: Option<&str>) -> Result<(), String> {
@@ -2966,11 +3017,7 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
                 mpvpaper_cmd = bundled.to_string_lossy().into_owned();
             }
         }
-        let audio_opts = if cfg.silent {
-            "loop no-audio".to_string()
-        } else {
-            format!("loop volume={}", map_perceptual_volume(cfg.volume))
-        };
+        let mpv_options = build_mpvpaper_options(&cfg);
         let mpv_output = if monitors.len() > 1 {
             "ALL".to_string()
         } else {
@@ -2984,11 +3031,12 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
             mpvpaper_cmd,
             "-p".to_string(),
             "-o".to_string(),
-            audio_opts,
+            mpv_options,
             mpv_output,
             vid_str,
         ];
         spawn_systemd_transient_unit("soberano-livewallpaper", &env_args, &prog);
+        spawn_live_watcher(&dotfiles, &env_args);
         atomic_write_string(&state_file, &format!("{target_str}\n"));
 
         if !skip_palette_sync {
@@ -3099,11 +3147,7 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
     spawn_systemd_transient_unit("soberano-livewallpaper", &lwe_env_args, &prog);
     atomic_write_string(&state_file, &format!("{target_str}\n"));
 
-    let watcher_bin = dotfiles.join("scripts/soberano-wallpaper-watcher-rs");
-    if watcher_bin.is_file() {
-        let watcher_prog = vec![watcher_bin.to_string_lossy().into_owned()];
-        spawn_systemd_transient_unit("soberano-wallpaper-watcher", &env_args, &watcher_prog);
-    }
+    spawn_live_watcher(&dotfiles, &env_args);
 
     // 4. Kick off Matugen + Wayle + adaptive shader sync completely off the critical path
     if !skip_palette_sync {
@@ -3626,10 +3670,10 @@ Sink Input #219
     #[test]
     fn parse_hyprland_monitors_prioritizes_focused_and_skips_disabled_and_mirrored() {
         let sample = br#"[
-            {"name":"HDMI-A-1","width":1920,"height":1080,"transform":0,"focused":false,"disabled":false,"mirrorOf":"none"},
-            {"name":"DP-3","width":2560,"height":1440,"transform":0,"focused":false,"disabled":true,"mirrorOf":"none"},
-            {"name":"DP-4","width":3840,"height":2160,"transform":0,"focused":false,"disabled":false,"mirrorOf":"DP-2"},
-            {"name":"DP-2","width":2560,"height":1440,"transform":1,"focused":true,"disabled":false,"mirrorOf":"none"}
+            {"name":"HDMI-A-1","width":1920,"height":1080,"transform":0,"focused":false,"disabled":false,"mirrorOf":"none","refreshRate":60.0},
+            {"name":"DP-3","width":2560,"height":1440,"transform":0,"focused":false,"disabled":true,"mirrorOf":"none","refreshRate":240.0},
+            {"name":"DP-4","width":3840,"height":2160,"transform":0,"focused":false,"disabled":false,"mirrorOf":"DP-2","refreshRate":240.0},
+            {"name":"DP-2","width":2560,"height":1440,"transform":1,"focused":true,"disabled":false,"mirrorOf":"none","refreshRate":165.00301}
         ]"#;
         assert_eq!(
             parse_hyprland_monitors_json(sample),
@@ -3639,6 +3683,40 @@ Sink Input #219
             parse_primary_monitor_resolution_json(sample),
             Some((1440, 2560))
         );
+        assert_eq!(parse_primary_monitor_refresh_json(sample), Some(165));
+    }
+
+    #[test]
+    fn mpvpaper_options_apply_volume_scaling_and_silent() {
+        let mut cfg = LiveWallpaperConfig {
+            fps: 60,
+            volume: 100,
+            silent: false,
+            automute: false,
+            audio_processing: true,
+            fullscreen_pause: true,
+            scaling: "fill".to_string(),
+            mouse_interaction: true,
+            parallax: true,
+            particles: true,
+        };
+        assert_eq!(build_mpvpaper_options(&cfg), "loop volume=100 panscan=1.0");
+
+        cfg.scaling = "fit".to_string();
+        assert_eq!(
+            build_mpvpaper_options(&cfg),
+            "loop volume=100 panscan=0.0 keepaspect=yes"
+        );
+
+        cfg.scaling = "stretch".to_string();
+        cfg.volume = 50;
+        assert_eq!(
+            build_mpvpaper_options(&cfg),
+            format!("loop volume={} keepaspect=no", map_perceptual_volume(50))
+        );
+
+        cfg.silent = true;
+        assert_eq!(build_mpvpaper_options(&cfg), "loop no-audio keepaspect=no");
     }
 
     #[test]

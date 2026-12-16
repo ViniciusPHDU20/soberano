@@ -4,8 +4,9 @@ mod workshop_ui;
 
 use actions::{
     atomic_write_string, canonical_or_self, dirs_or_home_cache, find_workshop_dirs,
-    format_rgb_string, format_slider_value, inspect_workshop_item, is_live_engine_installed,
-    is_live_engine_running, is_wallpaper_animator_installed, load_live_config,
+    detect_primary_refresh_rate, format_rgb_string, format_slider_value, inspect_workshop_item,
+    is_live_engine_installed, is_live_engine_running, is_wallpaper_animator_installed,
+    load_live_config,
     load_wallpaper_prop_overrides, load_wallpaper_scene_meta, map_perceptual_volume,
     parse_rgb_string, reset_wallpaper_prop_overrides, save_live_config,
     save_wallpaper_prop_override, wallpaper_prop_id, LiveCapabilities, LiveSubtype,
@@ -2407,6 +2408,9 @@ fn build_ui(app: &Application) {
         cfg_mute.borrow_mut().silent = active;
         save_live_config(&cfg_mute.borrow());
         set_live_mute_realtime(active);
+        if is_live_engine_running() {
+            reload_live_wallpaper();
+        }
     });
     mute_row.append(&mute_texts);
     mute_row.append(&mute_switch);
@@ -2445,7 +2449,7 @@ fn build_ui(app: &Application) {
     let audioproc_title = Label::new(Some("Processamento Reativo de Áudio"));
     audioproc_title.add_css_class("settings-row-label");
     audioproc_title.set_halign(gtk4::Align::Start);
-    let audioproc_desc = Label::new(Some("Habilita equalizadores dinâmicos e reações visuais ao som do sistema"));
+    let audioproc_desc = Label::new(Some("Equalizadores dinâmicos e reações visuais ao som (cenas Wallpaper Engine)"));
     audioproc_desc.add_css_class("settings-row-desc");
     audioproc_desc.set_halign(gtk4::Align::Start);
     audioproc_texts.append(&audioproc_title);
@@ -2484,20 +2488,46 @@ fn build_ui(app: &Application) {
     let fps_lbl = Label::new(Some("Limite de Taxa de Quadros (FPS / Hz)"));
     fps_lbl.add_css_class("settings-row-label");
     fps_lbl.set_halign(gtk4::Align::Start);
-    let fps_desc = Label::new(Some("Vídeos pré-gravados usam seu framerate nativo (30/60 FPS). Cenas 3D/OpenGL atingem 144/240 Hz."));
+    let native_hz = detect_primary_refresh_rate();
+    let fps_desc_text = match native_hz {
+        Some(hz) => format!(
+            "Limite de FPS/Hz. Cenas sincronizam com o monitor ({} Hz nativo): use Nativo ou 240 Hz para travar 1:1 sem judder; 120/144 Hz ficam ideais em painéis 120/144/240 Hz. Vídeos usam o framerate nativo (30/60 FPS).",
+            hz
+        ),
+        None => "Limite de FPS/Hz. Cenas 3D/OpenGL sincronizam com o monitor (use Nativo ou 240 Hz para evitar judder); vídeos usam o framerate nativo (30/60 FPS).".to_string(),
+    };
+    let fps_desc = Label::new(Some(fps_desc_text.as_str()));
     fps_desc.add_css_class("settings-row-desc");
     fps_desc.set_halign(gtk4::Align::Start);
+    fps_desc.set_wrap(true);
+    fps_desc.set_xalign(0.0);
     fps_box.append(&fps_lbl);
     fps_box.append(&fps_desc);
 
     let fps_chips_row = GtkBox::new(Orientation::Horizontal, 8);
-    let fps_options = [30, 60, 120, 144, 240];
+    let mut fps_options = vec![30u32, 60, 120, 144, 240];
+    if let Some(hz) = native_hz {
+        if !fps_options.contains(&hz) {
+            fps_options.push(hz);
+        }
+    }
+    let current_fps = live_config.borrow().fps;
+    if !fps_options.contains(&current_fps) {
+        fps_options.push(current_fps);
+    }
+    fps_options.sort_unstable();
     let fps_buttons = Rc::new(RefCell::new(Vec::<Button>::new()));
 
-    for &f in &fps_options {
-        let btn = Button::with_label(&format!("{} FPS", f));
+    for f in fps_options {
+        let is_native = native_hz == Some(f) && !matches!(f, 30 | 60 | 120 | 144 | 240);
+        let label = if is_native {
+            format!("{} Hz (Nativo)", f)
+        } else {
+            format!("{} FPS", f)
+        };
+        let btn = Button::with_label(&label);
         btn.add_css_class("category-chip");
-        if f == live_config.borrow().fps {
+        if f == current_fps {
             btn.add_css_class("active");
         }
 
@@ -2601,7 +2631,7 @@ fn build_ui(app: &Application) {
     let mouse_title = Label::new(Some("Interação com o Cursor do Mouse"));
     mouse_title.add_css_class("settings-row-label");
     mouse_title.set_halign(gtk4::Align::Start);
-    let mouse_desc = Label::new(Some("Permite que partículas e objetos reajam à posição e cliques do cursor"));
+    let mouse_desc = Label::new(Some("Partículas e objetos reagem ao cursor (cenas interativas 3D/Web)"));
     mouse_desc.add_css_class("settings-row-desc");
     mouse_desc.set_halign(gtk4::Align::Start);
     mouse_texts.append(&mouse_title);
@@ -2633,7 +2663,7 @@ fn build_ui(app: &Application) {
     let parallax_title = Label::new(Some("Câmera Paralaxe 3D"));
     parallax_title.add_css_class("settings-row-label");
     parallax_title.set_halign(gtk4::Align::Start);
-    let parallax_desc = Label::new(Some("Efeito tridimensional de profundidade ao mover o mouse"));
+    let parallax_desc = Label::new(Some("Profundidade 3D ao mover o mouse (cenas interativas 3D/Web)"));
     parallax_desc.add_css_class("settings-row-desc");
     parallax_desc.set_halign(gtk4::Align::Start);
     parallax_texts.append(&parallax_title);
@@ -2665,7 +2695,7 @@ fn build_ui(app: &Application) {
     let part_title = Label::new(Some("Renderização de Partículas"));
     part_title.add_css_class("settings-row-label");
     part_title.set_halign(gtk4::Align::Start);
-    let part_desc = Label::new(Some("Ativa chuva, neve, brasas e folhas flutuantes na cena"));
+    let part_desc = Label::new(Some("Chuva, neve, brasas e partículas (cenas interativas 3D/Web)"));
     part_desc.add_css_class("settings-row-desc");
     part_desc.set_halign(gtk4::Align::Start);
     part_texts.append(&part_title);

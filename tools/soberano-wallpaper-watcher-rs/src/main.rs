@@ -32,6 +32,183 @@ impl Default for WatcherConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SinkInput {
+    app_name: String,
+    binary: String,
+    media_name: String,
+    corked: bool,
+    mute: bool,
+    volume_percent: u32,
+}
+
+fn unquote(raw: &str) -> String {
+    raw.trim().trim_matches('"').to_string()
+}
+
+fn extract_volume_percent(line: &str) -> Option<u32> {
+    let bytes = line.as_bytes();
+    let mut best: Option<u32> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if let Ok(num) = line[start..i].parse::<u32>() {
+                let mut j = i;
+                while j < bytes.len() && bytes[j] == b' ' {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'%' {
+                    best = Some(best.map_or(num, |cur| cur.max(num)));
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    best
+}
+
+/// Parses `pactl list sink-inputs` blocks. `LC_ALL=C` is set by the caller so the
+/// field names are stable across locales.
+fn parse_pactl_sink_inputs(stdout: &str) -> Vec<SinkInput> {
+    let mut out = Vec::new();
+    let mut cur: Option<SinkInput> = None;
+
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.starts_with("Sink Input #") {
+            if let Some(prev) = cur.take() {
+                out.push(prev);
+            }
+            cur = Some(SinkInput {
+                app_name: String::new(),
+                binary: String::new(),
+                media_name: String::new(),
+                corked: false,
+                mute: false,
+                volume_percent: 0,
+            });
+            continue;
+        }
+        let Some(s) = cur.as_mut() else {
+            continue;
+        };
+        if let Some(v) = line.strip_prefix("Corked:") {
+            s.corked = v.trim().eq_ignore_ascii_case("yes");
+        } else if let Some(v) = line.strip_prefix("Mute:") {
+            s.mute = v.trim().eq_ignore_ascii_case("yes");
+        } else if let Some(v) = line.strip_prefix("Volume:") {
+            if let Some(pct) = extract_volume_percent(v) {
+                s.volume_percent = pct;
+            }
+        } else if let Some((key, val)) = line.split_once(" = ") {
+            match key.trim() {
+                "application.name" => s.app_name = unquote(val),
+                "application.process.binary" => s.binary = unquote(val),
+                "media.name" => s.media_name = unquote(val),
+                _ => {}
+            }
+        }
+    }
+    if let Some(last) = cur {
+        out.push(last);
+    }
+    out
+}
+
+fn is_wallpaper_owned_stream(s: &SinkInput) -> bool {
+    let app = s.app_name.to_ascii_lowercase();
+    let bin = s.binary.to_ascii_lowercase();
+    app.contains("linux-wallpaperengine")
+        || bin.contains("linux-wallpaperengine")
+        || app.contains("mpvpaper")
+        || bin.contains("mpvpaper")
+        || app == "mpv"
+        || app.contains("soberano-soundd")
+        || bin.contains("soberano-soundd")
+}
+
+/// Chat clients like Discord keep an uncorked silent playback stream alive even
+/// when idle. Ignoring those prevents Auto-Mute from staying permanently muted.
+fn is_persistent_chat_stream(s: &SinkInput) -> bool {
+    let app = s.app_name.to_ascii_lowercase();
+    let bin = s.binary.to_ascii_lowercase();
+    [
+        "discord", "vesktop", "armcord", "slack", "telegram", "teams", "zoom",
+    ]
+    .iter()
+    .any(|needle| app.contains(needle) || bin.contains(needle))
+}
+
+fn has_external_audio_playing(stdout: &str) -> bool {
+    parse_pactl_sink_inputs(stdout).iter().any(|s| {
+        !s.corked
+            && !s.mute
+            && s.volume_percent > 0
+            && !is_wallpaper_owned_stream(s)
+            && !is_persistent_chat_stream(s)
+    })
+}
+
+fn other_app_audio_playing() -> bool {
+    let Ok(out) = Command::new("pactl")
+        .args(["list", "sink-inputs"])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    out.status.success() && has_external_audio_playing(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn find_proc_pids_by_name(name: &str) -> Vec<i32> {
+    let self_pid = std::process::id() as i32;
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        if pid <= 1 || pid == self_pid {
+            continue;
+        }
+        let Ok(bytes) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let argv0 = bytes.split(|&b| b == 0).next().unwrap_or(&bytes);
+        let argv0_s = String::from_utf8_lossy(argv0);
+        let base = Path::new(argv0_s.as_ref())
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if base == name {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+fn set_mpvpaper_paused(paused: bool) {
+    let sig = if paused {
+        libc::SIGSTOP
+    } else {
+        libc::SIGCONT
+    };
+    for pid in find_proc_pids_by_name("mpvpaper") {
+        unsafe {
+            libc::kill(pid, sig);
+        }
+    }
+}
+
 fn find_hypr_socket(sock_name: &str) -> Option<PathBuf> {
     let uid = unsafe { libc::getuid() };
     let base = env::var("XDG_RUNTIME_DIR")
@@ -230,50 +407,151 @@ fn main() {
     let mut cached_cfg = WatcherConfig::default();
     let mut sock_cache: Option<PathBuf> = None;
     let mut last_muted: Option<bool> = None;
+    let mut mpv_paused = false;
     let mut last_seq = 0u64;
 
     while RUNNING.load(Ordering::SeqCst) {
         let cfg = read_config(&cfg_path, &mut last_mtime, &mut cached_cfg);
 
-        if cfg.silent {
-            if last_muted != Some(true) {
-                apply_runtime_mute(&target_bin, is_rust_picker, true);
-                last_muted = Some(true);
-            }
-        } else if !cfg.automute && !cfg.fullscreen_pause {
-            if last_muted != Some(false) {
-                apply_runtime_mute(&target_bin, is_rust_picker, false);
-                last_muted = Some(false);
-            }
-        } else {
+        let mut fullscreen = false;
+        if cfg.fullscreen_pause {
             let ws = query_hypr(&mut sock_cache, "activeworkspace");
             let win = query_hypr(&mut sock_cache, "activewindow");
 
-            let ws_windows = ws
+            let ws_fullscreen = ws
                 .as_ref()
-                .and_then(|v| v.get("windows"))
-                .and_then(|w| w.as_i64())
-                .unwrap_or(0);
-            let ws_fullscreen =
-                ws.as_ref().and_then(|v| v.get("hasfullscreen")).and_then(|f| f.as_bool()).unwrap_or(false);
+                .and_then(|v| v.get("hasfullscreen"))
+                .and_then(|f| f.as_bool())
+                .unwrap_or(false);
             let win_fullscreen = is_fullscreen_val(win.as_ref().and_then(|v| v.get("fullscreen")));
+            fullscreen = win_fullscreen || ws_fullscreen;
+        }
 
-            let should_mute = (cfg.fullscreen_pause && (win_fullscreen || ws_fullscreen))
-                || (cfg.automute && ws_windows > 0);
+        if cfg.fullscreen_pause && fullscreen {
+            set_mpvpaper_paused(true);
+            mpv_paused = true;
+        } else if mpv_paused {
+            set_mpvpaper_paused(false);
+            mpv_paused = false;
+        }
 
-            if last_muted != Some(should_mute) {
-                apply_runtime_mute(&target_bin, is_rust_picker, should_mute);
-                last_muted = Some(should_mute);
-            }
+        let external_audio = cfg.automute && !cfg.silent && other_app_audio_playing();
+        let should_mute = cfg.silent || (cfg.fullscreen_pause && fullscreen) || external_audio;
+
+        if last_muted != Some(should_mute) {
+            apply_runtime_mute(&target_bin, is_rust_picker, should_mute);
+            last_muted = Some(should_mute);
         }
 
         let (lock, cvar) = &*notify_pair;
         let guard = lock.lock().unwrap();
         if *guard == last_seq {
-            let (new_guard, _) = cvar.wait_timeout(guard, Duration::from_secs(4)).unwrap();
+            let (new_guard, _) = cvar.wait_timeout(guard, Duration::from_secs(1)).unwrap();
             last_seq = *new_guard;
         } else {
             last_seq = *guard;
         }
+    }
+
+    if mpv_paused {
+        set_mpvpaper_paused(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"
+Sink Input #2827
+	Driver: PipeWire
+	Corked: no
+	Mute: no
+	Volume: front-left: 65536 / 100% / 0,00 dB,   front-right: 65536 / 100% / 0,00 dB
+	        balance 0,00
+	Properties:
+		application.name = "Discord"
+		media.name = "Discord playback"
+		node.name = "discord-playback"
+
+Sink Input #3001
+	Driver: PipeWire
+	Corked: no
+	Mute: no
+	Volume: front-left: 32768 / 50% / -6,02 dB,   front-right: 32768 / 50% / -6,02 dB
+	Properties:
+		application.name = "Spotify"
+		application.process.binary = "spotify"
+		media.name = "Faixa qualquer"
+
+Sink Input #3002
+	Driver: PipeWire
+	Corked: yes
+	Mute: no
+	Volume: front-left: 65536 / 100% / 0,00 dB
+	Properties:
+		application.name = "Firefox"
+		application.process.binary = "firefox"
+
+Sink Input #3003
+	Driver: PipeWire
+	Corked: no
+	Mute: no
+	Volume: front-left: 65536 / 100% / 0,00 dB
+	Properties:
+		application.name = "linux-wallpaperengine"
+		application.process.binary = "linux-wallpaperengine"
+"#;
+
+    #[test]
+    fn parses_sink_input_blocks_and_volume() {
+        let inputs = parse_pactl_sink_inputs(SAMPLE);
+        assert_eq!(inputs.len(), 4);
+        assert_eq!(inputs[0].app_name, "Discord");
+        assert_eq!(inputs[1].app_name, "Spotify");
+        assert_eq!(inputs[1].volume_percent, 50);
+        assert!(inputs[2].corked);
+    }
+
+    #[test]
+    fn detects_external_playback_but_ignores_wallpaper_and_idle_chat() {
+        assert!(has_external_audio_playing(SAMPLE));
+
+        let without_spotify = r#"
+Sink Input #1
+	Corked: no
+	Mute: no
+	Volume: front-left: 65536 / 100% / 0,00 dB
+	Properties:
+		application.name = "Discord"
+Sink Input #2
+	Corked: no
+	Mute: no
+	Volume: front-left: 65536 / 100% / 0,00 dB
+	Properties:
+		application.name = "linux-wallpaperengine"
+"#;
+        assert!(!has_external_audio_playing(without_spotify));
+    }
+
+    #[test]
+    fn muted_or_zero_volume_or_corked_streams_do_not_trigger() {
+        let muted = r#"
+Sink Input #1
+	Corked: no
+	Mute: yes
+	Volume: front-left: 65536 / 100% / 0,00 dB
+	Properties:
+		application.name = "Spotify"
+"#;
+        assert!(!has_external_audio_playing(muted));
+
+        let zero = muted.replace("Mute: yes", "Mute: no").replace("100%", "0%");
+        assert!(!has_external_audio_playing(&zero));
+
+        let corked = muted
+            .replace("Mute: yes", "Mute: no")
+            .replace("Corked: no", "Corked: yes");
+        assert!(!has_external_audio_playing(&corked));
     }
 }
