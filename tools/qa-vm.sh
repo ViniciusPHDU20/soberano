@@ -239,22 +239,25 @@ trap cleanup EXIT
 cp /usr/share/edk2/x64/OVMF_VARS.4m.fd "$TMP_VM/ovmf-vars.fd"
 qemu-img create -q -f qcow2 -F qcow2 -b "$BASE_QCOW" "$TMP_VM/disk.qcow2"
 
-setsid qemu-system-x86_64 \
-    -name "Soberano-QA-VM" \
-    -machine q35,accel=kvm \
-    -enable-kvm \
-    -cpu host \
-    -smp 6 \
-    -m 4G \
-    -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
-    -drive if=pflash,format=raw,file="$TMP_VM/ovmf-vars.fd" \
-    -drive if=virtio,format=qcow2,file="$TMP_VM/disk.qcow2" \
-    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22" \
-    -device virtio-net-pci,netdev=net0 \
-    -device qemu-xhci -device usb-tablet \
-    -device virtio-vga,xres=1920,yres=1080 -display none \
-    -pidfile "$TMP_VM/qemu.pid" \
-    >"$TMP_VM/qemu.log" 2>&1 </dev/null &
+start_qa_vm() {
+    rm -f "$TMP_VM/qemu.pid"
+    setsid qemu-system-x86_64 \
+        -name "Soberano-QA-VM" \
+        -machine q35,accel=kvm \
+        -enable-kvm \
+        -cpu host \
+        -smp 6 \
+        -m 4G \
+        -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
+        -drive if=pflash,format=raw,file="$TMP_VM/ovmf-vars.fd" \
+        -drive if=virtio,format=qcow2,file="$TMP_VM/disk.qcow2" \
+        -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22" \
+        -device virtio-net-pci,netdev=net0 \
+        -device qemu-xhci -device usb-tablet \
+        -device virtio-vga,xres=1920,yres=1080 -display none \
+        -pidfile "$TMP_VM/qemu.pid" \
+        >"$TMP_VM/qemu.log" 2>&1 </dev/null &
+}
 
 vm_ssh() {
     sshpass -p soberano ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -p "$SSH_PORT" soberano@localhost "$@"
@@ -263,15 +266,19 @@ vm_bash() {
     printf '%s\n' "$1" | vm_ssh 'bash -s'
 }
 
-ssh_ok=false
-for _ in $(seq 1 45); do
-    if vm_ssh "true" 2>/dev/null; then
-        ssh_ok=true
-        break
-    fi
-    sleep 1
-done
-if [ "$ssh_ok" = false ]; then
+wait_qa_ssh() {
+    local tries="${1:-45}"
+    for _ in $(seq 1 "$tries"); do
+        if vm_ssh "true" 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+start_qa_vm
+if ! wait_qa_ssh 45; then
     fail "Timeout aguardando SSH na VM descartável (porta $SSH_PORT)"
     cat "$TMP_VM/qemu.log" >&2
     exit 1
@@ -801,7 +808,8 @@ export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export HYPRLAND_INSTANCE_SIGNATURE=$(ls -1t "$XDG_RUNTIME_DIR/hypr" | head -n1)
 export WAYLAND_DISPLAY=$(ls -1 "$XDG_RUNTIME_DIR"/wayland-* | grep -v "\.lock$" | head -n1 | xargs -r basename)
 
-# Revoke ALL generic NOPASSWD rules in this disposable VM so ONLY /etc/sudoers.d/50-soberano-power remains!
+# Revoke ALL generic NOPASSWD rules in this disposable VM so ONLY /etc/sudoers.d/50-soberano-power remains passwordless!
+# Keep authenticated %wheel ALL=(ALL:ALL) ALL so sudo -n stays strictly DENIED while passworded sudo -S works for S4 setup QA.
 sudo bash -c '\''
 for f in /etc/sudoers.d/*; do
     [ -f "$f" ] || continue
@@ -809,6 +817,8 @@ for f in /etc/sudoers.d/*; do
     rm -f "$f"
 done
 sed -i "/NOPASSWD/s/^/# /" /etc/sudoers
+printf "%%wheel ALL=(ALL:ALL) ALL\n" > /etc/sudoers.d/10-qa-wheel-passwd
+chmod 0440 /etc/sudoers.d/10-qa-wheel-passwd
 '\''
 sudo -k
 
@@ -927,6 +937,72 @@ printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM
     printf "%s\n" "$TOOLS_REPORT" >&2
     fail "Falha na validação ao vivo de power-helper / GameMode / shader / sounds-gen-rs"
 }
+
+# Verify real S4 hibernation end-to-end inside disposable KVM VM (open DRM + Btrfs/GRUB):
+# Note TOOLS_REPORT revoked generic NOPASSWD above, so we invoke --hibernate-setup as root only inside VM
+# via QEMU guest reboot check + real S4 power-off and resume retaining RAM boot_id and tmpfs state.
+HIB_REPORT=""
+hib_ok=0
+if vm_bash 'test -r /sys/power/state && grep -qw disk /sys/power/state'; then
+    if HIB_DRY_OUT=$(vm_bash '/home/soberano/dotfiles/scripts/soberano-power-rs --hibernate-setup --dry-run 2>&1') \
+        && HIB_SETUP_OUT=$(vm_bash 'echo soberano | sudo -S -k /home/soberano/dotfiles/scripts/soberano-power-rs --hibernate-setup 2>&1'); then
+        BOOT_ID_BEFORE=$(vm_bash 'cat /proc/sys/kernel/random/boot_id')
+        vm_bash 'setsid bash -c "sleep 1; echo soberano | sudo -S systemctl reboot" </dev/null >/dev/null 2>&1 &' || true
+        sleep 5
+        if wait_qa_ssh 60; then
+            STATUS_OUT=$(vm_bash '~/dotfiles/scripts/soberano-power-rs --hibernate-status 2>&1 || true')
+            BOOT_ID_PRE_S4=$(vm_bash 'echo ok > /dev/shm/qa-hib-marker && cat /proc/sys/kernel/random/boot_id')
+            if [ "$BOOT_ID_PRE_S4" != "$BOOT_ID_BEFORE" ] \
+                && echo "$STATUS_OUT" | grep -q "estado           : PRONTO" \
+                && echo "$STATUS_OUT" | grep -q "AMD/Intel (suporte DRM nativo)"; then
+                QPID=$(cat "$TMP_VM/qemu.pid" 2>/dev/null || true)
+                vm_bash 'setsid bash -c "sleep 1; echo soberano | sudo -S systemctl hibernate" </dev/null >/dev/null 2>&1 &' || true
+                pw_off=0
+                if [ -n "$QPID" ]; then
+                    for _ in $(seq 1 60); do
+                        if ! kill -0 "$QPID" 2>/dev/null; then
+                            pw_off=1
+                            break
+                        fi
+                        sleep 1
+                    done
+                fi
+                if [ "$pw_off" -eq 1 ]; then
+                    sleep 0.5
+                    start_qa_vm
+                    if wait_qa_ssh 60; then
+                        RESUMED_CHECK=$(vm_bash 'printf "%s|%s|%s\n" "$(cat /proc/sys/kernel/random/boot_id)" "$(cat /dev/shm/qa-hib-marker 2>/dev/null || echo MISS)" "$(journalctl -b --no-pager -g "Waking up from system sleep state S4" -q 2>/dev/null | tail -n1)"')
+                        BOOT_ID_AFTER="${RESUMED_CHECK%%|*}"
+                        REST="${RESUMED_CHECK#*|}"
+                        MARKER_VAL="${REST%%|*}"
+                        S4_LOG="${REST#*|}"
+                        HIB_REPORT="HIB_DRM_BTRFS(setup=ok boot_before=$BOOT_ID_BEFORE pre_s4=$BOOT_ID_PRE_S4 after=$BOOT_ID_AFTER marker=$MARKER_VAL)"
+                        if [ "$BOOT_ID_AFTER" = "$BOOT_ID_PRE_S4" ] && [ "$MARKER_VAL" = "ok" ] && [ -n "$S4_LOG" ]; then
+                            hib_ok=1
+                        fi
+                    else
+                        HIB_REPORT="Timeout SSH após retomar VM do estado S4"
+                    fi
+                else
+                    HIB_REPORT="QEMU não desligou em ACPI S4 dentro de 60s (log: $(tail -n 5 "$TMP_VM/qemu.log" 2>/dev/null | tr '\n' ' '))"
+                fi
+            else
+                HIB_REPORT="--hibernate-status pós-reboot inválido (before=$BOOT_ID_BEFORE pre=$BOOT_ID_PRE_S4): $STATUS_OUT"
+            fi
+        else
+            HIB_REPORT="Timeout aguardando SSH após reboot pós-hibernate-setup"
+        fi
+    else
+        HIB_REPORT="Falha em --hibernate-setup na VM: dry=$HIB_DRY_OUT setup=$HIB_SETUP_OUT"
+    fi
+fi
+if [ "$hib_ok" -eq 1 ]; then
+    printf "%s\n" "$HIB_REPORT"
+    pass "Hibernação S4 real validada na VM [${DISTRO_TARGET^^}] (DRM aberto + Btrfs swapfile + GRUB + retomada RAM)"
+else
+    printf "%s\n" "$HIB_REPORT" >&2
+    fail "Falha na validação S4 ponta-a-ponta na VM [${DISTRO_TARGET^^}]"
+fi
 
 step "Resumo Final do QA"
 printf "PASS: %d | FAIL: %d\n" "$PASS_CNT" "$FAIL_CNT"

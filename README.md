@@ -202,7 +202,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ---
 
-## Fluxo do Projeto (Arquitetura v2.2.1)
+## Fluxo do Projeto (Arquitetura v2.2.2)
 
 Apenas **4 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs` e `soberano-wallpaper-watcher-rs`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
@@ -237,6 +237,10 @@ flowchart LR
   Hypr -->|Super + A / K / G / Shift + Q| O
   BootInstall --> Boot
 ```
+
+### Destaques da Versão `v2.2.2`
+- **Proteção contra disco cheio, swapfile adaptativo e substituição Btrfs (`soberano-power-rs`)**: ao configurar hibernação S4, `--hibernate-setup` usa tamanho cheio de RAM quando há `RAM + 12 GiB` livres, ajusta automaticamente um swapfile compacto (`>= 60%` da RAM, mínimo `4 GiB`) preservando margem rígida de `8 GiB` livres em `/` em SSDs menores, bloqueia a criação (sem abrir prompt `sudo` inútil) quando o disco não comporta nem o mínimo seguro — redirecionando para `Suspender` (`S3` na RAM, `0 GB` em disco) — e substitui automaticamente swapfiles insuficientes pré-existentes (como `/swap/swapfile` de `512 MiB` do `archinstall` Btrfs).
+- **Validação S4 ponta-a-ponta nas VMs KVM (`qa-vm.sh`)**: além da suíte de 23 temas, `power-helper` e shaders, as VMs descartáveis Arch (`13 PASS`) e CachyOS (`15 PASS`) agora executam `--hibernate-setup`, reboot real no kernel com `resume_offset`, desligamento ACPI S4 real no QEMU e retomada de sessão via DRM aberto + Btrfs + GRUB preservando `boot_id` e estado em RAM.
 
 ### Destaques da Versão `v2.2.1`
 - **Blindagem S4 em NVIDIA moderna (`595+`/`620+`), Early KMS & `gpu_unlock`**: `soberano-power-rs` agora detecta `NVreg_UseKernelSuspendNotifiers=1` (evitando conflito com serviços legados `nvidia-hibernate`/`nvidia-resume` em drivers novos), bloqueia tentativa insegura de hibernação S4 quando o initramfs carrega Early KMS NVIDIA (`10-chwd.conf`) ou quando o módulo `gpu_unlock` está ativo (`PM_POST_SUSPEND` apenas, incompatível com `PM_POST_HIBERNATION`), prevenindo tela preta na retomada e orientando para `Suspender` (S3 na RAM em ~1-2s).

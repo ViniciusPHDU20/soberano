@@ -36,6 +36,7 @@ pub struct HibernateStatus {
     pub nvidia_services_ok: bool,
     pub bootloader_configured: bool,
     pub var_tmp_on_disk: bool,
+    pub disk_space_ok: bool,
     pub blockers: Vec<String>,
 }
 
@@ -47,7 +48,7 @@ impl HibernateStatus {
             .map(|b| format!("\"{}\"", b.replace('\\', "\\\\").replace('"', "\\\"")))
             .collect();
         format!(
-            "{{\"ready\":{},\"disk_state_supported\":{},\"lockdown_ok\":{},\"ram_gib\":{:.2},\"disk_swap_gib\":{:.2},\"cmdline_has_resume\":{},\"cmdline_has_offset\":{},\"needs_offset\":{},\"nvidia_present\":{},\"nvidia_kernel_notifiers\":{},\"nvidia_early_kms\":{},\"gpu_unlock_active\":{},\"nvidia_preserve_ok\":{},\"nvidia_services_ok\":{},\"bootloader_configured\":{},\"var_tmp_on_disk\":{},\"blockers\":[{}]}}",
+            "{{\"ready\":{},\"disk_state_supported\":{},\"lockdown_ok\":{},\"ram_gib\":{:.2},\"disk_swap_gib\":{:.2},\"cmdline_has_resume\":{},\"cmdline_has_offset\":{},\"needs_offset\":{},\"nvidia_present\":{},\"nvidia_kernel_notifiers\":{},\"nvidia_early_kms\":{},\"gpu_unlock_active\":{},\"nvidia_preserve_ok\":{},\"nvidia_services_ok\":{},\"bootloader_configured\":{},\"var_tmp_on_disk\":{},\"disk_space_ok\":{},\"blockers\":[{}]}}",
             self.ready,
             self.disk_state_supported,
             self.lockdown_ok,
@@ -64,9 +65,39 @@ impl HibernateStatus {
             self.nvidia_services_ok,
             self.bootloader_configured,
             self.var_tmp_on_disk,
+            self.disk_space_ok,
             blockers_json.join(",")
         )
     }
+}
+
+pub fn choose_swapfile_gib(ram_bytes: u64, avail_bytes: u64) -> Result<(u64, bool), String> {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let ideal_gib = ram_bytes.div_ceil(GIB).max(8);
+    let ideal_margin_gib = 12u64;
+    if avail_bytes >= (ideal_gib + ideal_margin_gib) * GIB {
+        return Ok((ideal_gib, false));
+    }
+    // Tight-disk fallback: compressed Linux hibernation images target ~40% of RAM,
+    // and readiness checks accept >=50% RAM; aim for ~60% RAM (min 4 GiB) while
+    // always keeping at least 8 GiB free on '/' for updates, kernels, and runtime.
+    let min_gib = ((ram_bytes.saturating_mul(60)) / 100)
+        .div_ceil(GIB)
+        .max(ram_bytes.div_ceil(2 * GIB))
+        .max(4);
+    let min_margin_gib = 8u64;
+    let min_needed_bytes = (min_gib + min_margin_gib) * GIB;
+    if avail_bytes < min_needed_bytes {
+        return Err(format!(
+            "Espaço livre insuficiente em '/' ({:.1} GiB livres; mínimo {:.1} GiB para swapfile compacto de {min_gib} GiB + {min_margin_gib} GiB de margem). Use Suspender (RAM, 0 GB em disco) ou libere espaço.",
+            avail_bytes as f64 / GIB as f64,
+            min_needed_bytes as f64 / GIB as f64,
+        ));
+    }
+    let alloc_gib = (avail_bytes / GIB)
+        .saturating_sub(min_margin_gib)
+        .clamp(min_gib, ideal_gib);
+    Ok((alloc_gib, alloc_gib < ideal_gib))
 }
 
 pub fn parse_meminfo_total_kb(meminfo: &str) -> u64 {
@@ -585,6 +616,12 @@ pub fn probe_hibernate_readiness() -> HibernateStatus {
     let var_tmp_fs = findmnt_fstype("/var/tmp");
     let var_tmp_on_disk = !var_tmp_fs.is_empty() && var_tmp_fs != "tmpfs";
     let bootloader_configured = bootloader_has_resume_configured();
+    let space_check = if disk_swap_bytes == 0 {
+        choose_swapfile_gib(ram_bytes, root_avail_bytes())
+    } else {
+        Ok((0, false))
+    };
+    let disk_space_ok = space_check.is_ok();
 
     let mut blockers = Vec::new();
     if !disk_state_supported {
@@ -594,7 +631,10 @@ pub fn probe_hibernate_readiness() -> HibernateStatus {
         blockers.push("Kernel com lockdown ativo (Secure Boot/EAC bloqueia hibernação)".to_string());
     }
     if disk_swap_bytes == 0 {
-        blockers.push("Sem swap persistente em disco (sistema apenas em ZRAM)".to_string());
+        match space_check {
+            Ok(_) => blockers.push("Sem swap persistente em disco (sistema apenas em ZRAM)".to_string()),
+            Err(space_err) => blockers.push(space_err),
+        }
     } else if ram_bytes > 0 && disk_swap_bytes < ram_bytes / 2 {
         blockers.push("Swap em disco menor que 50% da RAM".to_string());
     }
@@ -651,6 +691,7 @@ pub fn probe_hibernate_readiness() -> HibernateStatus {
         nvidia_services_ok,
         bootloader_configured,
         var_tmp_on_disk,
+        disk_space_ok,
         blockers,
     }
 }
@@ -738,11 +779,12 @@ pub fn trigger_hibernate(suspend_then: bool, dry_run: bool) -> i32 {
             .status();
 
         // Launch guided interactive setup ONLY when configuration on disk is fixable
-        // (never loop or suggest setup if Early KMS, gpu_unlock, or EAC lockdown blocks S4).
+        // (never loop or prompt sudo if Early KMS, gpu_unlock, low disk, or EAC lockdown blocks S4).
         if st.lockdown_ok
             && st.disk_state_supported
             && !st.nvidia_early_kms
             && !st.gpu_unlock_active
+            && st.disk_space_ok
             && (!st.bootloader_configured || st.disk_swap_bytes == 0 || (st.nvidia_present && !st.nvidia_services_ok))
         {
             spawn_terminal_setup();
@@ -856,9 +898,8 @@ pub fn run_hibernate_setup(dry_run: bool) -> i32 {
 
     let root_fs = findmnt_fstype("/");
     let root_uuid = findmnt_root_uuid();
-    let ram_gib_ceil = st.ram_bytes.div_ceil(1024 * 1024 * 1024).max(8);
 
-    // 1. Reuse existing non-zram swap >= RAM, or create safe swapfile on ext4/xfs/btrfs
+    // 1. Reuse existing non-zram swap >= 50% RAM, or create safe swapfile on ext4/xfs/btrfs
     let swaps_raw = fs::read_to_string("/proc/swaps").unwrap_or_default();
     let disk_swaps = parse_proc_swaps(&swaps_raw);
     let existing_ok = disk_swaps
@@ -912,17 +953,14 @@ pub fn run_hibernate_setup(dry_run: bool) -> i32 {
             (format!("UUID={part_uuid}"), Some(off_val))
         }
     } else {
-        let want_bytes = ram_gib_ceil * 1024 * 1024 * 1024;
         let avail = root_avail_bytes();
-        let safety_margin = 12u64 * 1024 * 1024 * 1024;
-        if avail < want_bytes + safety_margin {
-            eprintln!(
-                "✗ Espaço livre insuficiente em '/' ({:.1} GiB livres; necessário {:.1} GiB incluindo margem de segurança).",
-                avail as f64 / (1024.0 * 1024.0 * 1024.0),
-                (want_bytes + safety_margin) as f64 / (1024.0 * 1024.0 * 1024.0)
-            );
-            return 1;
-        }
+        let (swap_gib, is_compact) = match choose_swapfile_gib(st.ram_bytes, avail) {
+            Ok(v) => v,
+            Err(msg) => {
+                eprintln!("✗ {msg}");
+                return 1;
+            }
+        };
         if root_uuid.is_empty() {
             eprintln!("✗ Não foi possível identificar o UUID da raiz '/'.");
             return 1;
@@ -932,9 +970,26 @@ pub fn run_hibernate_setup(dry_run: bool) -> i32 {
         } else {
             "/swapfile"
         };
-        println!(":: Criando swapfile dedicado para hibernação em {swap_path} ({ram_gib_ceil} GiB, pri=10 abaixo do ZRAM)...");
+        if is_compact {
+            println!(
+                ":: Disco enxuto detectado — criando swapfile compacto em {swap_path} ({swap_gib} GiB para imagem comprimida, pri=10, preservando >= 8 GiB livres em '/')..."
+            );
+        } else {
+            println!(":: Criando swapfile dedicado para hibernação em {swap_path} ({swap_gib} GiB, pri=10 abaixo do ZRAM)...");
+        }
         if dry_run {
+            if Path::new(swap_path).exists() {
+                println!("  [dry] substituiria swapfile insuficiente existente em {swap_path} por {swap_gib} GiB");
+            }
             return 0;
+        }
+        if Path::new(swap_path).exists() {
+            println!(":: Substituindo swapfile insuficiente existente em {swap_path}...");
+            let _ = run_status("swapoff", &[swap_path]);
+            if let Err(e) = fs::remove_file(swap_path) {
+                eprintln!("✗ Falha ao remover swapfile antigo {swap_path}: {e}");
+                return 1;
+            }
         }
         if root_fs == "btrfs" {
             if !Path::new("/swap").exists() && !run_status("btrfs", &["subvolume", "create", "/swap"]) {
@@ -942,38 +997,37 @@ pub fn run_hibernate_setup(dry_run: bool) -> i32 {
                 return 1;
             }
             let _ = run_status("chattr", &["+C", "/swap"]);
-            if !Path::new(swap_path).exists()
-                && !run_status(
-                    "btrfs",
-                    &["filesystem", "mkswapfile", "--size", &format!("{ram_gib_ceil}g"), swap_path],
-                )
-            {
+            if !run_status(
+                "btrfs",
+                &["filesystem", "mkswapfile", "--size", &format!("{swap_gib}g"), swap_path],
+            ) {
                 eprintln!("✗ Falha ao criar swapfile Btrfs com 'btrfs filesystem mkswapfile'.");
                 return 1;
             }
         } else if root_fs == "ext4" || root_fs == "xfs" {
-            if !Path::new(swap_path).exists() {
-                let ok_alloc = run_status("fallocate", &["-l", &format!("{ram_gib_ceil}G"), swap_path])
-                    || run_status(
-                        "dd",
-                        &[
-                            "if=/dev/zero",
-                            &format!("of={swap_path}"),
-                            "bs=1M",
-                            &format!("count={}", ram_gib_ceil * 1024),
-                            "status=progress",
-                        ],
-                    );
-                if !ok_alloc || !run_status("chmod", &["0600", swap_path]) || !run_status("mkswap", &["-U", "clear", swap_path]) {
-                    eprintln!("✗ Falha ao criar/formatar {swap_path}.");
-                    return 1;
-                }
+            let ok_alloc = run_status("fallocate", &["-l", &format!("{swap_gib}G"), swap_path])
+                || run_status(
+                    "dd",
+                    &[
+                        "if=/dev/zero",
+                        &format!("of={swap_path}"),
+                        "bs=1M",
+                        &format!("count={}", swap_gib * 1024),
+                        "status=progress",
+                    ],
+                );
+            if !ok_alloc || !run_status("chmod", &["0600", swap_path]) || !run_status("mkswap", &["-U", "clear", swap_path]) {
+                eprintln!("✗ Falha ao criar/formatar {swap_path}.");
+                return 1;
             }
         } else {
             eprintln!("✗ Filesystem raiz '{root_fs}' não suportado automaticamente para swapfile.");
             return 1;
         }
-        let _ = run_status("swapon", &["--priority", "10", swap_path]);
+        if !run_status("swapon", &["--priority", "10", swap_path]) {
+            eprintln!("✗ Falha ao ativar swapfile {swap_path} com swapon.");
+            return 1;
+        }
         let fstab_path = Path::new("/etc/fstab");
         let fstab = fs::read_to_string(fstab_path).unwrap_or_default();
         if !fstab.lines().any(|l| {
@@ -1294,5 +1348,17 @@ File size of /swapfile is 34359738368 (8388608 blocks of 4096 bytes)
         assert!(parse_mkinitcpio_has_nvidia(chwd));
         assert!(!parse_mkinitcpio_has_nvidia("# MODULES=(nvidia)\nMODULES=()\n"));
         assert!(detect_gpu_unlock_active("quiet root=UUID=1 gpu_unlock.targets=0000:01:00.0"));
+    }
+
+    #[test]
+    fn swapfile_sizing_adapts_for_tight_disks_and_blocks_full_disk() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        // Plenty of disk -> full 16 GiB
+        assert_eq!(choose_swapfile_gib(16 * GIB, 35 * GIB).unwrap(), (16, false));
+        // Tight disk (22 GiB free for 16 GiB RAM) -> compact 14 GiB keeping 8 GiB free
+        assert_eq!(choose_swapfile_gib(16 * GIB, 22 * GIB).unwrap(), (14, true));
+        // Too little disk (14 GiB free < 10 GiB min swap + 8 GiB margin) -> hard block + Suspender hint
+        let err = choose_swapfile_gib(16 * GIB, 14 * GIB).unwrap_err();
+        assert!(err.contains("Suspender (RAM, 0 GB em disco)"));
     }
 }
