@@ -10,11 +10,11 @@ hl.window_rule({ match = { class = "^(.*[Bb]attle\\.net.*)$" }, workspace = 1, f
 hl.window_rule({ match = { initial_class = "^(.*[Bb]attle\\.net.*)$" }, workspace = 1, float = true, center = true, size = { 1280, 720 } })
 hl.window_rule({ match = { title = "^(.*[Bb]attle\\.net.*)$" }, workspace = 1, float = true, center = true, size = { 1280, 720 } })
 hl.window_rule({ match = { initial_title = "^(.*[Bb]attle\\.net.*)$" }, workspace = 1, float = true, center = true, size = { 1280, 720 } })
-hl.window_rule({ match = { title = "^([Oo]verwatch.*)$" }, workspace = gamingWorkspace, content = "game", fullscreen_state = 2, sync_fullscreen = true })
+hl.window_rule({ match = { title = "^([Oo]verwatch.*)$" }, workspace = gamingWorkspace, content = "game", fullscreen_state = 2, sync_fullscreen = true, immediate = true })
 
 -- Games
-hl.window_rule({ match = { content = "game" }, workspace = gamingWorkspace })
-hl.window_rule({ match = { xdg_tag = "^(.*game.*)$" }, workspace = gamingWorkspace, fullscreen_state = 2, content = "game", sync_fullscreen = true })
+hl.window_rule({ match = { content = "game" }, workspace = gamingWorkspace, immediate = true })
+hl.window_rule({ match = { xdg_tag = "^(.*game.*)$" }, workspace = gamingWorkspace, fullscreen_state = 2, content = "game", sync_fullscreen = true, immediate = true })
 hl.window_rule({ match = { class = gamingApps }, workspace = gamingWorkspace })
 hl.window_rule({ match = { class = "^(steam)$", title = "^(Friends List)$" }, float = true })
 hl.window_rule({ match = { class = "^(steam)$", title = "^(Launching\\.{3})$" }, float = true, center = true, workspace = gamingWorkspace })
@@ -27,6 +27,7 @@ hl.window_rule({
     content          = "game",
     decorate         = false,
     fullscreen_state = 2,
+    immediate        = true,
     size             = { "monitor_w", "monitor_h" },
     sync_fullscreen  = true,
 })

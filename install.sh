@@ -55,6 +55,7 @@ CLI_LIVEWALLPAPER=""
 CLI_PROFILE=""
 CLI_BUILD_MODE=""
 CLI_CLEAN_CACHYOS=false
+CLI_ENABLE_HIBERNATE=false
 INTERACTIVE=true
 [ ! -t 0 ] && INTERACTIVE=false
 
@@ -69,6 +70,7 @@ Usage: ./install.sh [OPTIONS]
   --source                  Compilar núcleo, AUR e ferramentas Rust na máquina
   --binary                  Usar pacotes binários (*-bin/repo) + tools Rust locais
   --live / --no-live        Ativar ou desativar Wallpaper Engine
+  --enable-hibernate        Configurar hibernação em disco segura (swap/bootloader/NVIDIA)
   --clean-cachyos           Remover apps GUI redundantes do CachyOS (preserva base/kernel)
   --auto, -y                Instalação não interativa com padrões detectados
   --dry-run, --test         Simular tudo sem alterar pacotes ou arquivos
@@ -98,6 +100,9 @@ EOF
             ;;
         --binary|--bin)
             CLI_BUILD_MODE="binary"
+            ;;
+        --enable-hibernate)
+            CLI_ENABLE_HIBERNATE=true
             ;;
         --clean-cachyos)
             CLI_CLEAN_CACHYOS=true
@@ -1199,6 +1204,11 @@ SUDOERS_EOF
     rm -f "$TMP_SUDOERS"
 fi
 
+if [ "$DRY_RUN" != true ] && [ "$CLI_ENABLE_HIBERNATE" = true ] && [ -x "$DOTFILES_DIR/scripts/soberano-power-rs" ]; then
+    info "Configurando hibernação segura (--enable-hibernate)..."
+    sudo "$DOTFILES_DIR/scripts/soberano-power-rs" --hibernate-setup || warn "Configuração de hibernação retornou aviso."
+fi
+
 # 11. Symlinks & Permissions
 info "Vinculando diretórios em ${CONFIG_DIR}..."
 mkdir -p "$CONFIG_DIR" "$CONFIG_DIR/gtk-3.0" "$CONFIG_DIR/gtk-4.0" "$HOME/.local/bin" "$CONFIG_DIR/systemd/user"
@@ -1281,6 +1291,12 @@ while IFS= read -r -d '' unit; do
     mkdir -p "$CONFIG_DIR/systemd/user/$(dirname "$rel_unit")"
     sed "s|%h/dotfiles|${DOTFILES_DIR}|g" "$unit" > "$CONFIG_DIR/systemd/user/$rel_unit"
 done < <(find "$DOTFILES_DIR/config/systemd/user" -type f -print0)
+
+PIPEWIRE_DROPIN_SRC="$DOTFILES_DIR/config/pipewire/pipewire.conf.d/50-soberano-lowlatency.conf"
+if [ "$DRY_RUN" != true ] && [ -f "$PIPEWIRE_DROPIN_SRC" ]; then
+    mkdir -p "$CONFIG_DIR/pipewire/pipewire.conf.d"
+    cp -f "$PIPEWIRE_DROPIN_SRC" "$CONFIG_DIR/pipewire/pipewire.conf.d/50-soberano-lowlatency.conf"
+fi
 
 CONFIGS=(
     hypr
@@ -1384,6 +1400,7 @@ info "Configurando serviços systemd do usuário..."
 systemctl --user daemon-reload >/dev/null 2>&1 || true
 systemctl --user enable --now pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    systemctl --user try-restart pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
     systemctl --user enable --now hyprpolkitagent.service >/dev/null 2>&1 || true
     systemctl --user enable --now wayle.service >/dev/null 2>&1 || true
     systemctl --user enable --now awww-daemon.service >/dev/null 2>&1 || true

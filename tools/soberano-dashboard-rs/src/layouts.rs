@@ -928,13 +928,17 @@ fn attach_grid(btns: &[gtk4::Button], cols: i32) -> Grid {
     g
 }
 
-fn attach_power_row(btns: &[gtk4::Button]) -> GtkBox {
-    let row = GtkBox::new(Orientation::Horizontal, 6);
-    row.set_homogeneous(true);
-    for b in btns {
-        row.append(b);
+fn attach_power_row(btns: &[gtk4::Button]) -> gtk4::Widget {
+    if btns.len() > 5 {
+        attach_grid(btns, 3).upcast()
+    } else {
+        let row = GtkBox::new(Orientation::Horizontal, 6);
+        row.set_homogeneous(true);
+        for b in btns {
+            row.append(b);
+        }
+        row.upcast()
     }
-    row
 }
 
 fn make_section(title: &str, child: &impl IsA<Widget>) -> GtkBox {

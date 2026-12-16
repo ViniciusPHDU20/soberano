@@ -695,19 +695,106 @@ pub fn build_controls(
     );
     let logout_cmd = "hyprctl eval 'if hl.dsp and hl.dsp.exit then hl.dispatch(hl.dsp.exit()) else os.execute(\"loginctl terminate-session \" .. (os.getenv(\"XDG_SESSION_ID\") or \"\")) end' >/dev/null 2>&1 || loginctl terminate-session \"$XDG_SESSION_ID\"";
 
-    let pwr_specs: Vec<(&str, &str, &str, Vec<&str>, bool)> = vec![
-        ("󰌾", "Bloquear", "bash", vec!["-c", &lock_cmd], false),
-        ("󰒲", "Suspender", "systemctl", vec!["suspend"], false),
-        ("󰍃", "Sair", "bash", vec!["-c", logout_cmd], false),
-        ("󰜉", "Reiniciar", "systemctl", vec!["reboot"], true),
-        ("󰐥", "Desligar", "systemctl", vec!["poweroff"], true),
+    let power_bin_local = format!("{home}/dotfiles/scripts/soberano-power-rs");
+    let power_bin = if Path::new(&power_bin_local).is_file() {
+        power_bin_local
+    } else {
+        "soberano-power-rs".to_string()
+    };
+
+    struct PowerBtnSpec<'a> {
+        icon: &'a str,
+        label: &'a str,
+        cmd: &'a str,
+        args: Vec<&'a str>,
+        danger: bool,
+        tip: Option<&'a str>,
+        rclick_arg: Option<&'a str>,
+    }
+
+    let pwr_specs = vec![
+        PowerBtnSpec {
+            icon: "󰌾",
+            label: "Bloquear",
+            cmd: "bash",
+            args: vec!["-c", &lock_cmd],
+            danger: false,
+            tip: Some("Bloquear sessão Wayland (Super + L)"),
+            rclick_arg: None,
+        },
+        PowerBtnSpec {
+            icon: "󰒲",
+            label: "Suspender",
+            cmd: "systemctl",
+            args: vec!["suspend"],
+            danger: false,
+            tip: Some("Clique: Suspender na RAM (acorda em ~1-2s)\nBotão direito: Dormir Híbrido (volta em 1s; hiberna após 30 min)"),
+            rclick_arg: Some("--suspend-then-hibernate"),
+        },
+        PowerBtnSpec {
+            icon: "󰤄",
+            label: "Hibernar",
+            cmd: &power_bin,
+            args: vec!["--hibernate"],
+            danger: false,
+            tip: Some("Clique: Hibernar em disco (0W • retoma sessão exata)\nBotão direito: Dormir Híbrido (RAM 1s -> disco em 30 min)\n• Se pendente na máquina, abre assistente seguro"),
+            rclick_arg: Some("--suspend-then-hibernate"),
+        },
+        PowerBtnSpec {
+            icon: "󰍃",
+            label: "Sair",
+            cmd: "bash",
+            args: vec!["-c", logout_cmd],
+            danger: false,
+            tip: Some("Encerrar sessão do Hyprland"),
+            rclick_arg: None,
+        },
+        PowerBtnSpec {
+            icon: "󰜉",
+            label: "Reiniciar",
+            cmd: "systemctl",
+            args: vec!["reboot"],
+            danger: true,
+            tip: Some("Reiniciar computador"),
+            rclick_arg: None,
+        },
+        PowerBtnSpec {
+            icon: "󰐥",
+            label: "Desligar",
+            cmd: "systemctl",
+            args: vec!["poweroff"],
+            danger: true,
+            tip: Some("Desligar computador"),
+            rclick_arg: None,
+        },
     ];
 
     let power_btns: Vec<Button> = pwr_specs
         .into_iter()
-        .map(|(ico, lbl, cmd, args, danger)| {
-            let (b, _, _) = make_tile_btn(TILE_POWER, ico, lbl, cmd.to_string(), &args, ctx);
-            if danger {
+        .map(|spec| {
+            let (b, _, _) = make_tile_btn(
+                TILE_POWER,
+                spec.icon,
+                spec.label,
+                spec.cmd.to_string(),
+                &spec.args,
+                ctx,
+            );
+            if let Some(t) = spec.tip {
+                b.set_tooltip_text(Some(t));
+            }
+            if let Some(alt_arg) = spec.rclick_arg {
+                let rc = GestureClick::new();
+                rc.set_button(3);
+                let c = ctx.clone();
+                let pb = power_bin.clone();
+                let owned_arg = alt_arg.to_string();
+                rc.connect_pressed(move |_, _, _, _| {
+                    c.launch_and_close(pb.clone(), vec![owned_arg.clone()]);
+                });
+                b.add_controller(rc);
+            }
+            if spec.danger {
                 b.add_css_class("dash-pwr-danger");
             }
             b

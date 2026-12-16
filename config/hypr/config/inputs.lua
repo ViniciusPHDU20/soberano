@@ -1,9 +1,12 @@
--- Input Configuration (Auto-detected Keyboard Layout + Flat Mouse Acceleration)
+-- Input Configuration (Auto-detected Keyboard Layout + Zero-Accel Low-Latency Input)
 
 hl.config({
     input = {
         kb_layout = KB_LAYOUT or "us",
         accel_profile = "flat",
+        sensitivity = 0.0,
+        repeat_delay = 220,
+        repeat_rate = 45,
     },
 })
 

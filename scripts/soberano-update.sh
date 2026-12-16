@@ -450,6 +450,18 @@ sync_symlinks_and_units() {
         systemctl --user daemon-reload 2>/dev/null || true
     fi
 
+    local pw_src="$DOTFILES_DIR/config/pipewire/pipewire.conf.d/50-soberano-lowlatency.conf"
+    local pw_dst="$CONFIG_DIR/pipewire/pipewire.conf.d/50-soberano-lowlatency.conf"
+    if [ -f "$pw_src" ]; then
+        mkdir -p "$CONFIG_DIR/pipewire/pipewire.conf.d" 2>/dev/null || true
+        if [ ! -f "$pw_dst" ] || ! cmp -s "$pw_src" "$pw_dst"; then
+            cp -f "$pw_src" "$pw_dst"
+            if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet pipewire.service 2>/dev/null; then
+                systemctl --user try-restart pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+
     ensure_gtk_and_mime_defaults
 }
 

@@ -202,7 +202,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ---
 
-## Fluxo do Projeto (Arquitetura v2.1.9)
+## Fluxo do Projeto (Arquitetura v2.2.0)
 
 Apenas **4 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs` e `soberano-wallpaper-watcher-rs`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
@@ -225,7 +225,7 @@ flowchart LR
 
   subgraph O["03 - Utilitarios Sob Demanda (0% RAM parados)"]
     Ondemand["overview-rs, keybinds-rs, hardware-menu-rs, dashboard-rs, display-picker-rs"] --> Release["Executam e liberam 100% da RAM ao fechar"]
-    Power["soberano-power-rs (--gamemode, --eco, --kill-active)"] --> Root["soberano-power-helper (root:root, 5 acoes literais)"]
+    Power["soberano-power-rs (--gamemode, --eco, --hibernate, --kill-active)"] --> Root["soberano-power-helper (root:root, 6 acoes literais)"]
   end
 
   subgraph M["04 - Instalacao Fixada e Atualizacao"]
@@ -237,6 +237,11 @@ flowchart LR
   Hypr -->|Super + A / K / G / Shift + Q| O
   BootInstall --> Boot
 ```
+
+### Destaques da Versão `v2.2.0`
+- **Latência mínima de Input, Tearing competitivo & Áudio PipeWire**: `inputs.lua` fixa curva `flat` (`sensitivity = 0.0`) com resposta rápida de teclado (`repeat_delay = 220`, `repeat_rate = 45`); `windowrules.lua` habilita `immediate = true` nas janelas de jogos para scanout sem fila VSync quando o `GameMode` liga `allow_tearing = true`; `soberano-power-rs` corrige a chave removida `misc.vfr` no Hyprland e aplica `clock.force-quantum = 256` em jogo em cima do perfil PipeWire `50-soberano-lowlatency.conf` (`quantum = 512`, `min-quantum = 64`).
+- **Restauração blindada do Wallpaper Engine após o GameMode**: ao sair do `GameMode` (`Super + G`), `soberano-power-rs` detecta `soberano_livewallpaper.state`, executa o novo `wallpaper-picker-rs --live-restore` (`skip_palette_sync` sem reiniciar o Wayle duas vezes e sem refazer Matugen à toa) antes de subir a barra Wayle e cai com segurança no `awww` estático apenas se o alvo não existir mais.
+- **Hibernação & Dormir Híbrido multi-hardware (`--hibernate-setup` e Dashboard)**: `soberano-power-rs` adiciona diagnóstico real (`--hibernate-status`), disparo seguro (`--hibernate` / `--suspend-then-hibernate`) e configurador interativo compatível com `Limine` (preservando entradas personalizadas e `limine-enroll-config`), `systemd-boot` (pula entradas `lockdown`), `GRUB`, `ext4`/`xfs`/`btrfs` (`map-swapfile` e `chattr +C`), `ZRAM` (swapfile de baixa prioridade `pri=10` sem impactar performance) e GPUs **NVIDIA** (`PreserveVideoMemoryAllocations=1`, `/var/tmp` em disco e serviços `nvidia-hibernate`/`nvidia-resume`). O `soberano-dashboard-rs` exibe o botão `Hibernar` com grade adaptativa `3×2` e clique direito para `Dormir Híbrido` (acorda em RAM em ~1-2s e hiberna em disco com 0W após 30 min).
 
 ### Destaques da Versão `v2.1.9`
 - **Emblemas personalizados em 100% dos temas (`Temas`, `Loja · GitHub` e `Dashboard`)**: `soberano-theme-rs` passa a cachear os `emblem.svg` dos 25 temas da Loja como `-symbolic.svg` (recoloridos automaticamente via GTK4) e remove o fallback `preferences-desktop-theme-symbolic` (ícone azul do Papirus), exibindo emblema exclusivo também em todos os cards da Loja, no cabeçalho do Studio e no `soberano-dashboard-rs`.

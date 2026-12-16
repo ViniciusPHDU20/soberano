@@ -1,3 +1,4 @@
+mod hibernate;
 mod hw;
 
 use std::env;
@@ -10,6 +11,7 @@ use std::process::{self, Command, Stdio};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::hibernate::{print_hibernate_status, run_hibernate_setup, trigger_hibernate};
 use crate::hw::{
     apply_hw_action, cpu_freq_bounds_ghz, cpu_name, cpu_threads, print_probe,
     set_user_nvidia_powermizer, set_user_powerprofilesctl, HwAction,
@@ -286,29 +288,55 @@ fn saved_live_wallpaper_target() -> Option<String> {
     parse_live_state_target(&raw)
 }
 
+fn resolve_wallpaper_picker_bin() -> Option<PathBuf> {
+    let repo_bin = home_dir().join("dotfiles/scripts/wallpaper-picker-rs");
+    if repo_bin.is_file() {
+        return Some(repo_bin);
+    }
+    let local_bin = home_dir().join(".local/bin/wallpaper-picker-rs");
+    if local_bin.is_file() {
+        return Some(local_bin);
+    }
+    None
+}
+
 fn spawn_restore_live_wallpaper(target: &str) -> bool {
-    let picker = home_dir().join("dotfiles/scripts/wallpaper-picker-rs");
-    if picker.is_file() {
-        return Command::new(picker)
-            .args(["--live", target])
+    let status = if let Some(picker) = resolve_wallpaper_picker_bin() {
+        Command::new(picker)
+            .args(["--live-restore", target])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-            .is_ok();
-    }
-    false
+            .status()
+    } else {
+        Command::new("wallpaper-picker-rs")
+            .args(["--live-restore", target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    };
+    status.map(|s| s.success()).unwrap_or(false)
 }
 
 fn spawn_restore_static_wallpaper() {
-    let picker = home_dir().join("dotfiles/scripts/wallpaper-picker-rs");
-    if picker.is_file() {
+    if let Some(picker) = resolve_wallpaper_picker_bin() {
         let _ = Command::new(picker)
             .arg("--restore-static")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
+        return;
+    }
+    if let Ok(st) = Command::new("wallpaper-picker-rs")
+        .arg("--restore-static")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        drop(st);
         return;
     }
     let script = home_dir().join("dotfiles/scripts/WallpaperSelect.sh");
@@ -347,8 +375,8 @@ fn toggle_gamemode(dry_run: bool) {
 
         // 1. Restore desktop FIRST — never depends on root privileges.
         // Preserve active live wallpaper selection (never wipe soberano_livewallpaper.state).
+        // Restore Wallpaper Engine BEFORE starting Wayle so Wayle opens once with final engine state.
         run_quiet("hyprctl", &["reload"]);
-        run_quiet("systemctl", &["--user", "start", "wayle.service"]);
         let restored_live = if let Some(live_target) = saved_live_wallpaper_target() {
             spawn_restore_live_wallpaper(&live_target)
         } else {
@@ -358,6 +386,8 @@ fn toggle_gamemode(dry_run: bool) {
             run_quiet("systemctl", &["--user", "start", "awww-daemon.service"]);
             spawn_restore_static_wallpaper();
         }
+        run_quiet("systemctl", &["--user", "start", "wayle.service"]);
+        run_quiet("pw-metadata", &["-n", "settings", "0", "clock.force-quantum", "0"]);
 
         // 2. Restore hardware & kernel VM tuning
         let under = get_under_profile();
@@ -435,7 +465,6 @@ fn toggle_gamemode(dry_run: bool) {
                         allow_tearing = true\
                     },\
                     misc = {\
-                        vfr = true,\
                         disable_hyprland_logo = true,\
                         disable_splash_rendering = true,\
                         force_default_wallpaper = 0,\
@@ -451,6 +480,7 @@ fn toggle_gamemode(dry_run: bool) {
                 "hl.window_rule({ name = 'gamemode-opacity', match = { class = '.*' }, opacity = 1.0 })",
             ],
         );
+        run_quiet("pw-metadata", &["-n", "settings", "0", "clock.force-quantum", "256"]);
 
         // 2. Hardware & kernel low-latency tuning
         let hw_ok = invoke_hw_privileged(HwAction::GameOn, false);
@@ -555,6 +585,8 @@ fn show_menu(dry_run: bool) {
         ("balanced", "⚖️  Balanceado (Padrão Diário • Clocks Dinâmicos • Efeitos ON)".to_string()),
         ("compute", format!("⚡  Computação / Render ({threads} Threads no Máximo • Desktop ON)")),
         ("game", "🎮  Modo Escovar Bit (Jogos Competitivos • Zero Overhead • Tearing ON)".to_string()),
+        ("hybrid", "💤  Dormir Híbrido (Volta em 1s • Hiberna 0W após 30 min)".to_string()),
+        ("hibernate", "🌙  Hibernar Agora (Desliga 0W • Retoma sessão exata)".to_string()),
     ];
 
     let mut menu_text = String::new();
@@ -595,6 +627,10 @@ fn show_menu(dry_run: bool) {
         apply_compute(false);
     } else if chosen.contains("Escovar") {
         apply_game(false);
+    } else if chosen.contains("Dormir Híbrido") {
+        process::exit(trigger_hibernate(true, dry_run));
+    } else if chosen.contains("Hibernar Agora") {
+        process::exit(trigger_hibernate(false, dry_run));
     }
 }
 
@@ -674,6 +710,10 @@ fn print_help() {
            soberano-power-rs --toggle-eco      Alterna entre Eco e Balanceado\n\
            soberano-power-rs --status          Exibe perfil atual (eco|balanced|compute|game)\n\
            soberano-power-rs --kill-active     Finaliza janela/processo em foco (Super+Shift+Q)\n\
+           soberano-power-rs --hibernate       Hiberna em disco se pronto (ou abre setup seguro)\n\
+           soberano-power-rs --suspend-then-hibernate  Dorme em RAM 1s e hiberna após 30 min\n\
+           soberano-power-rs --hibernate-status [--json]  Diagnóstico real de hibernação (RAM/ZRAM/GPU/Boot)\n\
+           soberano-power-rs --hibernate-setup Configura swapfile/Limine/systemd-boot/GRUB/NVIDIA (interativo)\n\
            soberano-power-rs --probe           Exibe diagnóstico completo de CPU/GPU/cpufreq\n\
            soberano-power-rs --dry-run [modo]  Simula ações de hardware sem aplicar\n\
            soberano-power-rs --install-helper  Instala helper root + regra sudoers segura (interativo)\n\
@@ -731,6 +771,15 @@ fn main() {
         }
         "--status" | "status" => println!("{}", get_current_profile()),
         "--kill-active" | "kill-active" => kill_active_process(),
+        "--hibernate" | "hibernate" => process::exit(trigger_hibernate(false, dry_run)),
+        "--suspend-then-hibernate" | "suspend-then-hibernate" => {
+            process::exit(trigger_hibernate(true, dry_run))
+        }
+        "--hibernate-status" | "hibernate-status" => {
+            let json = raw_args.iter().any(|a| a == "--json");
+            process::exit(print_hibernate_status(json))
+        }
+        "--hibernate-setup" | "hibernate-setup" => process::exit(run_hibernate_setup(dry_run)),
         "--probe" | "probe" => print_probe(&get_current_profile()),
         "--install-helper" => process::exit(install_hardened_helper()),
         "--menu" | "menu" => show_menu(dry_run),

@@ -2807,6 +2807,24 @@ fn spawn_systemd_transient_unit(unit: &str, env_args: &[String], program_and_arg
     run_quiet("systemd-run", &refs)
 }
 
+pub fn restore_live_from_gamemode(target_opt: Option<&str>) -> Result<(), String> {
+    let cache = dirs_or_home_cache();
+    let live_state = cache.join("soberano_livewallpaper.state");
+    let saved_file = fs::read_to_string(&live_state).ok();
+    let saved = target_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| saved_file.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+
+    if let Some(target_str) = saved {
+        let resolved = resolve_live_target(target_str);
+        if resolved.exists() && (detect_wa_video(&resolved).is_some() || is_live_engine_installed()) {
+            return apply_live_wallpaper_with_opts(target_str, true);
+        }
+    }
+    Err("Nenhum live wallpaper válido disponível para restaurar.".to_string())
+}
+
 pub fn restore_wallpaper_smart() -> Result<(), String> {
     let cache = dirs_or_home_cache();
     let live_state = cache.join("soberano_livewallpaper.state");
@@ -3310,6 +3328,7 @@ fn print_help() {
            wallpaper-picker-rs --restore-static     Força restauração do último wallpaper estático\n\
            wallpaper-picker-rs --fuzzel             Abre seletor rápido de wallpaper estático via Fuzzel\n\
            wallpaper-picker-rs --live [caminho|id]  Aplica live wallpaper (ou abre menu Fuzzel se omitido)\n\
+           wallpaper-picker-rs --live-restore [id] Restaura live wallpaper salvo sem refazer Matugen\n\
            wallpaper-picker-rs --live-stop          Encerra live wallpaper e restaura awww estático\n\
            wallpaper-picker-rs --live-reload        Recarrega o live wallpaper ativo com config atual\n\
            wallpaper-picker-rs --live-volume <0-100> Ajusta volume no livewallpaper.json + PipeWire\n\
@@ -3367,6 +3386,7 @@ pub fn try_handle_cli(args: &[String]) -> Option<i32> {
                 finish(fuzzel_live_menu())
             }
         }
+        "--live-restore" => finish(restore_live_from_gamemode(args.get(1).map(String::as_str))),
         "--live-stop" => finish(stop_live_wallpaper()),
         "--live-reload" => finish(reload_live_wallpaper()),
         "--live-volume" => {
@@ -3617,6 +3637,12 @@ Sink Input #219
                 PathBuf::from("/mnt/nvme/SteamLibrary"),
             ]
         );
+    }
+
+    #[test]
+    fn live_restore_fails_cleanly_on_nonexistent_target() {
+        let res = restore_live_from_gamemode(Some("/nonexistent/soberano/workshop/999999999"));
+        assert!(res.is_err());
     }
 
     #[test]
