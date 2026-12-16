@@ -3125,23 +3125,18 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
     prog.push("linux-wallpaperengine".to_string());
     prog.extend(lwe_args);
 
-    // On Hyprland, attach the zero-dependency mouse shim when mouse interaction is enabled
-    // so WaylandMouseInput::position() returns live Hyprland cursor coordinates even on
-    // `--layer background` and while windows are open over the desktop.
+    // Always attach the zero-dependency LWE shim: it forces eglSwapInterval(display, 0)
+    // so NVIDIA's blocking EGL swap does not halve the refresh rate (82.5 fps on 165 Hz),
+    // and on Hyprland it also supplies live cursor coordinates for interactive scenes.
     let mut lwe_env_args = env_args.clone();
-    let has_hypr_sig = lwe_env_args
-        .iter()
-        .any(|a| a.starts_with("--setenv=HYPRLAND_INSTANCE_SIGNATURE="));
-    if cfg.mouse_interaction && has_hypr_sig {
-        let shim = dotfiles.join("scripts/libsoberano_lwe_mouse.so");
-        if shim.is_file() {
-            let shim_s = shim.to_string_lossy();
-            let preload_val = match env::var("LD_PRELOAD") {
-                Ok(existing) if !existing.trim().is_empty() => format!("{shim_s}:{existing}"),
-                _ => shim_s.into_owned(),
-            };
-            lwe_env_args.push(format!("--setenv=LD_PRELOAD={preload_val}"));
-        }
+    let shim = dotfiles.join("scripts/libsoberano_lwe_mouse.so");
+    if shim.is_file() {
+        let shim_s = shim.to_string_lossy();
+        let preload_val = match env::var("LD_PRELOAD") {
+            Ok(existing) if !existing.trim().is_empty() => format!("{shim_s}:{existing}"),
+            _ => shim_s.into_owned(),
+        };
+        lwe_env_args.push(format!("--setenv=LD_PRELOAD={preload_val}"));
     }
 
     spawn_systemd_transient_unit("soberano-livewallpaper", &lwe_env_args, &prog);

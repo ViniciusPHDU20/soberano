@@ -21,7 +21,7 @@ Dezoito crates em Rust (**16 binários**, **1 crate lib** `soberano-theme-style`
 | [`soberano-power-rs`](soberano-power-rs/README.md) | Motor zero-deps de perfis de energia (`eco`/`balanced`/`compute`), GameMode com `flock` + helper root endurecido e encerramento seguro do processo ativo (`--kill-active` sem `jq`) | `Super + G` / `Super + F2` / `Super + Shift + Q` → `GameMode.sh` / `KillActiveProcess.sh` | `scripts/soberano-power-rs` |
 | [`soberano-sounds-gen-rs`](soberano-sounds-gen-rs/README.md) | Sintetizador DSP paralelo em Rust puro (zero deps) dos 48 packs × 10 eventos Opus (23 nativos + 25 da Loja, 48 kHz + `loudnorm`) | `scripts/soberano-sounds-gen.sh` / `soberano-sounds-gen` | `scripts/soberano-sounds-gen-rs` |
 | [`soberano-theme-style`](soberano-theme-style/README.md) | Biblioteca interna compartilhada de geometria, texturas e tipografia dos 48 temas (zero deps) | Linkada estaticamente nas 7 ferramentas GTK4 | *(crate lib interno)* |
-| [`soberano-lwe-mouse-shim`](soberano-lwe-mouse-shim/README.md) | Shim `LD_PRELOAD` em Rust puro sincronizando cursor global do Hyprland (`125 Hz`) para cenas reativas no `linux-wallpaperengine` | Injetado pelo `wallpaper-picker-rs` quando suportado | `scripts/libsoberano_lwe_mouse.so` |
+| [`soberano-lwe-mouse-shim`](soberano-lwe-mouse-shim/README.md) | Shim `LD_PRELOAD` em Rust puro: cursor global do Hyprland (`125 Hz`) em cenas reativas + `eglSwapInterval(display, 0)` para pacing cheio no `linux-wallpaperengine` (corrige meia taxa no NVIDIA Wayland) | Sempre injetado pelo `wallpaper-picker-rs` no LWE | `scripts/libsoberano_lwe_mouse.so` |
 
 ## Build
 

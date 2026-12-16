@@ -8,11 +8,16 @@
 //! parallax, X-Ray (`g_PointerPosition`), particle `ControlPoint` attraction/trails,
 //! SceneScript cursor APIs, and Web CEF hover frozen at screen center.
 //!
-//! This zero-dependency `LD_PRELOAD` shim overrides ONLY the dynamic vtable symbol
-//! `_ZNK15WallpaperEngine5Input7Drivers17WaylandMouseInput8positionEv` without touching
-//! any internal C++ struct fields (100% ABI-independent across `linux-wallpaperengine`
-//! forks and versions), querying Hyprland IPC `j/cursorpos` at up to 125 Hz and falling
-//! back seamlessly via `dlsym(RTLD_NEXT, ...)` on non-Hyprland compositors.
+//! This zero-dependency `LD_PRELOAD` shim overrides:
+//! 1. `_ZNK15WallpaperEngine5Input7Drivers17WaylandMouseInput8positionEv` without touching
+//!    any internal C++ struct fields (100% ABI-independent across `linux-wallpaperengine`
+//!    forks and versions), querying Hyprland IPC `j/cursorpos` at up to 125 Hz and falling
+//!    back seamlessly via `dlsym(RTLD_NEXT, ...)` on non-Hyprland compositors.
+//! 2. `eglSwapBuffers` to force `eglSwapInterval(display, 0)` once. On NVIDIA's Wayland
+//!    EGL, the default swap interval 1 blocks ~one vblank inside `eglSwapBuffers` even
+//!    though LWE already paces itself with `wl_surface_frame`; that double wait halves
+//!    effective refresh (82.5 fps on 165 Hz). Disabling EGL's internal wait lets LWE's
+//!    own frame-callback pacer run at the full display rate (165 fps on 165 Hz).
 
 use std::env;
 use std::ffi::c_void;
@@ -21,15 +26,50 @@ use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const RTLD_NEXT: *mut c_void = (-1isize) as *mut c_void;
 const SYMBOL_NAME: &[u8] =
     b"_ZNK15WallpaperEngine5Input7Drivers17WaylandMouseInput8positionEv\0";
+const EGL_SWAP_BUFFERS_SYMBOL: &[u8] = b"eglSwapBuffers\0";
+const EGL_SWAP_INTERVAL_SYMBOL: &[u8] = b"eglSwapInterval\0";
+
+type EglSwapBuffersFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
+type EglSwapIntervalFn = unsafe extern "C" fn(*mut c_void, i32) -> u32;
+
+static EGL_INTERVAL_READY: AtomicBool = AtomicBool::new(false);
+static REAL_EGL_SWAP_BUFFERS: OnceLock<usize> = OnceLock::new();
 
 extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const i8) -> *mut c_void;
+}
+
+/// Dynamic override for `eglSwapBuffers`: disables EGL's internal vblank block once so
+/// LWE's own `wl_surface_frame` pacing controls the presentation rate.
+///
+/// # Safety
+/// Called by the Wayland/EGL client with valid EGL display/surface handles.
+#[no_mangle]
+pub unsafe extern "C" fn eglSwapBuffers(display: *mut c_void, surface: *mut c_void) -> u32 {
+    let swap_addr = *REAL_EGL_SWAP_BUFFERS.get_or_init(|| {
+        dlsym(RTLD_NEXT, EGL_SWAP_BUFFERS_SYMBOL.as_ptr() as *const i8) as usize
+    });
+
+    if !EGL_INTERVAL_READY.swap(true, Ordering::AcqRel) {
+        let interval_addr = dlsym(RTLD_NEXT, EGL_SWAP_INTERVAL_SYMBOL.as_ptr() as *const i8);
+        if !interval_addr.is_null() {
+            let set_interval: EglSwapIntervalFn = std::mem::transmute(interval_addr);
+            let _ = set_interval(display, 0);
+        }
+    }
+
+    if swap_addr == 0 {
+        return 0;
+    }
+    let swap_buffers: EglSwapBuffersFn = std::mem::transmute(swap_addr);
+    swap_buffers(display, surface)
 }
 
 /// System V AMD64 ABI match for `glm::dvec2` (returned in `xmm0` = `x`, `xmm1` = `y`).
