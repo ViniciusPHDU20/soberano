@@ -82,7 +82,8 @@ Detalhes de topologia, latência e achados do spike: `docs/spike-notes.md`.
 ## Compilação
 
 Dependências de sistema (Arch): `rust`, `pkgconf`, `libpipewire` (headers
-`libpipewire-0.3` para `pkg-config`), `gtk4` (para a feature `gui`).
+`libpipewire-0.3` para `pkg-config`), `clang` (libclang, usado pelo `bindgen` do
+`pipewire-sys` em tempo de build), `gtk4` (para a feature `gui`).
 
 ```bash
 cd tools/soberano-audiod-rs
@@ -181,7 +182,7 @@ via `glib::MainContext`; linhas são reconstruídas só quando a estrutura muda
 ## Testes
 
 ```bash
-cargo test --lib                    # 8 unitários (modelo, store, volume, glob)
+cargo test --lib                    # 9 unitários (modelo, store, volume, glob)
 cargo test --test daemon_fake       # 8 integrações: Coordinator + IPC + FakeBackend
 cargo clippy --all-targets          # limpo
 ./scripts/pw-isolated-test.sh       # teste #[ignore] em PipeWire/WirePlumber isolado
@@ -196,9 +197,9 @@ e destrói o canal conferindo que nó e links sumiram.
 
 ## Integração no stack
 
-- `tools/build.sh`: crate em `ALL_CRATES`; checagem de `pkgconf` +
-  `pkg-config --exists libpipewire-0.3` quando selecionado; symlinks
-  `soberano-audiod`/`soberano-audio` em `link_crate_binaries`.
+- `tools/build.sh`: crate em `ALL_CRATES`; checagem de `pkgconf`, `clang`
+  (libclang) + `pkg-config --exists libpipewire-0.3` quando selecionado;
+  symlinks `soberano-audiod`/`soberano-audio` em `link_crate_binaries`.
 - `config/systemd/user/soberano-audiod.service`: sobe após
   `pipewire`/`pipewire-pulse`/`wireplumber`; `Restart=on-failure`.
 - `install.sh`: symlinks em `~/.local/bin`, seed de config/cena, enable do

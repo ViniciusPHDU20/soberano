@@ -251,6 +251,10 @@ if printf '%s\n' "${TO_BUILD[@]}" | grep -qx 'soberano-audiod-rs'; then
     if ! pacman -Q pkgconf >/dev/null 2>&1; then
         MISSING_PKGS+=("pkgconf")
     fi
+    # *pipewire-rs builds pipewire-sys through bindgen, which dlopens libclang at build time.*
+    if ! pacman -Q clang >/dev/null 2>&1; then
+        MISSING_PKGS+=("clang")
+    fi
     if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libpipewire-0.3; then
         MISSING_PKGS+=("libpipewire")
     fi

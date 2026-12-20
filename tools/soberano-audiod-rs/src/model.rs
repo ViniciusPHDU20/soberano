@@ -98,7 +98,7 @@ pub struct ChannelConfig {
     pub name: String,
     #[serde(default = "default_target")]
     pub target: String,
-    #[serde(default = "default_volume")]
+    #[serde(default = "default_volume", serialize_with = "serialize_volume")]
     pub volume: f32,
     #[serde(default)]
     pub mute: bool,
@@ -110,6 +110,16 @@ fn default_target() -> String {
 
 fn default_volume() -> f32 {
     1.0
+}
+
+// *toml 0.8 serializes f32 through f64, turning 0.4f32 into 0.4000000059604645.
+//  Round to 3 decimals (0.1% precision) so hand-editable scene files stay clean.*
+fn serialize_volume<S>(volume: &f32, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    let rounded = (*volume as f64 * 1000.0).round() / 1000.0;
+    serializer.serialize_f64(rounded)
 }
 
 impl ChannelConfig {
@@ -427,5 +437,23 @@ mod tests {
         let mut s = builtin_default_scene();
         s.channels.push(s.channels[0].clone());
         assert!(validate_scene(&s).is_err());
+    }
+
+    #[test]
+    fn scene_volume_serializes_cleanly() {
+        let mut s = builtin_default_scene();
+        s.channels[0].volume = parse_volume_arg("40").unwrap();
+        s.channels.push(ChannelConfig {
+            id: "midia".into(),
+            name: "Mídia".into(),
+            target: "auto".into(),
+            volume: 0.8,
+            mute: false,
+        });
+        let raw = toml::to_string_pretty(&s).unwrap();
+        assert!(raw.contains("volume = 0.4\n"), "raw scene: {raw}");
+        assert!(raw.contains("volume = 0.8\n"), "raw scene: {raw}");
+        let back: Scene = toml::from_str(&raw).unwrap();
+        assert_eq!(back, s);
     }
 }

@@ -167,3 +167,48 @@ quantização de bloco; os deltas são 0 ou ±1 quantum (512 frames / 48 kHz =
 | App movido nativamente | OK (metadata `default`/`target.node`; `streams.list` mostra canal/target) |
 | Limpeza automática em crash | OK (`object.linger=false`; 0 nós/links após `SIGTERM`) |
 | Decisão A vs B documentada | OK (A; latência extra medida: mediana 0 ms, ±1 quantum) |
+
+## Validação headless na VM (2026-12-20)
+
+Ambiente: overlay `~/VMs/soberano-test/soberano-disk.qcow2` (Arch Linux, kernel
+7.3.6-arch1-2) iniciado com `./start-vm.sh --headless` (QEMU `-nographic`, sem
+dispositivo de áudio, SSH em `127.0.0.1:2222`). Dentro da VM: PipeWire 1.6.12,
+WirePlumber 0.5.19, `pipewire-pulse` ativos no manager do usuário, GTK 4.24.2,
+Rust 1.100.1, sem sessão gráfica (`WAYLAND_DISPLAY`/`DISPLAY` ausentes).
+
+- **Build limpo a partir do código**: `cargo test --lib --test daemon_fake`
+  (9 + 8 OK), `cargo clippy --all-targets` limpo,
+  `scripts/pw-isolated-test.sh` 3/3 e
+  `./tools/build.sh --only soberano-audiod-rs --portable --no-sudo` →
+  `scripts/soberano-audiod-rs` 3,4 MB, 0 instruções AVX-512, symlinks em
+  `~/.local/bin`.
+- **Achado de dependência**: a VM limpa não tinha `clang`/`libclang` e o
+  `bindgen` do `pipewire-sys` panicava no build. `tools/build.sh` passou a
+  checar `clang` junto de `pkgconf`/`libpipewire` para `soberano-audiod-rs`;
+  após `pacman -Sy clang` o build completou.
+- **E2E no PipeWire real da sessão headless** (21/21 verificações):
+  canal `mix` criado e roteado com 2 links ao `test.hw.sink`; guarda de volume
+  do WirePlumber manteve 40% após 1,6 s; `midia` 50% muted permaneceu estável;
+  `pw-play` apareceu em `apps`, `app assign pw-play mix` criou 2 links do stream
+  ao canal; volume/mute do stream (30% MUTED); `scene save/load/delete`
+  preservou canais, volumes e regra de app; `watch` recebeu `state.changed`;
+  `SIGTERM` deixou 0 canais virtuais, manteve o sink físico e restaurou o sink
+  padrão; `state.json` salvo.
+- **Cena com `default_sink_mode = "channel"`**: `scene load canal` fez
+  `pactl get-default-sink` virar `soberano.channel.mix` (status `[modo channel]`);
+  `scene load default` voltou ao sink físico. Em modo `hardware`, pedir canal
+  como padrão é revertido pelo reconcile (fail-safe documentado); `default.set`
+  usa `node.name` (`soberano.channel.mix`), não o id curto do canal.
+- **Unidade systemd**: `systemctl --user enable --now soberano-audiod.service`
+  → `active`/`enabled`, socket criado, canal roteado; `restart` recria tudo;
+  `stop` limpa os canais; journal sem erros.
+- **GUI headless**: `gtk4-broadwayd -p 8085 :5` +
+  `GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 soberano-audio` ficou viva >4 s,
+  Broadway respondeu HTTP 200 na porta 8085, sem crash/panic.
+- **Correção de serialização**: `toml 0.8` serializa `f32` via `f64` e gravava
+  `volume = 0.4000000059604645` nas cenas salvas; `ChannelConfig.volume` agora
+  usa `serialize_volume` (arredonda para 3 casas, `volume = 0.4`), com teste
+  unitário `scene_volume_serializes_cleanly`.
+- **Ruído do ambiente**: `pactl load-module module-null-sink` feito por um SSH
+  é descarregado quando aquele cliente desconecta; os scripts de teste carregam
+  e descarregam o sink dentro da mesma sessão.
