@@ -278,6 +278,21 @@ impl Coordinator {
             .map(|n| n.node_name.clone())
     }
 
+    /// Sink currently in use. WirePlumber keeps a stale `default.configured.audio.sink`
+    /// when the configured device is unplugged while `default.audio.sink` tracks the
+    /// device actually in use; prefer the effective name when it resolves to a known
+    /// node so a stale configured name cannot hide the real hardware sink.
+    fn current_default_sink(&self) -> Option<String> {
+        let known = |name: &String| self.snapshot.node_by_name(name).is_some();
+        self.snapshot
+            .default_effective_sink
+            .clone()
+            .filter(known)
+            .or_else(|| self.snapshot.default_configured_sink.clone().filter(known))
+            .or_else(|| self.snapshot.default_effective_sink.clone())
+            .or_else(|| self.snapshot.default_configured_sink.clone())
+    }
+
     fn resolve_target_node(&self, target: &str) -> Option<&BackendNode> {
         let is_physical_sink = |n: &BackendNode| n.is_sink() && !n.is_channel();
         if target.trim().is_empty() || target == "auto" {
@@ -291,6 +306,16 @@ impl Coordinator {
                 .or_else(|| {
                     self.snapshot
                         .default_configured_sink
+                        .as_deref()
+                        .and_then(|name| self.snapshot.node_by_name(name))
+                        .filter(|n| is_physical_sink(n))
+                })
+                // In channel-default mode the effective sink is the channel itself; route
+                // "auto" back to the hardware sink that was the default before, not to
+                // whichever physical sink happens to have the highest priority.
+                .or_else(|| {
+                    self.state
+                        .last_hardware_sink
                         .as_deref()
                         .and_then(|name| self.snapshot.node_by_name(name))
                         .filter(|n| is_physical_sink(n))
@@ -709,11 +734,7 @@ impl Coordinator {
             .active_scene
             .default_sink_mode
             .unwrap_or(self.config.general.default_sink_mode);
-        let current = self
-            .snapshot
-            .default_configured_sink
-            .clone()
-            .or_else(|| self.snapshot.default_effective_sink.clone());
+        let current = self.current_default_sink();
         let current_is_channel = current
             .as_deref()
             .map(|name| {
@@ -1733,11 +1754,7 @@ impl Coordinator {
         log::info!("shutting down: restoring default sink and removing virtual channels");
         self.refresh_snapshot().await;
         // Restore the hardware default sink if a channel is currently the configured default.
-        let current = self
-            .snapshot
-            .default_configured_sink
-            .clone()
-            .or_else(|| self.snapshot.default_effective_sink.clone());
+        let current = self.current_default_sink();
         let current_is_channel = current
             .as_deref()
             .map(|name| {

@@ -140,6 +140,54 @@ impl FakeBackend {
         *self.events.lock().unwrap() = Some(tx);
     }
 
+    /// Test hook: simulate a stale configured default sink (unplugged device) while the
+    /// effective default points at a live node, as WirePlumber does on real hardware.
+    pub fn set_default_sinks(&self, configured: Option<&str>, effective: Option<&str>) {
+        let mut st = self.state.lock().unwrap();
+        st.default_configured_sink = configured.map(str::to_string);
+        st.default_effective_sink = effective.map(str::to_string);
+        drop(st);
+        self.notify();
+    }
+
+    /// Test hook: add a physical stereo sink with its own ports (routing/priority tests).
+    pub fn add_physical_sink(&self, node_name: &str, description: &str, priority: i32) {
+        let mut st = self.state.lock().unwrap();
+        let id = Self::alloc_id(&mut st);
+        st.nodes.push(BackendNode {
+            id,
+            serial: 3000 + id as u64,
+            node_name: node_name.to_string(),
+            description: description.to_string(),
+            media_class: "Audio/Sink".to_string(),
+            volume: 1.0,
+            mute: false,
+            is_virtual: false,
+            factory_name: Some("api.alsa.pcm.sink".to_string()),
+            state: "suspended".to_string(),
+            priority,
+            ..Default::default()
+        });
+        for (name, direction, is_monitor, channel) in [
+            ("playback_FL", "in", false, "FL"),
+            ("playback_FR", "in", false, "FR"),
+            ("monitor_FL", "out", true, "FL"),
+            ("monitor_FR", "out", true, "FR"),
+        ] {
+            let port_id = Self::alloc_port_id(&mut st);
+            st.ports.push(BackendPort {
+                id: port_id,
+                node_id: id,
+                name: name.to_string(),
+                direction: direction.to_string(),
+                is_monitor,
+                channel: channel.to_string(),
+            });
+        }
+        drop(st);
+        self.notify();
+    }
+
     pub fn notify(&self) {
         if let Some(tx) = self.events.lock().unwrap().as_ref() {
             let _ = tx.send(BackendEvent::Changed);

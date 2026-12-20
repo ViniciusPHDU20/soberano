@@ -183,7 +183,7 @@ via `glib::MainContext`; linhas são reconstruídas só quando a estrutura muda
 
 ```bash
 cargo test --lib                    # 9 unitários (modelo, store, volume, glob)
-cargo test --test daemon_fake       # 8 integrações: Coordinator + IPC + FakeBackend
+cargo test --test daemon_fake       # 10 integrações: Coordinator + IPC + FakeBackend
 cargo clippy --all-targets          # limpo
 ./scripts/pw-isolated-test.sh       # teste #[ignore] em PipeWire/WirePlumber isolado
 ```

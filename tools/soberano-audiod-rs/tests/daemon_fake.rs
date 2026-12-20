@@ -35,6 +35,10 @@ impl Drop for Harness {
 }
 
 async fn setup() -> Harness {
+    setup_with(|_| {}).await
+}
+
+async fn setup_with(configure: impl FnOnce(&FakeBackend)) -> Harness {
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
     let temp = std::env::temp_dir().join(format!(
         "soberano-audiod-it-{}-{n}",
@@ -47,6 +51,7 @@ async fn setup() -> Harness {
     let socket = paths.socket_file.clone();
 
     let fake = Arc::new(FakeBackend::new());
+    configure(&fake);
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     fake.set_event_sender(event_tx);
     let backend: Arc<dyn AudioBackend> = fake.clone();
@@ -142,6 +147,98 @@ async fn initial_reconcile_creates_default_channel_and_route() {
         .links
         .iter()
         .any(|l| l.output_node == ch_node.id && l.input_node == 50));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_configured_sink_does_not_hide_hardware_default() {
+    // WirePlumber keeps `default.configured.audio.sink` pointing at an unplugged device
+    // while `default.audio.sink` (effective) tracks the live hardware sink.
+    let h = setup_with(|fake| {
+        fake.set_default_sinks(
+            Some("alsa_output.unplugged"),
+            Some("alsa_output.test.analog-stereo"),
+        );
+    })
+    .await;
+    let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
+        v["channels"][0]["routed"] == json!(true)
+    })
+    .await;
+
+    // Startup reconcile must record the live effective sink, not leave it null.
+    let state: Value =
+        serde_json::from_str(&fs::read_to_string(&h.paths.state_file).unwrap()).unwrap();
+    assert_eq!(state["last_hardware_sink"], "alsa_output.test.analog-stereo");
+
+    // Switching to a channel-default scene and back must restore the effective sink.
+    let custom = r#"
+id = "canal"
+name = "Canal"
+default_sink_mode = "channel"
+default_channel = "mix"
+
+[[channels]]
+id = "mix"
+name = "Mix"
+target = "auto"
+volume = 1.0
+mute = false
+"#;
+    fs::write(h.paths.scenes_dir.join("canal.toml"), custom).unwrap();
+    ok(&h.socket, "scene.load", json!({"id": "canal"})).await;
+    let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
+        v["default_sink"]["node_name"] == "soberano.channel.mix"
+    })
+    .await;
+    ok(&h.socket, "scene.load", json!({"id": "default"})).await;
+    let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
+        v["default_sink"]["node_name"] == "alsa_output.test.analog-stereo"
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn channel_mode_auto_target_prefers_last_hardware_sink() {
+    // A second physical sink with higher priority than the effective default, like a
+    // USB microphone/headset sink outranking the chosen HDMI output on real hardware.
+    let h = setup_with(|fake| {
+        fake.add_physical_sink("alsa_output.highprio", "High Priority Sink", 2000);
+    })
+    .await;
+    let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
+        v["channels"][0]["routed"] == json!(true)
+    })
+    .await;
+    let custom = r#"
+id = "canal"
+name = "Canal"
+default_sink_mode = "channel"
+default_channel = "mix"
+
+[[channels]]
+id = "mix"
+name = "Mix"
+target = "auto"
+volume = 1.0
+mute = false
+"#;
+    fs::write(h.paths.scenes_dir.join("canal.toml"), custom).unwrap();
+    ok(&h.socket, "scene.load", json!({"id": "canal"})).await;
+    let status = wait_for(&h.socket, "status.get", json!({}), |v| {
+        v["default_sink"]["node_name"] == "soberano.channel.mix"
+            && v["channels"][0]["resolved_target"] == json!("alsa_output.test.analog-stereo")
+    })
+    .await;
+    assert_eq!(
+        status["channels"][0]["resolved_target"],
+        json!("alsa_output.test.analog-stereo")
+    );
+    // Leaving channel mode restores the saved hardware sink, not the higher-priority one.
+    ok(&h.socket, "scene.load", json!({"id": "default"})).await;
+    let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
+        v["default_sink"]["node_name"] == "alsa_output.test.analog-stereo"
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

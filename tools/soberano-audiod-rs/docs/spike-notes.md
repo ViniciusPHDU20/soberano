@@ -212,3 +212,46 @@ Rust 1.100.1, sem sessão gráfica (`WAYLAND_DISPLAY`/`DISPLAY` ausentes).
 - **Ruído do ambiente**: `pactl load-module module-null-sink` feito por um SSH
   é descarregado quando aquele cliente desconecta; os scripts de teste carregam
   e descarregam o sink dentro da mesma sessão.
+
+## Validação na máquina real (2026-12-20)
+
+Ambiente: CachyOS, Hyprland 0.57.2 (Lua), PipeWire 1.6.12, WirePlumber 0.5.21,
+saída padrão `alsa_output.pci-0000_01_00.1.hdmi-stereo` (GA104 HDMI / VG270),
+fonte padrão `alsa_input.usb-3142_fifine_Microphone-00.analog-stereo`, sinks
+físicos HDMI (priority 696) e fifine (priority 1109), Discord/parecord/cava
+ativos. Serviço instalado replicando o `install.sh` (unit com `%h/dotfiles`
+substituído, seed de `config.toml` e `scenes/default.toml`, `systemctl --user
+enable --now soberano-audiod.service`).
+
+- **E2E real**: canal `mix` criado e roteado com 2 links ao HDMI; guarda do
+  WirePlumber segurou 40% após 1,6 s; canal `midia` 25% com 2 links; `pw-play`
+  apareceu em `apps`, `app assign pw-play mix` criou 2 links stream→mix, volume
+  30% + mute aplicados no stream; `scene save/load/delete` restaurou canal,
+  volume e regra; streams existentes (Discord/parecord) e sink/fonte padrão
+  ficaram intactos; `SIGTERM`/stop removeu os canais virtuais.
+- **Cena `default_sink_mode = "channel"`**: `pactl get-default-sink` virou
+  `soberano.channel.mix`; ao voltar para `default` (hardware), voltou ao HDMI.
+- **GUI na sessão viva**: janela GTK4 mapeada (939×973), tema aplicado, faders
+  e apps ao vivo; sobreviveu a `systemctl --user restart` (watcher reconecta);
+  `hyprctl reload` carregou o bind `Super + Alt + O` (modmask 72, key O).
+- **Achados corrigidos nesta rodada**:
+  1. **Default configurado obsoleto**: o WirePlumber mantinha
+     `default.configured.audio.sink` apontando para um dispositivo USB
+     desconectado (`usb-0c76_USB_PnP_Audio_Device...`) enquanto o efetivo
+     (`default.audio.sink`) era o HDMI. O coordenador lia o configurado primeiro,
+     deixava `last_hardware_sink` nulo e, ao sair do modo canal, poderia restaurar
+     o fifine (maior prioridade) em vez do HDMI. Novo `current_default_sink()`
+     prefere o nome efetivo que resolve para um nó conhecido; teste
+     `stale_configured_sink_does_not_hide_hardware_default`.
+  2. **`auto` no modo canal**: com o sink efetivo sendo o próprio canal,
+     `resolve_target_node("auto")` caía no sink físico de maior prioridade
+     (fifine). Agora usa `last_hardware_sink` antes do fallback por prioridade;
+     teste `channel_mode_auto_target_prefers_last_hardware_sink`.
+  3. **GUI sem janela**: `build_ui` não chamava `window.present()`; o GTK4 não
+     mapeia `ApplicationWindow` sozinho e o processo ficava vivo no loop sem
+     janela (o teste headless via broadway só verificava o processo). Corrigido
+     com `window.present()`.
+- **Rollback**: `systemctl --user disable --now soberano-audiod.service` +
+  `pkill -x soberano-audiod-rs`; o sink padrão original está registrado em
+  `/tmp/opencode/live-audio-backup.txt` (e o serviço restaura o hardware ao
+  parar).

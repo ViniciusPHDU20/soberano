@@ -1300,6 +1300,9 @@ fn build_ui(app: &Application, socket: PathBuf) {
     }
 
     refresh_async(socket, ui_tx);
+    // *GTK4 does not map an ApplicationWindow automatically; without present() the
+    //  process stays alive in the main loop with no visible window.*
+    window.present();
 }
 
 pub fn run(socket: PathBuf) -> anyhow::Result<()> {
