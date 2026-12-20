@@ -1,0 +1,112 @@
+# ============================================================================
+# Soberano Lock — config de exemplo (todas as chaves são opcionais)
+# Copie para: ~/.config/soberano-lock/config.toml
+# Camadas: padrões internos < <tema-externo>/lock.toml < este arquivo
+# ============================================================================
+
+[profile]
+# "auto" segue o tema Soberano ativo (soberano_active_ext_theme.txt /
+# soberano_active_theme.txt); aceita id 1..=23, slug embutido ("retro-synth")
+# ou slug de tema externo em ~/.local/share/soberano/themes/<slug>/.
+theme = "auto"
+
+[background]
+# "auto" = wallpaper ativo; "none" = cor sólida; ou caminho (~/... permitido).
+source = "auto"
+# auto | image | video | color
+# Em "auto", mp4/webm/mkv/mov/m4v/avi usam o decoder ffmpeg; imagens usam image-rs.
+mode = "auto"
+# cover | stretch
+fit = "cover"
+# Desfoque gaussiano (25 taps no shader de fundo), em px lógicos (0..=64).
+blur = 0.0
+# Escurecimento 0.0..=1.0 misturando com palette.overlay.
+dim = 0.35
+# Dessaturação 0.0..=1.0.
+grayscale = 0.0
+# Lavagem de cor 0.0..=1.0 em direção a palette.overlay.
+tint = 0.0
+
+[palette]
+# Cada slot aceita: token Matugen (on_surface), token@alpha (surface@0.7)
+# ou hex literal (#rrggbb / #rrggbbaa). Tokens vêm de ~/.cache/wayle/matugen-colors.json.
+canvas = "surface_dim"             # fundo sólido / fallback sem wallpaper
+clock = "on_surface"
+date = "primary"
+user = "on_surface_variant"
+field_bg = "surface_container@0.72"
+field_border = "primary@0.45"
+field_border_focus = "primary"
+input = "on_surface"
+placeholder = "on_surface_variant@0.68"
+accent = "primary"
+error = "error"
+warning = "tertiary"
+hint = "on_surface_variant@0.60"
+overlay = "surface"                # cor usada por dim/tint
+
+[typography]
+# "auto" = fonte do tema Soberano ativo (font_preset do tema externo /
+# soberano_active_font.txt / preset embutido 1..=23).
+font = "auto"
+clock_font = "auto"                # ou outra fonte só para o relógio
+clock_weight = 700                 # 1..=1000
+ui_weight = 500
+clock_tracking = -0.02             # letter-spacing em em
+date_tracking = 0.18
+user_tracking = 0.24
+
+[clock]
+x = 0.5                            # posições normalizadas 0.0..=1.0 (centro do elemento)
+y = 0.27
+size = 170.0                       # px lógicos de referência (saída 1080p lógica)
+format = "%H:%M"                   # %H %M %S %I %p %A %a %B %b %d %e %m %Y %j %u %w %%
+
+[date]
+x = 0.5
+y = 0.385
+size = 24.0
+format = "%A, %d de %B"
+uppercase = true
+locale = "pt_BR"                   # pt_BR | en_US (nomes de dias/meses)
+
+[user]
+show = true
+x = 0.5
+y = 0.585
+size = 15.0
+
+[password]
+x = 0.5
+y = 0.66
+width = 360.0
+height = 58.0
+radius = 999.0                     # >= 999 vira pílula (metade da altura)
+input_size = 28.0
+mask = "•"
+show_mask = true
+border_width = 1.5
+placeholder = "Digite sua senha"
+
+[status]
+x = 0.5
+y = 0.745
+size = 15.0
+
+[hint]
+show = true
+x = 0.5
+y = 0.955
+size = 13.0
+text = "Enter para desbloquear  ·  Esc para limpar"
+
+[auth]
+service = "vlock"                  # /etc/pam.d/<service>; "vlock" = pam_unix puro (rápido, sem pam_systemd_home). O install.sh cria o serviço dedicado "soberano-lock"
+lockout_after = 0                  # 0 desliga; após N falhas seguidas, pausa envios por lockout_ms
+lockout_ms = 5000
+max_length = 256
+
+[motion]
+shake = true
+shake_amp = 12.0                   # px lógicos de referência
+shake_ms = 420

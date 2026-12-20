@@ -26,7 +26,7 @@ log_success() { printf "${C_GREEN}✓${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1"; }
 log_warn()    { printf "${C_YELLOW}!${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1"; }
 log_err()     { printf "${C_RED}✗${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1" >&2; }
 
-ALL_CRATES=("wallpaper-picker-rs" "soberano-lwe-mouse-shim" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs")
+ALL_CRATES=("wallpaper-picker-rs" "soberano-lwe-mouse-shim" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs" "soberano-lock-rs")
 FORCE=false
 IF_STALE=false
 IF_BROKEN=false
@@ -170,6 +170,8 @@ link_crate_binaries() {
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-power"
     elif [ "$crate" = "soberano-sounds-gen-rs" ]; then
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-sounds-gen"
+    elif [ "$crate" = "soberano-lock-rs" ]; then
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-lock"
     fi
 }
 
@@ -235,6 +237,13 @@ for pkg in gtk4 gtk4-layer-shell; do
         MISSING_PKGS+=("$pkg")
     fi
 done
+if printf '%s\n' "${TO_BUILD[@]}" | grep -qx 'soberano-lock-rs'; then
+    for pkg in pam pkgconf; do
+        if ! pacman -Q "$pkg" >/dev/null 2>&1; then
+            MISSING_PKGS+=("$pkg")
+        fi
+    done
+fi
 
 if [ ${#MISSING_PKGS[@]} -gt 0 ]; then
     if [ "$NO_SUDO" = true ] || [ ! -t 0 ]; then

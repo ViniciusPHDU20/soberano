@@ -819,7 +819,7 @@ info "[4/6] Instalando pilha gráfica (${INSTALL_PROFILE^^} • ${BUILD_MODE})..
 if [ "$INSTALL_PROFILE" = "minimal" ]; then
     SYSTEM_STACK=(
         hyprland
-        hyprlock
+        pam
         xdg-desktop-portal-hyprland
         polkit
         hyprpolkitagent
@@ -849,7 +849,7 @@ else
     SYSTEM_STACK=(
         # Compositor & Portals
         hyprland
-        hyprlock
+        pam
         xdg-desktop-portal-hyprland
         xdg-desktop-portal-gtk
         qt5-wayland
@@ -1181,6 +1181,22 @@ if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
     fi
 fi
 
+# 10a. Soberano Lock: serviço PAM dedicado (/etc/pam.d/soberano-lock)
+# pam_unix + pam_faillock, sem pam_systemd_home (que adiciona ~30s de timeout quando o homed está inativo).
+if [ "$DRY_RUN" != true ]; then
+    info "Instalando serviço PAM /etc/pam.d/soberano-lock..."
+    sudo tee /etc/pam.d/soberano-lock >/dev/null << 'PAM_EOF'
+# Soberano Lock — instalado pelo install.sh
+auth       required                    pam_faillock.so  preauth
+auth       [success=1 default=bad]     pam_unix.so      try_first_pass nullok
+auth       [default=die]               pam_faillock.so  authfail
+auth       optional                    pam_permit.so
+auth       required                    pam_faillock.so  authsucc
+account    required                    pam_unix.so
+PAM_EOF
+    sudo chmod 0644 /etc/pam.d/soberano-lock
+fi
+
 # 10b. Hardened Root Power Helper & Wildcard-Free Sudoers Rule
 if [ "$DRY_RUN" != true ] && [ -x "$DOTFILES_DIR/scripts/soberano-power-rs" ]; then
     info "Instalando helper privilegiado de energia (/usr/local/libexec/soberano-power-helper)..."
@@ -1280,6 +1296,8 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-pow
 ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-lock-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-lock" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" "$HOME/.local/bin/soberano-sysup-run" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/soberano-screenshot" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/screenshot" 2>/dev/null || true
@@ -1325,6 +1343,20 @@ for dir in "${CONFIGS[@]}"; do
     ln -sfnT "${DOTFILES_DIR}/config/${dir}" "$target"
     printf "   ${C_CYAN}→${C_RESET} %s -> %s\n" "$target" "${DOTFILES_DIR}/config/${dir}"
 done
+
+# Config padrão do Soberano Lock: aponta para o serviço PAM dedicado instalado acima.
+if [ "$DRY_RUN" != true ] && [ ! -f "${CONFIG_DIR}/soberano-lock/config.toml" ]; then
+    mkdir -p "${CONFIG_DIR}/soberano-lock"
+    cat > "${CONFIG_DIR}/soberano-lock/config.toml" << 'LOCKCFG_EOF'
+# Gerado pelo install.sh — todas as chaves são opcionais (veja
+# `soberano-lock --print-default-config` ou tools/soberano-lock-rs/config.example.toml).
+[profile]
+theme = "auto"
+
+[auth]
+service = "soberano-lock"
+LOCKCFG_EOF
+fi
 
 # 10.1 Quickshell aposentado (overview nativo)
 if [ "$DRY_RUN" != true ] && [ "$INTERACTIVE" = true ] && command -v pacman >/dev/null 2>&1 && pacman -Qq quickshell >/dev/null 2>&1; then

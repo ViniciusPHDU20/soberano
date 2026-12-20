@@ -1,0 +1,159 @@
+//! Soberano Lock — native Rust lockscreen for the Soberano Wayland stack.
+//!
+//! Usage:
+//!   soberano-lock-rs [--config PATH]           locks the current session (ext-session-lock-v1)
+//!   soberano-lock-rs --check [--config PATH]   validates config + resolves the active theme
+//!   soberano-lock-rs --print-theme             prints the resolved theme without locking
+//!   soberano-lock-rs --print-default-config    prints the commented example config
+
+mod app;
+mod auth;
+mod clock;
+mod render;
+mod theme;
+mod video;
+
+use env_logger::Env;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use theme::{EnvPaths, ResolvedTheme};
+
+const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
+
+enum Cmd {
+    Run { config: Option<PathBuf> },
+    Check { config: Option<PathBuf> },
+    PrintTheme { config: Option<PathBuf> },
+    PrintDefaultConfig,
+    Help,
+    Version,
+}
+
+fn parse_args() -> Result<Cmd, String> {
+    let mut config: Option<PathBuf> = None;
+    let mut mode = "run";
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(Cmd::Help),
+            "--version" | "-V" => return Ok(Cmd::Version),
+            "--check" => mode = "check",
+            "--print-theme" => mode = "print-theme",
+            "--print-default-config" => return Ok(Cmd::PrintDefaultConfig),
+            "--config" | "-c" => {
+                let p = it.next().ok_or_else(|| "--config exige um caminho".to_string())?;
+                config = Some(PathBuf::from(p));
+            }
+            other if other.starts_with("--config=") => {
+                config = Some(PathBuf::from(&other["--config=".len()..]));
+            }
+            other => return Err(format!("argumento desconhecido: {other}")),
+        }
+    }
+    Ok(match mode {
+        "check" => Cmd::Check { config },
+        "print-theme" => Cmd::PrintTheme { config },
+        _ => Cmd::Run { config },
+    })
+}
+
+fn print_summary(theme: &ResolvedTheme) {
+    let p = &theme.palette;
+    println!("perfil: {}", theme.profile_label);
+    println!("fundo: {}", theme.background_label());
+    println!("fonte UI: {} | fonte relógio: {}", theme.font_ui, theme.font_clock);
+    println!("PAM: {}", theme.config.auth.service);
+    println!(
+        "paleta: canvas={} clock={} date={} field_bg={} accent={} error={} warning={}",
+        p.canvas.hex(),
+        p.clock.hex(),
+        p.date.hex(),
+        p.field_bg.hex(),
+        p.accent.hex(),
+        p.error.hex(),
+        p.warning.hex(),
+    );
+    if let Some(w) = &theme.warning {
+        println!("aviso: {w}");
+    }
+}
+
+fn inspect(config: Option<&std::path::Path>, report_ok: bool) -> ExitCode {
+    let paths = EnvPaths::from_env();
+    match theme::load_effective(&paths, config) {
+        Ok(t) => {
+            print_summary(&t);
+            if report_ok {
+                println!("status: OK");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("soberano-lock-rs: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    env_logger::Builder::from_env(Env::default().default_filter_or("info")).init();
+
+    let cmd = match parse_args() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("soberano-lock-rs: {e}");
+            eprintln!("use --help para a lista de opções");
+            return ExitCode::from(2);
+        }
+    };
+
+    match cmd {
+        Cmd::Help => {
+            println!(
+                "soberano-lock-rs 0.1.0 — lockscreen nativo Wayland (ext-session-lock-v1)\n\n\
+USO:\n  soberano-lock-rs [--config PATH]          bloqueia a sessão atual\n  \
+soberano-lock-rs --check [--config PATH]  valida config e tema resolvido\n  \
+soberano-lock-rs --print-theme            imprime o tema resolvido\n  \
+soberano-lock-rs --print-default-config   imprime o config de exemplo comentado\n  \
+soberano-lock-rs --version | --help\n\n\
+CONFIG:\n  $XDG_CONFIG_HOME/soberano-lock/config.toml (ou $SOBERANO_LOCK_CONFIG)\n  \
+Todas as chaves são opcionais; padrão = tema Soberano ativo + paleta Matugen.\n\n\
+AMBIENTE:\n  WAYLAND_DISPLAY, XDG_*, RUST_LOG=debug|info|warn\n"
+            );
+            ExitCode::SUCCESS
+        }
+        Cmd::Version => {
+            println!("soberano-lock-rs {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Cmd::PrintDefaultConfig => {
+            print!("{EXAMPLE_CONFIG}");
+            ExitCode::SUCCESS
+        }
+        Cmd::Check { config } => inspect(config.as_deref(), true),
+        Cmd::PrintTheme { config } => inspect(config.as_deref(), false),
+        Cmd::Run { config } => {
+            let paths = EnvPaths::from_env();
+            let theme = match theme::load_effective(&paths, config.as_deref()) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!(
+                        "soberano-lock-rs: configuração inválida ({e}); \
+iniciando com padrões seguros (fail-closed)"
+                    );
+                    theme::minimal(&paths)
+                }
+            };
+            if let Some(w) = &theme.warning {
+                eprintln!("soberano-lock-rs: {w}");
+            }
+            match app::run(theme) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("soberano-lock-rs: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+    }
+}

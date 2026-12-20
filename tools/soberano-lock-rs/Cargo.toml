@@ -1,0 +1,42 @@
+[package]
+name = "soberano-lock-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Soberano Lock — native Wayland session locker (ext-session-lock-v1) in Rust"
+license = "MIT"
+
+[[bin]]
+name = "soberano-lock-rs"
+path = "src/main.rs"
+
+[dependencies]
+# *sctk 0.21 ships the ext-session-lock-v1 + seat/keyboard handlers; calloop and
+# xkbcommon are default features and must stay enabled for the event loop.*
+smithay-client-toolkit = { version = "0.21.1", features = ["system"] }
+wayland-client = "0.31"
+# *wgpu 30 is pinned by glyphon 0.12's dependency range (30.x); do not bump alone.*
+wgpu = "30.0"
+glyphon = "0.12"
+bytemuck = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+# *pam 0.8 needs libpam headers (pkg-config `pam`) and a PAM service in /etc/pam.d.*
+pam = "0.8"
+zeroize = "1"
+log = "0.4"
+env_logger = "0.11"
+raw-window-handle = "0.6"
+pollster = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+soberano-theme-style = { path = "../soberano-theme-style" }
+
+[profile.release]
+# *panic = "abort" keeps the fail-closed contract: a crashing locker exits without
+#  ever reaching the PAM success path, and the compositor keeps the session locked.*
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
