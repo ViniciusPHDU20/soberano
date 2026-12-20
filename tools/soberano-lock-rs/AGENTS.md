@@ -28,6 +28,9 @@ Estado deste documento: **2026-12-20**, commits `549b574` (crate + integração)
   `~/.local/share/soberano/themes/`. O repo `dotfiles` costuma ter alterações locais
   de tema/runtime no working tree — **não stagear nada além dos seus arquivos**
   (`git add <caminhos>` explícitos, nunca `git add -A`).
+- **Push/remote é exclusividade do agy.** Enquanto o operador não mudar isso, tudo
+  fica local: os outros agentes só commitam localmente (ou deixam o working tree
+  pronto) e **não fazem push** para o `origin`.
 - Anotar toda alteração relevante em `/home/viniciusphdu/opencode_changes.md`.
 - Toda chave TOML nova entra em `Config` (`src/theme.rs`) com
   `#[serde(default, deny_unknown_fields)]`, default sensato e validação em
@@ -419,4 +422,4 @@ defaults < builtin/<slug>.toml < (externo lock.toml) < user config
 - [ ] `git status` limpo dos seus arquivos; só eles staged (não incluir
       alterações locais de tema/runtime do working tree).
 - [ ] `opencode_changes.md` atualizado (pedido, arquivos, verificação, observações).
-- [ ] Push só com confirmação do operador.
+- [ ] Push/remote **não é seu** — só o agy publica (regra atual do operador).
