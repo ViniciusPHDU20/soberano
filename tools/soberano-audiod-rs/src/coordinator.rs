@@ -1,0 +1,1798 @@
+// language: Rust, file: src/coordinator.rs, target: soberano-audiod-rs
+// Single-writer coordinator: validates RPCs, mutates the logical scene, drives the
+// AudioBackend (PipeWire or Fake) and reconciles channels, routes, stream rules and defaults.
+// No locks are held across backend awaits; the loop owns `&mut self` exclusively.
+
+use crate::backend::{
+    AudioBackend, BackendEvent, BackendNode, BackendSnapshot, ChannelSpec, DefaultKind,
+};
+use crate::ipc::RpcError;
+use crate::model::*;
+use crate::store::{
+    load_config, load_scene_file, load_state, save_scene_file, save_state,
+    scene_path, ensure_scenes, SavedChannelState, StateFile,
+};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+
+const PENDING_TTL: Duration = Duration::from_secs(3);
+const RECONCILE_DEBOUNCE: Duration = Duration::from_millis(50);
+const RECONCILE_RETRY: Duration = Duration::from_millis(250);
+
+pub struct CoordRequest {
+    pub method: String,
+    pub params: Value,
+    pub reply: oneshot::Sender<Result<Value, RpcError>>,
+}
+
+#[derive(Debug, Clone)]
+struct StreamTrack {
+    applied_target: Option<u32>,
+    dismissed: bool,
+}
+
+pub struct Coordinator {
+    paths: crate::store::Paths,
+    config: Config,
+    scenes: BTreeMap<String, Scene>,
+    active_scene: Scene,
+    state: StateFile,
+    snapshot: BackendSnapshot,
+    backend: Arc<dyn AudioBackend>,
+    events_tx: broadcast::Sender<Value>,
+    pending_channel_creates: HashMap<String, Instant>,
+    pending_links: HashMap<(u32, u32), Instant>,
+    pending_moves: HashMap<u32, (u32, Instant)>,
+    pending_default: Option<(String, Instant)>,
+    stream_tracks: HashMap<u32, StreamTrack>,
+    /// Channels whose scene volume/mute were already pushed once after node creation.
+    initialized_channels: HashSet<String>,
+    /// id -> (expires_at, last_fix_at): guard against WirePlumber resetting a brand-new
+    /// node's volume to 100% shortly after it appears. Only active for a short window.
+    recent_channels: HashMap<String, (Instant, Instant)>,
+    last_fingerprint: Option<Value>,
+    revision: u64,
+}
+
+fn opt_str(params: &Value, key: &str) -> Option<String> {
+    params
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+fn req_str(params: &Value, key: &str) -> Result<String, RpcError> {
+    opt_str(params, key)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| RpcError::invalid_params(format!("missing or empty `{key}`")))
+}
+
+fn opt_u32(params: &Value, key: &str) -> Result<Option<u32>, RpcError> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .map(Some)
+            .ok_or_else(|| RpcError::invalid_params(format!("`{key}` must be a non-negative integer"))),
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<u32>()
+            .map(Some)
+            .map_err(|_| RpcError::invalid_params(format!("`{key}` must be a non-negative integer"))),
+        Some(_) => Err(RpcError::invalid_params(format!("`{key}` must be an integer"))),
+    }
+}
+
+fn req_u32(params: &Value, key: &str) -> Result<u32, RpcError> {
+    opt_u32(params, key)?.ok_or_else(|| RpcError::invalid_params(format!("missing `{key}`")))
+}
+
+fn opt_bool(params: &Value, key: &str) -> Option<bool> {
+    params.get(key).and_then(|v| v.as_bool())
+}
+
+fn opt_volume(params: &Value, key: &str) -> Result<Option<f32>, RpcError> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let v = n
+                .as_f64()
+                .ok_or_else(|| RpcError::invalid_params(format!("invalid `{key}`")))? as f32;
+            if !v.is_finite() || v < 0.0 || v > MAX_VOLUME {
+                return Err(RpcError::invalid_params(format!(
+                    "`{key}` must be within 0.0..={MAX_VOLUME}"
+                )));
+            }
+            Ok(Some(v))
+        }
+        Some(Value::String(s)) => {
+            let v = parse_volume_arg(s).map_err(RpcError::invalid_params)?;
+            Ok(Some(v))
+        }
+        Some(_) => Err(RpcError::invalid_params(format!("`{key}` must be a number"))),
+    }
+}
+
+impl Coordinator {
+    pub fn new(
+        paths: crate::store::Paths,
+        backend: Arc<dyn AudioBackend>,
+        events_tx: broadcast::Sender<Value>,
+    ) -> Result<Self, String> {
+        let config = load_config(&paths.config_file).map_err(|e| format!("{e:#}"))?;
+        let scenes = ensure_scenes(&paths.scenes_dir).map_err(|e| format!("{e:#}"))?;
+        let mut state = load_state(&paths.state_file);
+        let scene_id = state
+            .active_scene
+            .clone()
+            .filter(|id| config.general.restore_last_scene && scenes.contains_key(id))
+            .unwrap_or_else(|| config.general.default_scene.clone());
+        let mut active_scene = scenes
+            .get(&scene_id)
+            .cloned()
+            .or_else(|| scenes.values().next().cloned())
+            .unwrap_or_else(builtin_default_scene);
+        // Apply saved runtime channel state on top of the scene (volume/mute/target).
+        for ch in &mut active_scene.channels {
+            if let Some(saved) = state.channels.get(&ch.id) {
+                ch.volume = clamp_volume(saved.volume);
+                ch.mute = saved.mute;
+                if !saved.target.trim().is_empty() {
+                    ch.target = saved.target.clone();
+                }
+            }
+        }
+        state.active_scene = Some(active_scene.id.clone());
+        Ok(Self {
+            paths,
+            config,
+            scenes,
+            active_scene,
+            state,
+            snapshot: BackendSnapshot::default(),
+            backend,
+            events_tx,
+            pending_channel_creates: HashMap::new(),
+            pending_links: HashMap::new(),
+            pending_moves: HashMap::new(),
+            pending_default: None,
+            stream_tracks: HashMap::new(),
+            initialized_channels: HashSet::new(),
+            recent_channels: HashMap::new(),
+            last_fingerprint: None,
+            revision: 0,
+        })
+    }
+
+    pub fn paths(&self) -> &crate::store::Paths {
+        &self.paths
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub async fn run(
+        mut self,
+        mut rx: mpsc::Receiver<CoordRequest>,
+        mut backend_events: mpsc::UnboundedReceiver<BackendEvent>,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        self.refresh_snapshot().await;
+        self.reconcile().await;
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        let mut reconcile_deadline: Option<Instant> = None;
+        loop {
+            tokio::select! {
+                req = rx.recv() => {
+                    match req {
+                        Some(req) => {
+                            let CoordRequest { method, params, reply } = req;
+                            let res = self.dispatch(&method, params).await;
+                            let _ = reply.send(res);
+                            reconcile_deadline = Some(Instant::now() + Duration::from_millis(10));
+                        }
+                        None => break,
+                    }
+                }
+                ev = backend_events.recv() => {
+                    match ev {
+                        Some(BackendEvent::Changed) => {
+                            self.refresh_snapshot().await;
+                            reconcile_deadline = Some(Instant::now() + RECONCILE_DEBOUNCE);
+                            self.publish_if_changed().await;
+                        }
+                        Some(BackendEvent::Warning(msg)) => log::warn!("backend: {msg}"),
+                        None => break,
+                    }
+                }
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(
+                    reconcile_deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(3600))
+                )), if reconcile_deadline.is_some() => {
+                    reconcile_deadline = None;
+                    self.refresh_snapshot().await;
+                    self.reconcile().await;
+                    self.refresh_snapshot().await;
+                    self.publish_if_changed().await;
+                    if self.has_pending() {
+                        reconcile_deadline = Some(Instant::now() + RECONCILE_RETRY);
+                    }
+                }
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+        self.shutdown().await;
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.pending_channel_creates.is_empty()
+            || !self.pending_links.is_empty()
+            || !self.pending_moves.is_empty()
+            || self.pending_default.is_some()
+            || !self.recent_channels.is_empty()
+    }
+
+    async fn refresh_snapshot(&mut self) {
+        match self.backend.snapshot().await {
+            Ok(snap) => self.snapshot = snap,
+            Err(e) => log::warn!("snapshot: {e}"),
+        }
+    }
+
+    fn persist_state(&mut self) {
+        self.state.channels = self
+            .active_scene
+            .channels
+            .iter()
+            .map(|c| {
+                (
+                    c.id.clone(),
+                    SavedChannelState {
+                        volume: c.volume,
+                        mute: c.mute,
+                        target: c.target.clone(),
+                    },
+                )
+            })
+            .collect();
+        if let Err(e) = save_state(&self.paths.state_file, &self.state) {
+            log::warn!("save state: {e:#}");
+        }
+    }
+
+    fn first_physical_sink_name(&self) -> Option<String> {
+        self.snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.is_sink() && !n.is_channel())
+            .max_by_key(|n| n.priority)
+            .map(|n| n.node_name.clone())
+    }
+
+    fn resolve_target_node(&self, target: &str) -> Option<&BackendNode> {
+        let is_physical_sink = |n: &BackendNode| n.is_sink() && !n.is_channel();
+        if target.trim().is_empty() || target == "auto" {
+            let effective = self
+                .snapshot
+                .default_effective_sink
+                .as_deref()
+                .and_then(|name| self.snapshot.node_by_name(name))
+                .filter(|n| is_physical_sink(n));
+            effective
+                .or_else(|| {
+                    self.snapshot
+                        .default_configured_sink
+                        .as_deref()
+                        .and_then(|name| self.snapshot.node_by_name(name))
+                        .filter(|n| is_physical_sink(n))
+                })
+                .or_else(|| {
+                    self.snapshot
+                        .nodes
+                        .iter()
+                        .filter(|n| is_physical_sink(n))
+                        .max_by_key(|n| n.priority)
+                })
+        } else {
+            self.snapshot
+                .nodes
+                .iter()
+                .find(|n| is_physical_sink(n) && n.node_name == target)
+        }
+    }
+
+    fn desired_links(&self) -> HashSet<(u32, u32)> {
+        let mut desired = HashSet::new();
+        for ch in &self.active_scene.channels {
+            let Some(ch_node) = self.snapshot.channel_node(&ch.id) else {
+                continue;
+            };
+            let Some(target) = self.resolve_target_node(&ch.target) else {
+                continue;
+            };
+            let outs: Vec<&crate::backend::BackendPort> = self
+                .snapshot
+                .ports_of(ch_node.id)
+                .filter(|p| p.direction == "out")
+                .collect();
+            let ins: Vec<&crate::backend::BackendPort> = self
+                .snapshot
+                .ports_of(target.id)
+                .filter(|p| p.direction == "in" && !p.is_monitor)
+                .collect();
+            if ins.is_empty() {
+                continue;
+            }
+            for (i, out) in outs.iter().enumerate() {
+                let channel = out.channel.trim();
+                let matched = if !channel.is_empty() {
+                    ins.iter().find(|p| p.channel.eq_ignore_ascii_case(channel))
+                } else {
+                    None
+                }
+                .or_else(|| ins.iter().find(|p| p.name.ends_with(channel) && !channel.is_empty()))
+                .or_else(|| ins.get(i))
+                .or_else(|| ins.first());
+                if let Some(inp) = matched {
+                    desired.insert((out.id, inp.id));
+                }
+            }
+        }
+        desired
+    }
+
+    fn channel_routed(&self, channel_id: &str) -> bool {
+        let Some(ch_node) = self.snapshot.channel_node(channel_id) else {
+            return false;
+        };
+        let out_ports: HashSet<u32> = self
+            .snapshot
+            .ports_of(ch_node.id)
+            .filter(|p| p.direction == "out")
+            .map(|p| p.id)
+            .collect();
+        self.snapshot
+            .links
+            .iter()
+            .any(|l| out_ports.contains(&l.output_port))
+    }
+
+    fn stream_channel_id(&self, stream_id: u32) -> Option<String> {
+        for link in &self.snapshot.links {
+            if link.output_node == stream_id {
+                if let Some(node) = self.snapshot.node(link.input_node) {
+                    if let Some(id) = node.channel_id() {
+                        return Some(id.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    async fn reconcile(&mut self) {
+        let now = Instant::now();
+        self.pending_channel_creates
+            .retain(|_, t| now.duration_since(*t) < PENDING_TTL);
+        self.pending_links
+            .retain(|_, t| now.duration_since(*t) < PENDING_TTL);
+        self.pending_moves
+            .retain(|_, (_, t)| now.duration_since(*t) < PENDING_TTL);
+        if let Some((_, t)) = &self.pending_default {
+            if now.duration_since(*t) >= PENDING_TTL {
+                self.pending_default = None;
+            }
+        }
+
+        // 1. Destroy channels that exist in PipeWire but are no longer in the active scene.
+        let scene_ids: HashSet<String> = self
+            .active_scene
+            .channels
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        let stale: Vec<String> = self
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.is_channel())
+            .filter_map(|n| n.channel_id().map(|s| s.to_string()))
+            .filter(|id| !scene_ids.contains(id))
+            .collect();
+        let mut destroyed_nodes: HashSet<u32> = HashSet::new();
+        for id in stale {
+            let node_name = format!("{CHANNEL_NODE_PREFIX}{id}");
+            if let Some(node) = self.snapshot.channel_node(&id) {
+                destroyed_nodes.insert(node.id);
+            }
+            if let Err(e) = self.backend.destroy_channel(&node_name).await {
+                log::warn!("destroy channel {id}: {e}");
+            }
+        }
+
+        // 2. Create missing channel nodes.
+        let existing_channels: HashSet<String> = self
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.is_channel())
+            .map(|n| n.node_name.clone())
+            .collect();
+        for ch in &self.active_scene.channels {
+            let node_name = ch.node_name();
+            if existing_channels.contains(&node_name) {
+                continue;
+            }
+            if self.pending_channel_creates.contains_key(&ch.id) {
+                continue;
+            }
+            let spec = ChannelSpec {
+                id: ch.id.clone(),
+                name: display_channel_name(ch),
+                volume: clamp_volume(ch.volume),
+                mute: ch.mute,
+                sample_rate: self.config.general.sample_rate,
+            };
+            match self.backend.create_channel(spec).await {
+                Ok(()) => {
+                    self.pending_channel_creates.insert(ch.id.clone(), now);
+                }
+                Err(e) => log::warn!("create channel {}: {}", ch.id, e),
+            }
+        }
+
+        // 2b. Push the scene's volume/mute once to each freshly created channel node. The
+        // adapter's inner node does not exist yet at `create_object` time, so a Props write
+        // sent immediately after creation is dropped by the server; wait for the global.
+        self.initialized_channels.retain(|id| scene_ids.contains(id));
+        let mut init_actions: Vec<(String, u32, f32, bool)> = Vec::new();
+        for ch in &self.active_scene.channels {
+            if self.initialized_channels.contains(&ch.id)
+                || self.pending_channel_creates.contains_key(&ch.id)
+            {
+                continue;
+            }
+            if let Some(node) = self.snapshot.channel_node(&ch.id) {
+                init_actions.push((
+                    ch.id.clone(),
+                    node.id,
+                    clamp_volume(ch.volume),
+                    ch.mute,
+                ));
+            }
+        }
+        for (id, node_id, volume, mute) in init_actions {
+            if let Err(e) = self.backend.set_volume(node_id, volume).await {
+                log::warn!("init volume {id}: {e}");
+            }
+            if let Err(e) = self.backend.set_mute(node_id, mute).await {
+                log::warn!("init mute {id}: {e}");
+            }
+            self.initialized_channels.insert(id.clone());
+            self.recent_channels
+                .insert(id, (now + Duration::from_secs(2), now));
+        }
+
+        // 2c. WirePlumber may overwrite a brand-new node's volume with the default 100% a
+        // moment after creation. For a short window, re-apply the scene's current volume/mute
+        // whenever the node diverges from it (the scene is the source of truth).
+        self.recent_channels
+            .retain(|id, (expires, _)| *expires > now && scene_ids.contains(id));
+        let mut fixes: Vec<(String, u32, f32, bool)> = Vec::new();
+        for ch in &self.active_scene.channels {
+            let Some((_, last_fix)) = self.recent_channels.get(&ch.id) else {
+                continue;
+            };
+            if now.duration_since(*last_fix) < Duration::from_millis(100) {
+                continue;
+            }
+            let Some(node) = self.snapshot.channel_node(&ch.id) else {
+                continue;
+            };
+            let volume = clamp_volume(ch.volume);
+            if (node.volume - volume).abs() > 0.01 || node.mute != ch.mute {
+                fixes.push((ch.id.clone(), node.id, volume, ch.mute));
+            }
+        }
+        for (id, node_id, volume, mute) in fixes {
+            if let Err(e) = self.backend.set_volume(node_id, volume).await {
+                log::warn!("fix volume {id}: {e}");
+            }
+            if let Err(e) = self.backend.set_mute(node_id, mute).await {
+                log::warn!("fix mute {id}: {e}");
+            }
+            if let Some((_, last_fix)) = self.recent_channels.get_mut(&id) {
+                *last_fix = now;
+            }
+        }
+
+        // 3. Reconcile channel -> hardware route links.
+        let desired = self.desired_links();
+        let links_snapshot = self.snapshot.links.clone();
+        for link in &links_snapshot {
+            // The channel node was destroyed above; its links die with it server-side, so
+            // don't send a redundant destroy_link (it would only log "no global").
+            if destroyed_nodes.contains(&link.output_node) {
+                continue;
+            }
+            let out_is_channel = self
+                .snapshot
+                .node(link.output_node)
+                .map(|n| n.is_channel())
+                .unwrap_or(false);
+            if out_is_channel && !desired.contains(&(link.output_port, link.input_port)) {
+                if let Err(e) = self.backend.destroy_link(link.id).await {
+                    log::warn!("destroy stale link {}: {}", link.id, e);
+                }
+            }
+        }
+        let existing_pairs: HashSet<(u32, u32)> = self
+            .snapshot
+            .links
+            .iter()
+            .map(|l| (l.output_port, l.input_port))
+            .collect();
+        for (out_port, in_port) in &desired {
+            if existing_pairs.contains(&(*out_port, *in_port)) {
+                continue;
+            }
+            if self.pending_links.contains_key(&(*out_port, *in_port)) {
+                continue;
+            }
+            match self.backend.create_link(*out_port, *in_port).await {
+                Ok(()) => {
+                    self.pending_links.insert((*out_port, *in_port), now);
+                }
+                Err(e) => log::warn!("create link {out_port} -> {in_port}: {e}"),
+            }
+        }
+        self.pending_links
+            .retain(|k, _| !existing_pairs.contains(k));
+        let existing_names: HashSet<String> = self
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.is_channel())
+            .map(|n| n.node_name.clone())
+            .collect();
+        self.pending_channel_creates
+            .retain(|id, _| !existing_names.contains(&format!("{CHANNEL_NODE_PREFIX}{id}")));
+
+        // 4. Apply app routing rules to live output streams.
+        self.reconcile_streams(now).await;
+
+        // 5. Enforce default sink mode (hardware fail-safe vs channel).
+        self.reconcile_default(now).await;
+    }
+
+    async fn reconcile_streams(&mut self, now: Instant) {
+        let live_ids: HashSet<u32> = self
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.is_output_stream())
+            .map(|n| n.id)
+            .collect();
+        self.stream_tracks.retain(|id, _| live_ids.contains(id));
+        self.pending_moves.retain(|id, (_, t)| {
+            live_ids.contains(id) && now.duration_since(*t) < PENDING_TTL
+        });
+
+        let streams: Vec<BackendNode> = self
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.is_output_stream())
+            .cloned()
+            .collect();
+        let mut to_move: Vec<(u32, u32)> = Vec::new();
+        let mut updates: Vec<(u32, StreamTrack)> = Vec::new();
+        let mut clear_pending: Vec<u32> = Vec::new();
+
+        for stream in streams {
+            let current_channel = self.stream_channel_id(stream.id);
+            let rule_channel = match_app(
+                &self.active_scene.apps,
+                stream.binary.as_deref(),
+                stream.app_name.as_deref(),
+            )
+            .map(|s| s.to_string())
+            .filter(|id| self.active_scene.channels.iter().any(|c| c.id == *id));
+            let target_node_id = rule_channel
+                .as_deref()
+                .and_then(|id| self.snapshot.channel_node(id))
+                .map(|n| n.id);
+            let pending_target = self.pending_moves.get(&stream.id).map(|(t, _)| *t);
+            let meta_target = self
+                .snapshot
+                .metadata_targets
+                .get(&stream.id)
+                .and_then(|v| v.parse::<u32>().ok());
+
+            match self.stream_tracks.get(&stream.id).cloned() {
+                None => {
+                    if let (Some(rule), Some(target_id)) = (&rule_channel, target_node_id) {
+                        if current_channel.as_deref() != Some(rule.as_str())
+                            && pending_target != Some(target_id)
+                        {
+                            to_move.push((stream.id, target_id));
+                        }
+                        updates.push((
+                            stream.id,
+                            StreamTrack {
+                                applied_target: Some(target_id),
+                                dismissed: false,
+                            },
+                        ));
+                    } else {
+                        updates.push((
+                            stream.id,
+                            StreamTrack {
+                                applied_target: None,
+                                dismissed: false,
+                            },
+                        ));
+                    }
+                }
+                Some(mut track) => {
+                    let Some(rule) = rule_channel else {
+                        if track.applied_target.is_some() || track.dismissed {
+                            track.applied_target = None;
+                            track.dismissed = false;
+                            updates.push((stream.id, track));
+                        }
+                        continue;
+                    };
+                    let Some(target_id) = target_node_id else {
+                        continue;
+                    };
+                    if current_channel.as_deref() == Some(rule.as_str()) {
+                        clear_pending.push(stream.id);
+                        if track.applied_target != Some(target_id) || track.dismissed {
+                            track.applied_target = Some(target_id);
+                            track.dismissed = false;
+                            updates.push((stream.id, track));
+                        }
+                        continue;
+                    }
+                    if track.dismissed {
+                        continue;
+                    }
+                    if track.applied_target == Some(target_id) && pending_target != Some(target_id)
+                    {
+                        if let Some(meta) = meta_target {
+                            if meta != target_id {
+                                // The user moved this stream by hand after we routed it: respect it.
+                                track.dismissed = true;
+                                updates.push((stream.id, track));
+                                continue;
+                            }
+                        }
+                    }
+                    if pending_target == Some(target_id) {
+                        continue;
+                    }
+                    to_move.push((stream.id, target_id));
+                    track.applied_target = Some(target_id);
+                    track.dismissed = false;
+                    updates.push((stream.id, track));
+                }
+            }
+        }
+        for id in clear_pending {
+            self.pending_moves.remove(&id);
+        }
+        for (id, track) in updates {
+            self.stream_tracks.insert(id, track);
+        }
+        for (stream_id, target_id) in to_move {
+            match self.backend.move_stream(stream_id, target_id).await {
+                Ok(()) => {
+                    self.pending_moves.insert(stream_id, (target_id, now));
+                }
+                Err(e) => log::warn!("move stream {stream_id} -> {target_id}: {e}"),
+            }
+        }
+    }
+
+    async fn reconcile_default(&mut self, now: Instant) {
+        let mode = self
+            .active_scene
+            .default_sink_mode
+            .unwrap_or(self.config.general.default_sink_mode);
+        let current = self
+            .snapshot
+            .default_configured_sink
+            .clone()
+            .or_else(|| self.snapshot.default_effective_sink.clone());
+        let current_is_channel = current
+            .as_deref()
+            .map(|name| {
+                self.snapshot
+                    .node_by_name(name)
+                    .map(|n| n.is_channel())
+                    .unwrap_or_else(|| name.starts_with(CHANNEL_NODE_PREFIX))
+            })
+            .unwrap_or(false);
+        if let Some(cur) = &current {
+            if let Some(node) = self.snapshot.node_by_name(cur) {
+                if node.is_sink() && !node.is_channel()
+                    && self.state.last_hardware_sink.as_deref() != Some(cur.as_str())
+                {
+                    self.state.last_hardware_sink = Some(cur.clone());
+                    self.persist_state();
+                }
+            }
+        }
+        let desired_name: Option<String> = match mode {
+            DefaultSinkMode::Hardware => {
+                if current_is_channel {
+                    self.state
+                        .last_hardware_sink
+                        .clone()
+                        .filter(|name| {
+                            self.snapshot
+                                .node_by_name(name)
+                                .map(|n| n.is_sink() && !n.is_channel())
+                                .unwrap_or(false)
+                        })
+                        .or_else(|| self.first_physical_sink_name())
+                } else {
+                    None
+                }
+            }
+            DefaultSinkMode::Channel => self
+                .active_scene
+                .default_channel
+                .as_deref()
+                .and_then(|id| self.snapshot.channel_node(id))
+                .map(|n| n.node_name.clone())
+                .filter(|name| current.as_deref() != Some(name.as_str())),
+        };
+        let Some(name) = desired_name else {
+            return;
+        };
+        if let Some((pending_name, _)) = &self.pending_default {
+            if pending_name == &name {
+                return;
+            }
+        }
+        match self.backend.set_default(DefaultKind::Sink, &name).await {
+            Ok(()) => {
+                self.snapshot.default_configured_sink = Some(name.clone());
+                self.pending_default = Some((name, now));
+            }
+            Err(e) => log::warn!("set default sink {name}: {e}"),
+        }
+    }
+
+    async fn apply_scene_params(&mut self) {
+        let channels = self.active_scene.channels.clone();
+        for ch in channels {
+            let Some(node) = self.snapshot.channel_node(&ch.id).map(|n| n.id) else {
+                continue;
+            };
+            let current = self.snapshot.node(node).cloned();
+            if let Some(cur) = current {
+                if (cur.volume - ch.volume).abs() > 0.005 {
+                    if let Err(e) = self.backend.set_volume(node, clamp_volume(ch.volume)).await {
+                        log::warn!("set volume {}: {}", ch.id, e);
+                    }
+                }
+                if cur.mute != ch.mute {
+                    if let Err(e) = self.backend.set_mute(node, ch.mute).await {
+                        log::warn!("set mute {}: {}", ch.id, e);
+                    }
+                }
+            }
+        }
+        self.refresh_snapshot().await;
+    }
+
+    async fn wait_for_channel_node(&mut self, channel_id: &str, timeout: Duration) -> Option<u32> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.refresh_snapshot().await;
+            if let Some(node) = self.snapshot.channel_node(channel_id) {
+                return Some(node.id);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            self.reconcile().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    // ----- summaries -----
+
+    fn channel_summary(&self, ch: &ChannelConfig) -> Value {
+        let node = self.snapshot.channel_node(&ch.id);
+        let volume = node.map(|n| n.volume).unwrap_or(ch.volume);
+        let mute = node.map(|n| n.mute).unwrap_or(ch.mute);
+        let resolved = self.resolve_target_node(&ch.target);
+        json!({
+            "id": ch.id,
+            "name": display_channel_name(ch),
+            "node_id": node.map(|n| n.id),
+            "node_name": ch.node_name(),
+            "target": ch.target,
+            "resolved_target": resolved.map(|n| n.node_name.clone()),
+            "resolved_target_id": resolved.map(|n| n.id),
+            "routed": self.channel_routed(&ch.id),
+            "volume": volume,
+            "volume_percent": volume_to_percent(volume),
+            "mute": mute,
+        })
+    }
+
+    fn channels_json(&self) -> Vec<Value> {
+        self.active_scene
+            .channels
+            .iter()
+            .map(|c| self.channel_summary(c))
+            .collect()
+    }
+
+    fn streams_json(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for node in &self.snapshot.nodes {
+            if !(node.is_output_stream() || node.is_input_stream()) {
+                continue;
+            }
+            let channel = if node.is_output_stream() {
+                self.stream_channel_id(node.id)
+            } else {
+                None
+            };
+            let target_node = self
+                .snapshot
+                .metadata_targets
+                .get(&node.id)
+                .and_then(|v| v.parse::<u32>().ok());
+            out.push(json!({
+                "id": node.id,
+                "serial": node.serial,
+                "app_name": node.app_name,
+                "binary": node.binary,
+                "media_name": node.media_name,
+                "media_class": node.media_class,
+                "is_input": node.is_input_stream(),
+                "channel": channel,
+                "target_node": target_node,
+                "volume": node.volume,
+                "volume_percent": volume_to_percent(node.volume),
+                "mute": node.mute,
+                "state": node.state,
+            }));
+        }
+        out
+    }
+
+    fn devices_json(&self) -> Vec<Value> {
+        let default_sink = self
+            .snapshot
+            .default_effective_sink
+            .clone()
+            .or_else(|| self.snapshot.default_configured_sink.clone());
+        let default_source = self
+            .snapshot
+            .default_effective_source
+            .clone()
+            .or_else(|| self.snapshot.default_configured_source.clone());
+        let mut out = Vec::new();
+        for node in &self.snapshot.nodes {
+            let kind = if node.is_channel() {
+                "channel"
+            } else if node.is_sink() {
+                "sink"
+            } else if node.is_source() {
+                "source"
+            } else {
+                continue;
+            };
+            let is_default = match kind {
+                "source" => default_source.as_deref() == Some(node.node_name.as_str()),
+                _ => default_sink.as_deref() == Some(node.node_name.as_str()),
+            };
+            let channel_id = node.channel_id();
+            let (target, resolved_target, routed) = match channel_id {
+                Some(id) => {
+                    let ch = self.active_scene.channels.iter().find(|c| c.id == id);
+                    let resolved = ch.and_then(|c| self.resolve_target_node(&c.target));
+                    (
+                        ch.map(|c| c.target.clone()),
+                        resolved.map(|n| n.node_name.clone()),
+                        self.channel_routed(id),
+                    )
+                }
+                None => (None, None, false),
+            };
+            out.push(json!({
+                "kind": kind,
+                "id": node.id,
+                "node_name": node.node_name,
+                "description": node.description,
+                "media_class": node.media_class,
+                "volume": node.volume,
+                "volume_percent": volume_to_percent(node.volume),
+                "mute": node.mute,
+                "is_default": is_default,
+                "is_virtual": node.is_virtual,
+                "state": node.state,
+                "priority": node.priority,
+                "channel_id": channel_id,
+                "target": target,
+                "resolved_target": resolved_target,
+                "routed": routed,
+            }));
+        }
+        out
+    }
+
+    fn scene_dirty(&self) -> bool {
+        match self.scenes.get(&self.active_scene.id) {
+            Some(saved) => saved != &self.active_scene,
+            None => true,
+        }
+    }
+
+    fn status_json(&self) -> Value {
+        let default_sink = self
+            .snapshot
+            .default_effective_sink
+            .as_deref()
+            .or(self.snapshot.default_configured_sink.as_deref())
+            .and_then(|name| self.snapshot.node_by_name(name))
+            .map(|n| {
+                json!({
+                    "id": n.id,
+                    "node_name": n.node_name,
+                    "description": n.description,
+                    "is_channel": n.is_channel(),
+                })
+            });
+        let default_source = self
+            .snapshot
+            .default_effective_source
+            .as_deref()
+            .or(self.snapshot.default_configured_source.as_deref())
+            .and_then(|name| self.snapshot.node_by_name(name))
+            .map(|n| {
+                json!({
+                    "id": n.id,
+                    "node_name": n.node_name,
+                    "description": n.description,
+                })
+            });
+        let mode = self
+            .active_scene
+            .default_sink_mode
+            .unwrap_or(self.config.general.default_sink_mode);
+        let streams = self.streams_json();
+        let apps: Vec<Value> = streams
+            .iter()
+            .filter(|s| s["is_input"] == json!(false))
+            .cloned()
+            .collect();
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "pipewire_version": self.snapshot.pw_version,
+            "active_scene": self.active_scene.id,
+            "scene_name": display_scene_name(&self.active_scene),
+            "scene_dirty": self.scene_dirty(),
+            "default_sink_mode": mode.as_str(),
+            "default_channel": self.active_scene.default_channel,
+            "default_sink": default_sink,
+            "default_source": default_source,
+            "channels": self.channels_json(),
+            "apps": apps,
+            "revision": self.revision,
+        })
+    }
+
+    fn fingerprint(&self) -> Value {
+        let mut fp = json!({
+            "status": self.status_json(),
+            "devices": self.devices_json(),
+            "streams": self.streams_json(),
+            "scene_dirty": self.scene_dirty(),
+        });
+        // The revision field is part of status_json but must not affect the fingerprint.
+        if let Some(obj) = fp.get_mut("status").and_then(|s| s.as_object_mut()) {
+            obj.remove("revision");
+        }
+        fp
+    }
+
+    async fn publish_if_changed(&mut self) {
+        let fp = self.fingerprint();
+        if self.last_fingerprint.as_ref() == Some(&fp) {
+            return;
+        }
+        self.last_fingerprint = Some(fp);
+        self.revision += 1;
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "method": "state.changed",
+            "params": {
+                "revision": self.revision,
+                "active_scene": self.active_scene.id,
+            },
+        });
+        let _ = self.events_tx.send(payload);
+    }
+
+    // ----- RPC dispatch -----
+
+    async fn dispatch(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match method {
+            "status.get" => {
+                self.refresh_snapshot().await;
+                Ok(self.status_json())
+            }
+            "devices.list" => {
+                self.refresh_snapshot().await;
+                Ok(json!({ "devices": self.devices_json() }))
+            }
+            "streams.list" => {
+                self.refresh_snapshot().await;
+                Ok(json!({ "streams": self.streams_json() }))
+            }
+            "channel.list" => {
+                self.refresh_snapshot().await;
+                Ok(json!({ "channels": self.channels_json() }))
+            }
+            "channel.create" => self.rpc_channel_create(params).await,
+            "channel.update" => self.rpc_channel_update(params).await,
+            "channel.remove" => self.rpc_channel_remove(params).await,
+            "channel.set_volume" => self.rpc_channel_set_volume(params).await,
+            "channel.set_mute" => self.rpc_channel_set_mute(params).await,
+            "channel.set_target" => self.rpc_channel_set_target(params).await,
+            "app.assign" => self.rpc_app_assign(params).await,
+            "app.unassign" => self.rpc_app_unassign(params).await,
+            "app.set_volume" => self.rpc_app_set_volume(params).await,
+            "app.set_mute" => self.rpc_app_set_mute(params).await,
+            "default.set" => self.rpc_default_set(params).await,
+            "scene.list" => Ok(self.rpc_scene_list()),
+            "scene.load" => self.rpc_scene_load(params).await,
+            "scene.save" => self.rpc_scene_save(params).await,
+            "scene.delete" => self.rpc_scene_delete(params).await,
+            "scene.duplicate" => self.rpc_scene_duplicate(params).await,
+            other => Err(RpcError::method_not_found(format!(
+                "unknown method `{other}`"
+            ))),
+        }
+    }
+
+    async fn rpc_channel_create(&mut self, params: Value) -> Result<Value, RpcError> {
+        let id = req_str(&params, "id")?;
+        if !is_valid_slug(&id) {
+            return Err(RpcError::invalid_params(format!(
+                "channel id must match [a-z0-9_-]+ (1..=48 chars), got {id:?}"
+            )));
+        }
+        if self.active_scene.channels.iter().any(|c| c.id == id) {
+            return Err(RpcError::app(format!("channel {id:?} already exists")));
+        }
+        let name = opt_str(&params, "name").unwrap_or_else(|| id.clone());
+        let target = opt_str(&params, "target").unwrap_or_else(|| "auto".to_string());
+        if target.trim().is_empty() {
+            return Err(RpcError::invalid_params("`target` cannot be empty"));
+        }
+        let volume = clamp_volume(opt_volume(&params, "volume")?.unwrap_or(1.0));
+        let mute = opt_bool(&params, "mute").unwrap_or(false);
+        let ch = ChannelConfig {
+            id,
+            name,
+            target,
+            volume,
+            mute,
+        };
+        self.active_scene.channels.push(ch.clone());
+        self.persist_state();
+        self.reconcile().await;
+        self.wait_for_channel_node(&ch.id, Duration::from_millis(800))
+            .await;
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        Ok(json!({ "channel": self.channel_summary(&ch) }))
+    }
+
+    async fn rpc_channel_update(&mut self, params: Value) -> Result<Value, RpcError> {
+        let id = req_str(&params, "id")?;
+        let name = opt_str(&params, "name");
+        let target = opt_str(&params, "target");
+        let volume = opt_volume(&params, "volume")?;
+        let mute = opt_bool(&params, "mute");
+        let idx = self
+            .active_scene
+            .channels
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or_else(|| RpcError::app(format!("channel {id:?} not found")))?;
+        if let Some(n) = name {
+            self.active_scene.channels[idx].name = n;
+        }
+        if let Some(t) = target {
+            if t.trim().is_empty() {
+                return Err(RpcError::invalid_params("`target` cannot be empty"));
+            }
+            self.active_scene.channels[idx].target = t;
+        }
+        if let Some(v) = volume {
+            self.active_scene.channels[idx].volume = clamp_volume(v);
+        }
+        if let Some(m) = mute {
+            self.active_scene.channels[idx].mute = m;
+        }
+        self.persist_state();
+        self.reconcile().await;
+        self.refresh_snapshot().await;
+        if let Some(node) = self.snapshot.channel_node(&id).map(|n| n.id) {
+            let ch = self.active_scene.channels[idx].clone();
+            let _ = self.backend.set_volume(node, clamp_volume(ch.volume)).await;
+            let _ = self.backend.set_mute(node, ch.mute).await;
+            self.refresh_snapshot().await;
+        }
+        self.publish_if_changed().await;
+        let ch = self.active_scene.channels[idx].clone();
+        Ok(json!({ "channel": self.channel_summary(&ch) }))
+    }
+
+    async fn rpc_channel_remove(&mut self, params: Value) -> Result<Value, RpcError> {
+        let id = req_str(&params, "id")?;
+        let idx = self
+            .active_scene
+            .channels
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or_else(|| RpcError::app(format!("channel {id:?} not found")))?;
+        self.active_scene.channels.remove(idx);
+        self.active_scene.apps.retain(|r| r.channel != id);
+        if self.active_scene.default_channel.as_deref() == Some(id.as_str()) {
+            self.active_scene.default_channel = self.active_scene.channels.first().map(|c| c.id.clone());
+        }
+        self.state.channels.remove(&id);
+        self.stream_tracks.clear();
+        self.pending_moves.clear();
+        self.persist_state();
+        self.reconcile().await;
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        Ok(json!({ "removed": id }))
+    }
+
+    async fn rpc_channel_set_volume(&mut self, params: Value) -> Result<Value, RpcError> {
+        let id = req_str(&params, "id")?;
+        let volume = opt_volume(&params, "volume")?
+            .ok_or_else(|| RpcError::invalid_params("missing `volume`"))?;
+        let idx = self
+            .active_scene
+            .channels
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or_else(|| RpcError::app(format!("channel {id:?} not found")))?;
+        self.active_scene.channels[idx].volume = clamp_volume(volume);
+        if let Some(node) = self.snapshot.channel_node(&id).map(|n| n.id) {
+            if let Err(e) = self.backend.set_volume(node, clamp_volume(volume)).await {
+                return Err(RpcError::app(format!("set volume: {e}")));
+            }
+        } else {
+            self.reconcile().await;
+            if let Some(node) = self
+                .wait_for_channel_node(&id, Duration::from_millis(500))
+                .await
+            {
+                let _ = self.backend.set_volume(node, clamp_volume(volume)).await;
+            }
+        }
+        self.persist_state();
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        let ch = self.active_scene.channels[idx].clone();
+        Ok(json!({ "channel": self.channel_summary(&ch) }))
+    }
+
+    async fn rpc_channel_set_mute(&mut self, params: Value) -> Result<Value, RpcError> {
+        let id = req_str(&params, "id")?;
+        let idx = self
+            .active_scene
+            .channels
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or_else(|| RpcError::app(format!("channel {id:?} not found")))?;
+        let mute = match opt_bool(&params, "mute") {
+            Some(m) => m,
+            None => match opt_str(&params, "mode") {
+                Some(mode) => parse_on_off(&mode, self.active_scene.channels[idx].mute)
+                    .map_err(RpcError::invalid_params)?,
+                None => return Err(RpcError::invalid_params("missing `mute`")),
+            },
+        };
+        self.active_scene.channels[idx].mute = mute;
+        if let Some(node) = self.snapshot.channel_node(&id).map(|n| n.id) {
+            if let Err(e) = self.backend.set_mute(node, mute).await {
+                return Err(RpcError::app(format!("set mute: {e}")));
+            }
+        } else {
+            self.reconcile().await;
+            if let Some(node) = self
+                .wait_for_channel_node(&id, Duration::from_millis(500))
+                .await
+            {
+                let _ = self.backend.set_mute(node, mute).await;
+            }
+        }
+        self.persist_state();
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        let ch = self.active_scene.channels[idx].clone();
+        Ok(json!({ "channel": self.channel_summary(&ch) }))
+    }
+
+    async fn rpc_channel_set_target(&mut self, params: Value) -> Result<Value, RpcError> {
+        let id = req_str(&params, "id")?;
+        let target = req_str(&params, "target")?;
+        let idx = self
+            .active_scene
+            .channels
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or_else(|| RpcError::app(format!("channel {id:?} not found")))?;
+        if target != "auto" && self.resolve_target_node(&target).is_none() {
+            return Err(RpcError::app(format!(
+                "sink {target:?} not found (use `auto` or an existing Audio/Sink node.name)"
+            )));
+        }
+        self.active_scene.channels[idx].target = target;
+        self.pending_links.clear();
+        self.persist_state();
+        self.reconcile().await;
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        let ch = self.active_scene.channels[idx].clone();
+        Ok(json!({ "channel": self.channel_summary(&ch) }))
+    }
+
+    async fn rpc_app_assign(&mut self, params: Value) -> Result<Value, RpcError> {
+        let channel_id = req_str(&params, "channel")?;
+        if !self.active_scene.channels.iter().any(|c| c.id == channel_id) {
+            return Err(RpcError::app(format!(
+                "channel {channel_id:?} not found"
+            )));
+        }
+        let stream_id_param = opt_u32(&params, "stream_id")?;
+        let match_param = opt_str(&params, "match").or_else(|| opt_str(&params, "app"));
+        self.refresh_snapshot().await;
+        let target_node = self
+            .snapshot
+            .channel_node(&channel_id)
+            .map(|n| n.id);
+        let mut moved_stream: Option<u32> = None;
+        let mut rule_added = false;
+
+        // Resolve which live stream to move.
+        let stream_node: Option<BackendNode> = if let Some(sid) = stream_id_param {
+            self.snapshot
+                .nodes
+                .iter()
+                .find(|n| n.id == sid && (n.is_output_stream() || n.is_input_stream()))
+                .cloned()
+        } else if let Some(m) = &match_param {
+            let m_lower = m.to_lowercase();
+            self.snapshot
+                .nodes
+                .iter()
+                .filter(|n| n.is_output_stream())
+                .find(|n| {
+                    n.binary
+                        .as_deref()
+                        .map(|b| b.eq_ignore_ascii_case(m) || glob_match(m, b))
+                        .unwrap_or(false)
+                        || n.app_name
+                            .as_deref()
+                            .map(|a| a.eq_ignore_ascii_case(m) || glob_match(m, a))
+                            .unwrap_or(false)
+                        || n.node_name.to_lowercase().contains(&m_lower)
+                })
+                .cloned()
+        } else {
+            None
+        };
+
+        if let Some(stream) = &stream_node {
+            if let Some(target_id) = target_node {
+                match self.backend.move_stream(stream.id, target_id).await {
+                    Ok(()) => {
+                        moved_stream = Some(stream.id);
+                        self.pending_moves
+                            .insert(stream.id, (target_id, Instant::now()));
+                        self.stream_tracks.insert(
+                            stream.id,
+                            StreamTrack {
+                                applied_target: Some(target_id),
+                                dismissed: false,
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        return Err(RpcError::app(format!("move stream {}: {e}", stream.id)));
+                    }
+                }
+            } else {
+                // Channel node not created yet: force reconcile and retry once.
+                self.reconcile().await;
+                if let Some(target_id) = self
+                    .wait_for_channel_node(&channel_id, Duration::from_millis(800))
+                    .await
+                {
+                    if let Err(e) = self.backend.move_stream(stream.id, target_id).await {
+                        return Err(RpcError::app(format!("move stream {}: {e}", stream.id)));
+                    }
+                    moved_stream = Some(stream.id);
+                    self.pending_moves
+                        .insert(stream.id, (target_id, Instant::now()));
+                    self.stream_tracks.insert(
+                        stream.id,
+                        StreamTrack {
+                            applied_target: Some(target_id),
+                            dismissed: false,
+                        },
+                    );
+                }
+            }
+        }
+
+        // Persist a rule on the active scene using the stream identity (or the match string).
+        let (match_binary, match_name) = match (&stream_node, &match_param) {
+            (Some(stream), _) => {
+                if let Some(bin) = stream.binary.clone().filter(|b| !b.is_empty()) {
+                    (Some(bin), None)
+                } else if let Some(name) = stream.app_name.clone().filter(|a| !a.is_empty()) {
+                    (None, Some(name))
+                } else {
+                    (match_param.clone(), None)
+                }
+            }
+            (None, Some(m)) => (Some(m.clone()), None),
+            (None, None) => (None, None),
+        };
+        if match_binary.is_some() || match_name.is_some() {
+            let already = self.active_scene.apps.iter().any(|r| {
+                r.channel == channel_id
+                    && r.match_binary == match_binary
+                    && r.match_name == match_name
+            });
+            if !already {
+                self.active_scene.apps.push(AppRule {
+                    match_binary,
+                    match_name,
+                    channel: channel_id.clone(),
+                });
+                rule_added = true;
+            }
+            // New/updated rule: clear dismissals so existing streams are re-evaluated.
+            self.stream_tracks.retain(|_, t| {
+                t.applied_target.is_some() && !t.dismissed
+            });
+        }
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        Ok(json!({
+            "stream_id": moved_stream,
+            "channel": channel_id,
+            "rule_added": rule_added,
+            "rules": self.active_scene.apps.len(),
+        }))
+    }
+
+    async fn rpc_app_unassign(&mut self, params: Value) -> Result<Value, RpcError> {
+        let stream_id_param = opt_u32(&params, "stream_id")?;
+        let match_param = opt_str(&params, "match").or_else(|| opt_str(&params, "app"));
+        self.refresh_snapshot().await;
+
+        let mut target_streams: Vec<BackendNode> = Vec::new();
+        if let Some(sid) = stream_id_param {
+            if let Some(n) = self
+                .snapshot
+                .nodes
+                .iter()
+                .find(|n| n.id == sid && n.is_output_stream())
+            {
+                target_streams.push(n.clone());
+            }
+        } else if let Some(m) = &match_param {
+            target_streams = self
+                .snapshot
+                .nodes
+                .iter()
+                .filter(|n| n.is_output_stream())
+                .filter(|n| {
+                    n.binary
+                        .as_deref()
+                        .map(|b| b.eq_ignore_ascii_case(m) || glob_match(m, b))
+                        .unwrap_or(false)
+                        || n.app_name
+                            .as_deref()
+                            .map(|a| a.eq_ignore_ascii_case(m) || glob_match(m, a))
+                            .unwrap_or(false)
+                        || n.node_name.to_lowercase().contains(&m.to_lowercase())
+                })
+                .cloned()
+                .collect();
+        }
+
+        let mut moved = Vec::new();
+        for stream in &target_streams {
+            if let Err(e) = self.backend.clear_stream_target(stream.id).await {
+                return Err(RpcError::app(format!("unassign stream {}: {e}", stream.id)));
+            }
+            self.pending_moves.remove(&stream.id);
+            self.stream_tracks.remove(&stream.id);
+            moved.push(stream.id);
+        }
+
+        let before = self.active_scene.apps.len();
+        if let Some(sid) = stream_id_param {
+            if let Some(stream) = self.snapshot.node(sid) {
+                let bin = stream.binary.clone();
+                let name = stream.app_name.clone();
+                self.active_scene.apps.retain(|r| {
+                    let bin_match = match (&r.match_binary, &bin) {
+                        (Some(p), Some(b)) => p.eq_ignore_ascii_case(b),
+                        _ => false,
+                    };
+                    let name_match = match (&r.match_name, &name) {
+                        (Some(p), Some(a)) => p.eq_ignore_ascii_case(a),
+                        _ => false,
+                    };
+                    !(bin_match || name_match)
+                });
+            }
+        } else if let Some(m) = &match_param {
+            let m_lower = m.to_lowercase();
+            self.active_scene.apps.retain(|r| {
+                let hit_bin = r
+                    .match_binary
+                    .as_deref()
+                    .map(|p| p.eq_ignore_ascii_case(m) || glob_match(m, p) || p.to_lowercase() == m_lower)
+                    .unwrap_or(false);
+                let hit_name = r
+                    .match_name
+                    .as_deref()
+                    .map(|p| p.eq_ignore_ascii_case(m) || glob_match(m, p) || p.to_lowercase() == m_lower)
+                    .unwrap_or(false);
+                !(hit_bin || hit_name)
+            });
+        }
+        let rules_removed = before - self.active_scene.apps.len();
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        Ok(json!({
+            "stream_ids": moved,
+            "rules_removed": rules_removed,
+        }))
+    }
+
+    async fn rpc_app_set_volume(&mut self, params: Value) -> Result<Value, RpcError> {
+        let stream_id = req_u32(&params, "stream_id")?;
+        let volume = opt_volume(&params, "volume")?
+            .ok_or_else(|| RpcError::invalid_params("missing `volume`"))?;
+        let ratio = clamp_volume(volume);
+        self.refresh_snapshot().await;
+        if self.snapshot.node(stream_id).is_none() {
+            return Err(RpcError::app(format!("stream {stream_id} not found")));
+        }
+        if let Err(e) = self.backend.set_volume(stream_id, ratio).await {
+            return Err(RpcError::app(format!("set stream volume: {e}")));
+        }
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        Ok(json!({ "stream_id": stream_id, "volume": ratio }))
+    }
+
+    async fn rpc_app_set_mute(&mut self, params: Value) -> Result<Value, RpcError> {
+        let stream_id = req_u32(&params, "stream_id")?;
+        self.refresh_snapshot().await;
+        let current = self
+            .snapshot
+            .node(stream_id)
+            .map(|n| n.mute)
+            .ok_or_else(|| RpcError::app(format!("stream {stream_id} not found")))?;
+        let mute = match opt_bool(&params, "mute") {
+            Some(m) => m,
+            None => match opt_str(&params, "mode") {
+                Some(mode) => parse_on_off(&mode, current).map_err(RpcError::invalid_params)?,
+                None => return Err(RpcError::invalid_params("missing `mute`")),
+            },
+        };
+        if let Err(e) = self.backend.set_mute(stream_id, mute).await {
+            return Err(RpcError::app(format!("set stream mute: {e}")));
+        }
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        Ok(json!({ "stream_id": stream_id, "mute": mute }))
+    }
+
+    async fn rpc_default_set(&mut self, params: Value) -> Result<Value, RpcError> {
+        let kind_str = opt_str(&params, "kind").unwrap_or_else(|| "sink".to_string());
+        let kind = match kind_str.as_str() {
+            "sink" => DefaultKind::Sink,
+            "source" => DefaultKind::Source,
+            other => {
+                return Err(RpcError::invalid_params(format!(
+                    "`kind` must be \"sink\" or \"source\", got {other:?}"
+                )))
+            }
+        };
+        self.refresh_snapshot().await;
+        let node = if let Some(id) = opt_u32(&params, "id")? {
+            self.snapshot.node(id).cloned()
+        } else if let Some(name) = opt_str(&params, "name") {
+            self.snapshot.node_by_name(&name).cloned()
+        } else {
+            None
+        };
+        let node = node.ok_or_else(|| RpcError::app("target device not found"))?;
+        let valid = match kind {
+            DefaultKind::Sink => node.is_sink(),
+            DefaultKind::Source => node.is_source(),
+        };
+        if !valid {
+            return Err(RpcError::app(format!(
+                "{} is not a {}",
+                node.node_name,
+                kind.as_str()
+            )));
+        }
+        if let Err(e) = self.backend.set_default(kind, &node.node_name).await {
+            return Err(RpcError::app(format!("set default: {e}")));
+        }
+        match kind {
+            DefaultKind::Sink => {
+                self.snapshot.default_configured_sink = Some(node.node_name.clone());
+                if !node.is_channel() {
+                    self.state.last_hardware_sink = Some(node.node_name.clone());
+                    self.persist_state();
+                }
+            }
+            DefaultKind::Source => {
+                self.snapshot.default_configured_source = Some(node.node_name.clone());
+            }
+        }
+        self.refresh_snapshot().await;
+        self.publish_if_changed().await;
+        Ok(json!({ "kind": kind.as_str(), "name": node.node_name }))
+    }
+
+    fn rpc_scene_list(&self) -> Value {
+        let scenes: Vec<Value> = self
+            .scenes
+            .values()
+            .map(|s| {
+                json!({
+                    "id": s.id,
+                    "name": display_scene_name(s),
+                    "active": s.id == self.active_scene.id,
+                    "channels": s.channels.len(),
+                    "apps": s.apps.len(),
+                    "default_sink_mode": s.default_sink_mode.unwrap_or(self.config.general.default_sink_mode).as_str(),
+                })
+            })
+            .collect();
+        json!({ "scenes": scenes, "active_scene": self.active_scene.id })
+    }
+
+    async fn apply_scene(&mut self, scene: Scene) {
+        self.active_scene = scene;
+        self.state.active_scene = Some(self.active_scene.id.clone());
+        self.state.channels = self
+            .active_scene
+            .channels
+            .iter()
+            .map(|c| {
+                (
+                    c.id.clone(),
+                    SavedChannelState {
+                        volume: c.volume,
+                        mute: c.mute,
+                        target: c.target.clone(),
+                    },
+                )
+            })
+            .collect();
+        self.stream_tracks.clear();
+        self.pending_moves.clear();
+        self.pending_links.clear();
+        self.pending_default = None;
+        self.initialized_channels.clear();
+        self.recent_channels.clear();
+        self.persist_state();
+        self.reconcile().await;
+        self.refresh_snapshot().await;
+        self.apply_scene_params().await;
+        self.publish_if_changed().await;
+    }
+
+    async fn rpc_scene_load(&mut self, params: Value) -> Result<Value, RpcError> {
+        let id = req_str(&params, "id")?;
+        if !is_valid_slug(&id) {
+            return Err(RpcError::invalid_params(format!("invalid scene id {id:?}")));
+        }
+        let path = scene_path(&self.paths.scenes_dir, &id);
+        let scene = load_scene_file(&path).map_err(|e| RpcError::app(format!("{e:#}")))?;
+        self.scenes.insert(id.clone(), scene.clone());
+        self.apply_scene(scene).await;
+        Ok(json!({ "loaded": id, "status": self.status_json() }))
+    }
+
+    async fn rpc_scene_save(&mut self, params: Value) -> Result<Value, RpcError> {
+        let id_opt = opt_str(&params, "id");
+        let name_opt = opt_str(&params, "name");
+        let prev_id = self.active_scene.id.clone();
+        let new_id = match id_opt {
+            Some(id) => {
+                if !is_valid_slug(&id) {
+                    return Err(RpcError::invalid_params(format!("invalid scene id {id:?}")));
+                }
+                if id != prev_id {
+                    self.active_scene.id = id.clone();
+                    self.active_scene.name = name_opt.clone().unwrap_or_else(|| id.clone());
+                } else if let Some(n) = name_opt {
+                    self.active_scene.name = n;
+                }
+                id
+            }
+            None => {
+                if let Some(n) = name_opt {
+                    self.active_scene.name = n;
+                }
+                prev_id.clone()
+            }
+        };
+        if let Some(prev) = self.scenes.get(&prev_id).cloned() {
+            if prev_id != new_id && prev_id == self.active_scene.id {
+                let _ = prev;
+            }
+        }
+        validate_scene(&self.active_scene).map_err(RpcError::app)?;
+        let path = scene_path(&self.paths.scenes_dir, &new_id);
+        save_scene_file(&path, &self.active_scene).map_err(|e| RpcError::app(format!("{e:#}")))?;
+        self.scenes.insert(new_id.clone(), self.active_scene.clone());
+        self.state.active_scene = Some(new_id.clone());
+        self.persist_state();
+        self.publish_if_changed().await;
+        Ok(json!({
+            "id": new_id,
+            "path": path.display().to_string(),
+            "scene": self.active_scene,
+        }))
+    }
+
+    async fn rpc_scene_delete(&mut self, params: Value) -> Result<Value, RpcError> {
+        let id = req_str(&params, "id")?;
+        if !is_valid_slug(&id) {
+            return Err(RpcError::invalid_params(format!("invalid scene id {id:?}")));
+        }
+        if id == self.active_scene.id {
+            return Err(RpcError::app(
+                "cannot delete the active scene; load another scene first",
+            ));
+        }
+        if !self.scenes.contains_key(&id) {
+            return Err(RpcError::app(format!("scene {id:?} not found")));
+        }
+        let path = scene_path(&self.paths.scenes_dir, &id);
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| RpcError::app(format!("remove {}: {e}", path.display())))?;
+        }
+        self.scenes.remove(&id);
+        self.publish_if_changed().await;
+        Ok(json!({ "deleted": id }))
+    }
+
+    async fn rpc_scene_duplicate(&mut self, params: Value) -> Result<Value, RpcError> {
+        let id = req_str(&params, "id")?;
+        let new_id = req_str(&params, "new_id")?;
+        if !is_valid_slug(&new_id) {
+            return Err(RpcError::invalid_params(format!(
+                "invalid scene id {new_id:?}"
+            )));
+        }
+        if self.scenes.contains_key(&new_id) {
+            return Err(RpcError::app(format!("scene {new_id:?} already exists")));
+        }
+        let src = self
+            .scenes
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| RpcError::app(format!("scene {id:?} not found")))?;
+        let mut copy = src;
+        copy.id = new_id.clone();
+        copy.name = opt_str(&params, "name").unwrap_or_else(|| new_id.clone());
+        validate_scene(&copy).map_err(RpcError::app)?;
+        let path = scene_path(&self.paths.scenes_dir, &new_id);
+        save_scene_file(&path, &copy).map_err(|e| RpcError::app(format!("{e:#}")))?;
+        self.scenes.insert(new_id.clone(), copy);
+        self.publish_if_changed().await;
+        Ok(json!({ "id": new_id, "path": path.display().to_string() }))
+    }
+
+    async fn shutdown(&mut self) {
+        log::info!("shutting down: restoring default sink and removing virtual channels");
+        self.refresh_snapshot().await;
+        // Restore the hardware default sink if a channel is currently the configured default.
+        let current = self
+            .snapshot
+            .default_configured_sink
+            .clone()
+            .or_else(|| self.snapshot.default_effective_sink.clone());
+        let current_is_channel = current
+            .as_deref()
+            .map(|name| {
+                self.snapshot
+                    .node_by_name(name)
+                    .map(|n| n.is_channel())
+                    .unwrap_or_else(|| name.starts_with(CHANNEL_NODE_PREFIX))
+            })
+            .unwrap_or(false);
+        if current_is_channel {
+            let restore = self
+                .state
+                .last_hardware_sink
+                .clone()
+                .filter(|name| {
+                    self.snapshot
+                        .node_by_name(name)
+                        .map(|n| n.is_sink() && !n.is_channel())
+                        .unwrap_or(false)
+                })
+                .or_else(|| self.first_physical_sink_name());
+            if let Some(name) = restore {
+                let _ = self.backend.set_default(DefaultKind::Sink, &name).await;
+            }
+        }
+        // Destroy every virtual channel node we own (links die with the node).
+        let names: Vec<String> = self
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.is_channel())
+            .map(|n| n.node_name.clone())
+            .collect();
+        for name in names {
+            let _ = self.backend.destroy_channel(&name).await;
+        }
+        self.persist_state();
+        let _ = self.backend.shutdown().await;
+    }
+}
+
+/// Human display name for a channel (falls back to id).
+fn display_channel_name(ch: &ChannelConfig) -> String {
+    if ch.name.trim().is_empty() {
+        ch.id.clone()
+    } else {
+        ch.name.clone()
+    }
+}
+
+/// Human display name for a scene (falls back to id).
+fn display_scene_name(scene: &Scene) -> String {
+    if scene.name.trim().is_empty() {
+        scene.id.clone()
+    } else {
+        scene.name.clone()
+    }
+}

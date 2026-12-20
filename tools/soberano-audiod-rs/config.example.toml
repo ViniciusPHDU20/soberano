@@ -1,0 +1,21 @@
+# Soberano Audio — configuração global
+# Instalado em ~/.config/soberano/audio/config.toml pelo install.sh (sem sobrescrever).
+
+[general]
+# Cena usada quando não há estado salvo ou restore_last_scene = false.
+default_scene = "default"
+# Ao iniciar, restaura a última cena ativa salva em state.json.
+restore_last_scene = true
+# Se true, alterações de canal/app salvam automaticamente a cena ativa.
+# Default false: cenas só mudam por `scene save` (ou botão Salvar cena).
+autosave_scene = false
+# "hardware" = fail-safe: o sink físico continua sendo o padrão do sistema;
+# canais virtuais são apenas rotas. "channel" = opt-in: o canal default_channel
+# da cena vira o sink padrão do sistema.
+default_sink_mode = "hardware"
+# Taxa forçada nos nós virtuais (node.force-rate). O stack Soberano roda 48 kHz.
+sample_rate = 48000
+
+[ui]
+window_width = 980
+window_height = 640

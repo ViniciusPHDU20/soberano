@@ -1298,6 +1298,9 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberan
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-lock-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-lock" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" "$HOME/.local/bin/soberano-sysup-run" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/soberano-screenshot" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/screenshot" 2>/dev/null || true
@@ -1358,6 +1361,18 @@ service = "soberano-lock"
 LOCKCFG_EOF
 fi
 
+# Config padrão do Soberano Audio: config global + cena inicial (nunca sobrescreve).
+if [ "$DRY_RUN" != true ] && [ ! -f "${CONFIG_DIR}/soberano/audio/config.toml" ] \
+    && [ -f "$DOTFILES_DIR/tools/soberano-audiod-rs/config.example.toml" ]; then
+    mkdir -p "${CONFIG_DIR}/soberano/audio/scenes"
+    cp "$DOTFILES_DIR/tools/soberano-audiod-rs/config.example.toml" "${CONFIG_DIR}/soberano/audio/config.toml"
+fi
+if [ "$DRY_RUN" != true ] && [ ! -f "${CONFIG_DIR}/soberano/audio/scenes/default.toml" ] \
+    && [ -f "$DOTFILES_DIR/tools/soberano-audiod-rs/scenes/default.toml" ]; then
+    mkdir -p "${CONFIG_DIR}/soberano/audio/scenes"
+    cp "$DOTFILES_DIR/tools/soberano-audiod-rs/scenes/default.toml" "${CONFIG_DIR}/soberano/audio/scenes/default.toml"
+fi
+
 # 10.1 Quickshell aposentado (overview nativo)
 if [ "$DRY_RUN" != true ] && [ "$INTERACTIVE" = true ] && command -v pacman >/dev/null 2>&1 && pacman -Qq quickshell >/dev/null 2>&1; then
     info "O overview agora é nativo; o Quickshell não é mais necessário."
@@ -1374,7 +1389,7 @@ fi
 
 # 10.2 Precompiled Binaries Architecture Compatibility Check
 info "Verificando compatibilidade dos binários compilados na CPU..."
-for bin_name in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs; do
+for bin_name in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-audiod-rs; do
     bin_path="$DOTFILES_DIR/scripts/$bin_name"
     if [ -x "$bin_path" ]; then
         rc=0
@@ -1437,12 +1452,14 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; t
     systemctl --user enable --now wayle.service >/dev/null 2>&1 || true
     systemctl --user enable --now awww-daemon.service >/dev/null 2>&1 || true
     systemctl --user enable --now soberano-soundd.service >/dev/null 2>&1 || true
+    systemctl --user enable --now soberano-audiod.service >/dev/null 2>&1 || true
 else
     # Sem sessão gráfica ativa (SSH/TTY): apenas habilita para evitar processo zumbi GTK no D-Bus
     systemctl --user enable hyprpolkitagent.service >/dev/null 2>&1 || true
     systemctl --user enable wayle.service >/dev/null 2>&1 || true
     systemctl --user enable awww-daemon.service >/dev/null 2>&1 || true
     systemctl --user enable soberano-soundd.service >/dev/null 2>&1 || true
+    systemctl --user enable soberano-audiod.service >/dev/null 2>&1 || true
 fi
 if [ "$INSTALL_AUTOUPDATE" = true ]; then
     systemctl --user enable --now soberano-autoupdate.timer >/dev/null 2>&1 || true

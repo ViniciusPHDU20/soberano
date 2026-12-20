@@ -1,6 +1,6 @@
 # Suíte Nativa Soberano (`tools/`)
 
-Dezoito crates em Rust (**16 binários**, **1 crate lib** `soberano-theme-style` e **1 shared library** `soberano-lwe-mouse-shim`, **0% Python**, **0 `jq` em runtime nos scripts/configs**) que substituem shell web, Electron, Qt WebEngine, geradores Python e scripts pesados em runtime. Nenhum deles carrega runtime JavaScript ou Python: são artefatos nativos falando direto com Wayland, Hyprland, PipeWire, D-Bus, `/sys` e `/proc`.
+Dezenove crates em Rust (**17 binários**, **1 crate lib** `soberano-theme-style` e **1 shared library** `soberano-lwe-mouse-shim`, **0% Python**, **0 `jq` em runtime nos scripts/configs**) que substituem shell web, Electron, Qt WebEngine, geradores Python e scripts pesados em runtime. Nenhum deles carrega runtime JavaScript ou Python: são artefatos nativos falando direto com Wayland, Hyprland, PipeWire, D-Bus, `/sys` e `/proc`.
 
 | Crate | O que faz | Como é disparado | Binário publicado |
 | :--- | :--- | :--- | :--- |
@@ -20,7 +20,8 @@ Dezoito crates em Rust (**16 binários**, **1 crate lib** `soberano-theme-style`
 | [`soberano-sysup-rs`](soberano-sysup-rs/README.md) | Central de atualização e compilação nativa opcional (`fast`, `aur`, `source`) | Clique em Updates / `soberano-sysup` | `scripts/soberano-sysup-rs` |
 | [`soberano-power-rs`](soberano-power-rs/README.md) | Motor zero-deps de perfis de energia (`eco`/`balanced`/`compute`), GameMode com `flock` + helper root endurecido e encerramento seguro do processo ativo (`--kill-active` sem `jq`) | `Super + G` / `Super + F2` / `Super + Shift + Q` → `GameMode.sh` / `KillActiveProcess.sh` | `scripts/soberano-power-rs` |
 | [`soberano-sounds-gen-rs`](soberano-sounds-gen-rs/README.md) | Sintetizador DSP paralelo em Rust puro (zero deps) dos 48 packs × 10 eventos Opus (23 nativos + 25 da Loja, 48 kHz + `loudnorm`) | `scripts/soberano-sounds-gen.sh` / `soberano-sounds-gen` | `scripts/soberano-sounds-gen-rs` |
-| [`soberano-theme-style`](soberano-theme-style/README.md) | Biblioteca interna compartilhada de geometria, texturas e tipografia dos 48 temas (zero deps) | Linkada estaticamente nas 7 ferramentas GTK4 | *(crate lib interno)* |
+| [`soberano-audiod-rs`](soberano-audiod-rs/README.md) | Gestor de áudio nativo (control plane PipeWire/WirePlumber): canais virtuais, mixer por app, roteamento, cenas TOML, CLI JSON-RPC e GUI GTK4 temática | systemd user (`soberano-audiod.service`) + `Super + Alt + O` (GUI) / `soberano-audio` | `scripts/soberano-audiod-rs` (symlinks `soberano-audiod`, `soberano-audio`) |
+| [`soberano-theme-style`](soberano-theme-style/README.md) | Biblioteca interna compartilhada de geometria, texturas e tipografia dos 48 temas (zero deps) | Linkada estaticamente nas ferramentas GTK4 do stack | *(crate lib interno)* |
 | [`soberano-lwe-mouse-shim`](soberano-lwe-mouse-shim/README.md) | Shim `LD_PRELOAD` em Rust puro: cursor global do Hyprland (`125 Hz`) em cenas reativas + `eglSwapInterval(display, 0)` para pacing cheio no `linux-wallpaperengine` (corrige meia taxa no NVIDIA Wayland) | Sempre injetado pelo `wallpaper-picker-rs` no LWE | `scripts/libsoberano_lwe_mouse.so` |
 
 ## Build

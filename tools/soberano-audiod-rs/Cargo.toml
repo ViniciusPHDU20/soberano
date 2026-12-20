@@ -1,0 +1,46 @@
+[package]
+name = "soberano-audiod-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Soberano native audio manager — PipeWire/WirePlumber control plane, CLI, JSON-RPC IPC and GTK4 UI"
+license = "MIT"
+
+[lib]
+name = "soberano_audiod"
+path = "src/lib.rs"
+
+[[bin]]
+name = "soberano-audiod-rs"
+path = "src/main.rs"
+
+[features]
+default = ["gui"]
+gui = ["dep:gtk4", "dep:glib", "dep:soberano-theme-style"]
+
+[dependencies]
+# *pipewire 0.10.1 (MIT) links against system libpipewire-0.3 headers via pkg-config; the
+#  v0_3_41 feature pins the minimum API (Metadata::set_property, Node::set_param).*
+pipewire = { version = "0.10", features = ["v0_3_41"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+thiserror = "2"
+async-trait = "0.1"
+log = "0.4"
+env_logger = "0.11"
+libc = "0.2"
+# *GTK4 0.11 + glib 0.22 match the other Soberano GTK tools; soberano-theme-style reads the
+#  Matugen cache and returns CSS tokens (never hardcode theme colors).*
+gtk4 = { version = "0.11", features = ["v4_12"], optional = true }
+glib = { version = "0.22", optional = true }
+soberano-theme-style = { path = "../soberano-theme-style", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -26,7 +26,7 @@ log_success() { printf "${C_GREEN}✓${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1"; }
 log_warn()    { printf "${C_YELLOW}!${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1"; }
 log_err()     { printf "${C_RED}✗${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1" >&2; }
 
-ALL_CRATES=("wallpaper-picker-rs" "soberano-lwe-mouse-shim" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs" "soberano-lock-rs")
+ALL_CRATES=("wallpaper-picker-rs" "soberano-lwe-mouse-shim" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs" "soberano-lock-rs" "soberano-audiod-rs")
 FORCE=false
 IF_STALE=false
 IF_BROKEN=false
@@ -172,6 +172,9 @@ link_crate_binaries() {
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-sounds-gen"
     elif [ "$crate" = "soberano-lock-rs" ]; then
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-lock"
+    elif [ "$crate" = "soberano-audiod-rs" ]; then
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-audiod"
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-audio"
     fi
 }
 
@@ -243,6 +246,14 @@ if printf '%s\n' "${TO_BUILD[@]}" | grep -qx 'soberano-lock-rs'; then
             MISSING_PKGS+=("$pkg")
         fi
     done
+fi
+if printf '%s\n' "${TO_BUILD[@]}" | grep -qx 'soberano-audiod-rs'; then
+    if ! pacman -Q pkgconf >/dev/null 2>&1; then
+        MISSING_PKGS+=("pkgconf")
+    fi
+    if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libpipewire-0.3; then
+        MISSING_PKGS+=("libpipewire")
+    fi
 fi
 
 if [ ${#MISSING_PKGS[@]} -gt 0 ]; then

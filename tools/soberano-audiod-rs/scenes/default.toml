@@ -1,0 +1,22 @@
+# Cena padrão do Soberano Audio.
+# Cada canal vira um sink virtual `soberano.channel.<id>` e é roteado para o sink alvo
+# via links nativos (monitor do canal -> playback do sink). `target = "auto"` segue o
+# sink padrão atual; um node.name fixo fixa o destino (e reconcilia em hotplug).
+
+id = "default"
+name = "Padrão"
+default_sink_mode = "hardware"
+default_channel = "mix"
+
+[[channels]]
+id = "mix"
+name = "Mix"
+target = "auto"
+volume = 1.0
+mute = false
+
+# Exemplo de regras de aplicativos (descomente e ajuste):
+# [[apps]]
+# match_binary = "firefox"
+# match_name = "Firefox"
+# channel = "midia"

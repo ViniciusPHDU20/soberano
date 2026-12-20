@@ -1,0 +1,169 @@
+# Spike de topologia — `soberano-audiod` (Fase 0)
+
+**Data:** 2026-12-20
+**Ambiente:** CachyOS, kernel `7.3.9-2-cachyos`, PipeWire `1.6.12`, WirePlumber `0.5.21`,
+`pipewire-pulse` ativo, `pactl 15.0.0`, `pw-play`/`pw-record`/`pw-cli`/`pw-dump`.
+**Isolamento:** todo o spike rodou em um PipeWire próprio dentro de
+`dbus-run-session` com `XDG_RUNTIME_DIR=/tmp/opencode/pw-spike/...` e
+`PIPEWIRE_REMOTE`/`PIPEWIRE_RUNTIME_DIR` removidos. A sessão viva do operador
+(`wayland-1`, `XDG_RUNTIME_DIR=/run/user/1000`) não foi tocada.
+
+## Receita do ambiente isolado
+
+```bash
+export XDG_RUNTIME_DIR=/tmp/opencode/pw-spike/run
+mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+unset PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR
+dbus-run-session -- bash -c '
+  pipewire &          # espera $XDG_RUNTIME_DIR/pipewire-0
+  wireplumber &
+  pipewire-pulse &
+  # sink estável no lugar do dispositivo físico:
+  pactl load-module module-null-sink sink_name=test.hw.sink \
+    sink_properties=device.description="TestHW"
+'
+```
+
+> `fusermount3: failed to access mountpoint /run/user/1000/gvfs` e
+> `A connection to the bus can't be made` são ruído do `dbus-run-session`/GVFS,
+> não do PipeWire.
+
+## Topologia validada
+
+Canal virtual = nó `adapter` com `factory.name=support.null-audio-sink`:
+
+| Propriedade | Valor |
+| :--- | :--- |
+| `factory.name` | `support.null-audio-sink` |
+| `media.class` | `Audio/Sink` |
+| `node.name` | `soberano.channel.<id>` |
+| `node.description` | `Soberano — <nome>` |
+| `node.virtual` | `true` |
+| `node.always-process` | `true` |
+| `node.driver` | `false` |
+| `node.group` | `soberano-audiod` |
+| `node.force-rate` | `48000` |
+| `audio.channels` / `audio.position` | `2` / `FL,FR` |
+| `monitor.channel-volumes` | `true` |
+| `object.linger` | `false` |
+| `priority.session` | `5` |
+
+Rota canal → hardware por **links nativos** (`link-factory`), porta de saída
+`monitor_FL`/`monitor_FR` do canal → `playback_FL`/`playback_FR` do sink alvo.
+Os proxies dos nós e dos links ficam vivos no cliente; `object.linger=false`
+garante que tudo some quando o cliente/daemon morre.
+
+Evidência (PipeWire isolado + daemon real):
+
+```
+$ pw-dump | jq -r '.[] | select(.type=="PipeWire:Interface:Node")
+    | [.id, .info.props["media.class"], .info.props["node.name"],
+       .info.props["factory.name"]] | @tsv'
+...
+58  Audio/Sink  soberano.channel.mix  support.null-audio-sink
+64  Audio/Sink  test.hw.sink          support.null-audio-sink
+
+$ pw-dump | jq -r '.[] | select(.type=="PipeWire:Interface:Link")
+    | [.id, .info["output-node-id"], .info["input-node-id"], .info.state] | @tsv'
+69  58  64  active
+70  58  64  active
+```
+
+Volume/mute: `Props` SPA no nó (`SPA_PROP_channelVolumes` com array Float
+`[v, v]` e `SPA_PROP_mute`), com `v = ratio³` (ratio 0–1.5) e leitura via
+`subscribe_params`/`enum_params` + `PodDeserializer`. `monitor.channel-volumes=true`
+faz o volume do canal valer na saída do monitor.
+
+Mover app: metadata `default`, chave `target.node` no subject do nó do stream
+(`set_property(stream_id, "target.node", None, Some(target_id))`). Para devolver
+ao padrão: `set_property(stream_id, "target.node", None, None)`. Funciona para
+streams novos e vivos; testado com `pw-play` (stream de saída).
+
+## Decisão A vs B
+
+| | A — links `link-factory` | B — `module-loopback` |
+| :--- | :--- | :--- |
+| Adiciona nó/processamento | não | sim (loopback + clock) |
+| Volume/mute do canal | `Props` direto no nó | precisa coordenar loopback |
+| Controle da rota | 1 link por par de portas, removível | módulo global, mais difícil de reconciliar |
+| Latência | sem bloco extra (medido abaixo) | adiciona buffers do loopback |
+| **Decisão** | **escolhida** | descartada para o MVP |
+
+## Latência extra da rota (medida)
+
+Método: burst de 1 kHz (0,25 s, 48 kHz estéreo, 0,5 s de silêncio antes) tocado
+com `pw-play --target=<direto|soberano.channel.mix>` e capturado no monitor do
+sink com `pw-record --target=test.hw.sink -P stream.capture.sink=true`, 10 pares
+alternando a ordem; comparação do onset (primeiro sample > 0,01) entre rota
+direta e rota via canal.
+
+```
+run  1: direct=  990.9ms chan=  980.2ms delta= -10.7ms
+run  2: direct=  980.2ms chan=  980.2ms delta=  +0.0ms
+run  3: direct=  980.2ms chan=  980.2ms delta=  +0.0ms
+run  4: direct=  980.2ms chan=  980.2ms delta=  +0.0ms
+run  5: direct=  980.2ms chan=  980.2ms delta=  +0.0ms
+run  6: direct=  980.2ms chan=  980.2ms delta=  +0.0ms
+run  7: direct=  980.2ms chan=  980.2ms delta=  +0.0ms
+run  8: direct=  980.2ms chan=  990.9ms delta= +10.7ms
+run  9: direct=  980.2ms chan=  980.2ms delta=  +0.0ms
+run 10: direct=  980.2ms chan=  980.2ms delta=  +0.0ms
+extra latency channel route: median=+0.0 ms  min=-10.7  max=+10.7  n=10
+```
+
+**Resultado:** a rota nativa não adiciona latência mensurável além da
+quantização de bloco; os deltas são 0 ou ±1 quantum (512 frames / 48 kHz =
+**10,67 ms**). O jitter de ±1 bloco vem do agendamento entre os dois streams
+(`pw-play` e `pw-record`), não da rota.
+
+## Limpeza em crash / shutdown
+
+- `object.linger=false` nos nós e links: ao matar o daemon com `SIGTERM`
+  (ou `SIGKILL`), `pw-dump` mostra **0** nós `soberano.channel.*` e **0** links
+  órfãos; os streams voltam ao sink padrão.
+- No `SIGTERM` o daemon ainda restaura o sink padrão físico se a cena ativa
+  estava em `default_sink_mode = "channel"`, salva `state.json` atomicamente e
+  fecha o socket IPC.
+- O `probe` inicial em Rust (base do backend) tinha segfault no shutdown ao
+  destruir os proxies depois de `mainloop.run()`; a solução foi não derrubar o
+  grafo `Rc` no fim da thread (`std::mem::forget(state)` / `forget(attached)`,
+  sem esquecer o `reg_listener`). O processo termina em seguida e o PipeWire
+  remove os objetos do cliente.
+
+## Achados operacionais
+
+1. **WirePlumber reseta o volume de nó novo.** Logo após o global do nó
+   `soberano.channel.*` aparecer, o WirePlumber aplica o volume padrão (100%)
+   por cima do `Props` enviado na criação. O backend tenta aplicar o volume no
+   global e de novo quando a primeira porta do nó chega; o coordenador mantém
+   uma janela curta (`recent_channels`, 2 s) que reaplica o volume/mute da cena
+   se o nó divergir. Depois dessa janela o daemon não briga com ajustes
+   externos.
+2. **`auto_null` some quando surge um sink.** O sink de fallback do WirePlumber
+   pode desaparecer quando o primeiro sink real/teste é criado; os testes de
+   integração usam um `module-null-sink` estável (`test.hw.sink`) como sink
+   físico de mentira.
+3. **`pw-record --target=<sink>` sem `-P stream.capture.sink=true`** grava do
+   microfone padrão, não do monitor do sink. Para capturar o monitor é preciso
+   a propriedade `stream.capture.sink=true` (ou `parec -d <sink>.monitor`,
+   que não funcionou de forma confiável neste ambiente).
+4. **`adapter` + `support.null-audio-sink`** funciona no PipeWire 1.6.12 sem
+   `module-null-sink`; a criação via `core.create_object::<Node>("adapter", props)`
+   é assíncrona — o nó interno e as portas só aparecem em globals subsequentes.
+5. **`Props` antes do nó existir é descartado**; por isso o coordenador aplica
+   o volume/mute da cena depois que o nó aparece no snapshot, e não confia
+   apenas no `set_param` da criação.
+6. **`target.node` em metadata `default`** funciona para mover `pw-play`/
+   streams de saída; `pactl move-sink-input` não foi necessário e não é usado
+   pelo backend nativo.
+7. **`module-filter-chain`/`module-parametric-equalizer`** existem no PipeWire
+   1.6.12; ficam para a Fase 4 (EQ), sem impacto no MVP.
+
+## Critérios de aceite do spike
+
+| Critério | Resultado |
+| :--- | :--- |
+| Tom roteado por canal virtual com volume/mute | OK (`pw-play` no canal; `wpctl get-volume` reflete 0.50/0.80 e mute) |
+| App movido nativamente | OK (metadata `default`/`target.node`; `streams.list` mostra canal/target) |
+| Limpeza automática em crash | OK (`object.linger=false`; 0 nós/links após `SIGTERM`) |
+| Decisão A vs B documentada | OK (A; latência extra medida: mediana 0 ms, ±1 quantum) |
