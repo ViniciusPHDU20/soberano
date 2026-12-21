@@ -10,7 +10,7 @@
 
 use super::{
     encode_default_name, parse_default_name, AudioBackend, BackendError, BackendEvent,
-    BackendLink, BackendNode, BackendPort, BackendSnapshot, ChannelSpec, DefaultKind,
+    BackendLink, BackendNode, BackendPort, BackendSnapshot, ChannelSpec, DefaultKind, MicSpec,
 };
 use crate::model::{CHANNEL_NODE_PREFIX, NODE_GROUP, NULL_SINK_FACTORY};
 use async_trait::async_trait;
@@ -46,6 +46,14 @@ enum PwCmd {
         reply: Reply<()>,
     },
     DestroyChannel {
+        node_name: String,
+        reply: Reply<()>,
+    },
+    CreateMic {
+        spec: MicSpec,
+        reply: Reply<()>,
+    },
+    DestroyMic {
         node_name: String,
         reply: Reply<()>,
     },
@@ -241,6 +249,31 @@ fn build_snapshot(st: &PwState) -> BackendSnapshot {
     }
 }
 
+/// Virtual microphone source: `Audio/Source/Virtual` + `monitor.passthrough=true` gives the
+/// node `input_FL/FR` (fed by links from the physical source) and `capture_FL/FR` outputs
+/// that recording apps consume. Validated in the isolated PipeWire spike (1.6.12).
+fn create_mic_props(spec: &MicSpec) -> pw::properties::PropertiesBox {
+    pw::properties::properties! {
+        "factory.name" => NULL_SINK_FACTORY,
+        "media.class" => "Audio/Source/Virtual",
+        "node.name" => spec.node_name(),
+        "node.description" => format!("Soberano — {}", spec.name),
+        "node.virtual" => "true",
+        "node.always-process" => "true",
+        "node.driver" => "false",
+        "node.group" => NODE_GROUP,
+        "node.force-rate" => spec.sample_rate.to_string(),
+        "audio.channels" => "2",
+        "audio.position" => "FL,FR",
+        "monitor.passthrough" => "true",
+        // *Makes the capture (monitor) outputs follow the node's channelVolumes/mute;
+        //  without it the virtual mic always passes full-level audio.*
+        "monitor.channel-volumes" => "true",
+        "object.linger" => "false",
+        "priority.session" => "5",
+    }
+}
+
 fn create_adapter_props(spec: &ChannelSpec) -> pw::properties::PropertiesBox {
     pw::properties::properties! {
         "factory.name" => NULL_SINK_FACTORY,
@@ -258,6 +291,48 @@ fn create_adapter_props(spec: &ChannelSpec) -> pw::properties::PropertiesBox {
         "object.linger" => "false",
         "priority.session" => "5",
     }
+}
+
+/// Drop a managed adapter proxy (channel or mic) and any managed links attached to its ports.
+/// Dropping the proxy destroys the remote node (object.linger=false); PipeWire also tears
+/// down the node's links server-side, so we only need to forget our local proxies.
+fn destroy_managed_node(
+    st_rc: &Rc<RefCell<PwState>>,
+    node_name: &str,
+    mic: bool,
+) -> Result<(), String> {
+    let node_id = {
+        let st = st_rc.borrow();
+        st.nodes
+            .values()
+            .find(|(_, _, n)| {
+                if mic {
+                    n.is_mic() && n.node_name == node_name
+                } else {
+                    n.is_channel() && n.node_name == node_name
+                }
+            })
+            .map(|(_, _, n)| n.id)
+    };
+    let mut st = st_rc.borrow_mut();
+    st.pending_initial_props.remove(node_name);
+    let Some(idx) = st.managed_nodes.iter().position(|m| m.name == node_name) else {
+        return Ok(());
+    };
+    if let Some(nid) = node_id {
+        let port_ids: Vec<u32> = st
+            .ports
+            .values()
+            .filter(|(_, _, p)| p.node_id == nid)
+            .map(|(_, _, p)| p.id)
+            .collect();
+        st.managed_links.retain(|l| {
+            !port_ids.contains(&l.output_port) && !port_ids.contains(&l.input_port)
+        });
+    }
+    st.managed_nodes.remove(idx);
+    st.emit_changed();
+    Ok(())
 }
 
 fn handle_cmd(st_rc: &Rc<RefCell<PwState>>, cmd: PwCmd) {
@@ -311,35 +386,53 @@ fn handle_cmd(st_rc: &Rc<RefCell<PwState>>, cmd: PwCmd) {
             let _ = reply.send(res);
         }
         PwCmd::DestroyChannel { node_name, reply } => {
+            let res = destroy_managed_node(st_rc, &node_name, false);
+            let _ = reply.send(res);
+        }
+        PwCmd::CreateMic { spec, reply } => {
+            let node_name = spec.node_name();
             let res = (|| -> Result<(), String> {
-                let node_id = {
+                {
                     let st = st_rc.borrow();
-                    st.nodes
-                        .values()
-                        .find(|(_, _, n)| n.is_channel() && n.node_name == node_name)
-                        .map(|(_, _, n)| n.id)
-                };
-                let mut st = st_rc.borrow_mut();
-                st.pending_initial_props.remove(&node_name);
-                let Some(idx) = st.managed_nodes.iter().position(|m| m.name == node_name) else {
-                    return Ok(());
-                };
-                // Drop managed links attached to this node's ports first, then the node proxy.
-                if let Some(nid) = node_id {
-                    let port_ids: Vec<u32> = st
-                        .ports
-                        .values()
-                        .filter(|(_, _, p)| p.node_id == nid)
-                        .map(|(_, _, p)| p.id)
-                        .collect();
-                    st.managed_links.retain(|l| {
-                        !port_ids.contains(&l.output_port) && !port_ids.contains(&l.input_port)
-                    });
+                    if st.managed_nodes.iter().any(|m| m.name == node_name)
+                        || st
+                            .nodes
+                            .values()
+                            .any(|(_, _, n)| n.is_mic() && n.node_name == node_name)
+                    {
+                        return Ok(());
+                    }
                 }
-                st.managed_nodes.remove(idx);
-                st.emit_changed();
+                let core = st_rc.borrow().core.clone();
+                let props = create_mic_props(&spec);
+                let proxy = core
+                    .create_object::<Node>("adapter", &props)
+                    .map_err(|e| format!("create mic adapter node: {e}"))?;
+                let cubic = spec.volume.clamp(0.0, 1.5).powi(3);
+                set_props(&proxy, Some(cubic), Some(spec.mute));
+                let listener = proxy.add_listener_local().info(|_| {}).register();
+                let proxy_listener = proxy
+                    .upcast_ref()
+                    .add_listener_local()
+                    .bound(|_id| {})
+                    .register();
+                {
+                    let mut st = st_rc.borrow_mut();
+                    st.pending_initial_props.insert(node_name.clone(), (cubic, spec.mute));
+                    st.managed_nodes.push(ManagedNode {
+                        _proxy: proxy,
+                        _listener: listener,
+                        _proxy_listener: proxy_listener,
+                        name: node_name.clone(),
+                    });
+                    st.emit_changed();
+                }
                 Ok(())
             })();
+            let _ = reply.send(res);
+        }
+        PwCmd::DestroyMic { node_name, reply } => {
+            let res = destroy_managed_node(st_rc, &node_name, true);
             let _ = reply.send(res);
         }
         PwCmd::SetVolume {
@@ -1039,6 +1132,16 @@ impl AudioBackend for PipeWireBackend {
     async fn destroy_channel(&self, node_name: &str) -> Result<(), BackendError> {
         let node_name = node_name.to_string();
         self.request(|reply| PwCmd::DestroyChannel { node_name, reply })
+            .await
+    }
+
+    async fn create_mic(&self, spec: MicSpec) -> Result<(), BackendError> {
+        self.request(|reply| PwCmd::CreateMic { spec, reply }).await
+    }
+
+    async fn destroy_mic(&self, node_name: &str) -> Result<(), BackendError> {
+        let node_name = node_name.to_string();
+        self.request(|reply| PwCmd::DestroyMic { node_name, reply })
             .await
     }
 

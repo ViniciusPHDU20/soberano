@@ -11,26 +11,37 @@ não toca samples, não cria engine RT e não substitui o WirePlumber.
 > (topologia `adapter`/`support.null-audio-sink`, regras de app, reconciliação);
 > a implementação é original. Veja `PLAN.md` e `docs/spike-notes.md`.
 
-## Estado (MVP — Fases 0–2)
+## Estado (Fases 0–3)
 
 - Daemon nativo PipeWire: registro, metadados `default`, `Props` (volume/mute),
   nós virtuais `adapter` + `support.null-audio-sink`, links nativos
-  `link-factory`, reconciliação de canais/rotas/streams/defaults.
+  `link-factory`, reconciliação de canais/rotas/streams/defaults/mics/perfis.
 - Canais virtuais de saída (`soberano.channel.<id>`) roteados ao sink físico
   (`target = "auto"` segue o sink padrão; um `node.name` fixa o destino).
-- Mixer por app: lista streams vivos, atribui a um canal, volume/mute por
-  stream, regras persistentes na cena (binário/nome/glob), respeito a movimento
-  manual feito fora do daemon (`wpctl` etc.; o daemon não briga com o usuário).
+- Microfones virtuais (`soberano.mic.<id>`, `Audio/Source/Virtual` +
+  `monitor.passthrough=true`): fonte física padrão (`auto`), fonte fixa ou canal,
+  mix de fontes extras (`mix`), volume/mute cúbicos efetivos no capture
+  (`monitor.channel-volumes=true`), múltiplos mics por cena.
+- Perfis automáticos por par (sink físico, source física) padrão: globs
+  case-insensitive em `sink`/`source`, prioridade, persistidos em `config.toml`;
+  troca de default/hotplug carrega a cena correspondente e emite `profile.applied`.
+- Regras de app com glob, `priority`, `enabled`; override manual persistente
+  (movimento fora do daemon ou `app override`); opção opt-in de lembrar o último
+  canal por app (`general.remember_last_channel`).
 - Cenas TOML (`scene.list/load/save/delete/duplicate`), modo de sink padrão
   `hardware` (fail-safe) ou `channel` (opt-in por cena), estado atômico.
 - IPC JSON-RPC 2.0 newline-delimited em `$XDG_RUNTIME_DIR/soberano-audiod.sock`
-  (`0600`, checagem de `SO_PEERCRED`) com stream de eventos `state.changed`.
-- CLI completa (humana e `--json`), `watch` de eventos.
+  (`0600`, checagem de `SO_PEERCRED`) com stream de eventos `state.changed`
+  enriquecido (`changes`, `scene_name`, `default_sink`, `default_source`,
+  `timestamp_ms`) e `profile.applied`.
+- CLI completa (humana e `--json`), `watch --json` de eventos.
 - GUI GTK4 (`soberano-audio`): header com status/saída padrão/cena/salvar/
   iniciar daemon, aba Saída (canais + apps) e aba Cenas; tema ativo do Soberano.
+  (Mic/perfis/override da Fase 3 são controlados por CLI/IPC; a aba Microfone
+  da GUI fica para o polimento da Fase 4.)
 - Backend `FakeBackend` em memória para testes do daemon sem PipeWire.
-- Testes: unitários, integração do daemon via socket real + fake (11) e
-  integração PipeWire real (`#[ignore]`, roda em PipeWire isolado).
+- Testes: 17 unitários, 20 integrações do daemon via socket real + fake e 2
+  integrações PipeWire real (`#[ignore]`, rodam em PipeWire isolado).
 
 ### Consumo e latência (2026-12-21)
 
@@ -49,8 +60,43 @@ não toca samples, não cria engine RT e não substitui o WirePlumber.
 - **Criação de canal**: `wait_for_channel_node` faz polling de 2 ms nos
   primeiros 40 ms (nó aparece no próximo ciclo do registry) e só depois 20 ms.
 
-Fora do MVP (Fase 3+): canais de entrada/microfone virtual, perfis automáticos
-por dispositivo, EQ/medidores (módulos nativos do PipeWire), DSP próprio.
+### Fase 3 — microfone virtual, perfis e regras (2026-12-21)
+
+- **Microfone virtual:** `adapter` + `support.null-audio-sink` com
+  `media.class=Audio/Source/Virtual` e `monitor.passthrough=true` expõe
+  `input_FL/FR` (alimentação por links) e `capture_FL/FR` (`port.monitor=true`,
+  consumido por apps de captura). `node.name=soberano.mic.<id>`,
+  `node.group=soberano-audiod`, `node.force-rate`, `object.linger=false`.
+- **Volume/mute do mic:** `monitor.channel-volumes=true` faz os outputs de
+  captura seguirem `channelVolumes`/`mute` (sem isso o passthrough saía sempre
+  em nível cheio). Ratio `0–1.5`, curva cúbica; em volume `0.8` um tom de pico
+  `12000` foi capturado com pico `6144` (`12000 × 0.8³`); mute → pico `0`.
+- **Roteamento/mix:** o coordenador liga `capture_*` de fontes físicas ou
+  `monitor_*` de canais (`soberano.channel.<id>`) aos `input_*` do mic; fonte
+  mono faz fan-out para FL/FR; várias fontes ligadas ao mesmo input são somadas
+  pelo PipeWire (`mix`). Links obsoletos são removidos na troca/hotplug; o nó
+  virtual permanece disponível sem fonte (`linked=false`).
+- **Perfis:** `[[profiles]]` em `config.toml` (`scene`, `sink`/`source` globs,
+  `priority`). A primeira reconciliação só registra o âncora (não sobrescreve a
+  cena restaurada); mudanças de default físico disparam a cena mais prioritária
+  que casar. Funciona também em `default_sink_mode = "channel"` (usa o hardware
+  alvo do canal default) e faz fallback para a fonte física de maior prioridade
+  quando a default some.
+- **Regras/override:** `match_app` escolhe a regra habilitada de maior
+  `priority` (empate pela ordem da cena). Movimento manual do stream vira
+  override persistente (`state.json: app_overrides`, inclusive `"default"` para
+  hardware); `app.assign` explícito limpa o override; `remember_last_channel`
+  reutiliza o último canal em streams novos quando não há regra/override.
+- **Eventos:** `state.changed` traz `changes` (ex.: `channels`, `mics`,
+  `overrides`, `profiles`, `devices`, `streams`, `default_sink`), `scene_name`,
+  defaults atuais e `timestamp_ms`; troca de perfil emite `profile.applied`.
+- **Testes:** FakeBackend cobre criação/hotplug/mono/mix de mic, perfis por
+  sink/source com unplug/replug, prioridade/override/lembrar último canal e
+  suspend/resume; PipeWire isolado cobre canal e mic (captura real, volume,
+  mix de canal, mute e destruição).
+
+Fora do escopo (Fase 4): EQ 3 bandas, medidores peak/RMS, delay/sync, mute
+groups, balanço L/R, DSP próprio.
 
 ## Arquitetura
 
@@ -61,7 +107,7 @@ CLI / GUI GTK4 / watch
 ┌───────────────────────────────────────────────────────────┐
 │ soberano-audiod (tokio)                                   │
 │  ipc.rs ──► Coordinator (único escritor)                  │
-│              ├─ model.rs (Config, Scene, AppRule, canais) │
+│              ├─ model.rs (Config, Scene, AppRule, canais/mics/perfis) │
 │              ├─ store.rs (TOML + state.json atômico)      │
 │              └─ backend::AudioBackend                     │
 │                    ├─ FakeBackend (testes)                │
@@ -77,22 +123,25 @@ CLI / GUI GTK4 / watch
 - **Um único escritor:** o `Coordinator` valida RPCs, muta a cena ativa, chama
   o backend e reconcilia o grafo (canais, links, streams, default). Nenhum
   lock atravessa `await`.
-- **Fail-safe:** `object.linger=false` em nós e links; se o daemon cair, os
-  canais somem e os apps voltam ao sink padrão do WirePlumber. Por default o
-  sink padrão continua sendo o hardware (`default_sink_mode = "hardware"`).
+- **Fail-safe:** `object.linger=false` em nós e links; se o daemon cair, canais
+  e mics virtuais somem e os apps voltam ao sink/fonte padrão do WirePlumber.
+  Por default o sink padrão continua sendo o hardware
+  (`default_sink_mode = "hardware"`).
 - **Thread PipeWire:** o backend usa `pipewire` 0.10 (`MainLoopRc`, `CoreRc`,
   `RegistryRc`) e recebe comandos por um canal próprio; snapshots e eventos
   (`Changed`) vão para o tokio por canais `std`/`tokio`.
-- **Reconciliação:** a cada comando/evento o coordenador reavalia canais
-  faltantes, links, regras de app e default; há debounce de 50 ms e retry de
-  250 ms para operações pendentes (TTL de 3 s).
+- **Reconciliação:** a cada comando/evento o coordenador reavalia canais/mics
+  faltantes ou órfãos, links (rotas de canais e alimentação/mix de mics), regras
+  de app/overrides, defaults e perfis; há debounce de 50 ms e retry de 250 ms
+  para operações pendentes (TTL de 3 s).
 - **Volume:** ratios 0–1.5; `SPA_PROP_channelVolumes` recebe `ratio³` em array
   Float `[v, v]`; mute em `SPA_PROP_mute`. Leitura por `subscribe_params` +
-  `enum_params` + `PodDeserializer`.
+  `enum_params` + `PodDeserializer`. Canais e mics usam
+  `monitor.channel-volumes=true` para o volume/mute valer no monitor/capture.
 - **Apps:** metadata `default`, chave `target.node` no subject do stream.
-  Regras casam `match_binary`/`match_name` (glob suportado) e são aplicadas a
-  streams novos; movimento manual é detectado e respeitado até um novo
-  `app.assign`.
+  Regras casam `match_binary`/`match_name` (glob suportado) com `priority` e
+  `enabled`; movimento manual vira override persistente por app e é respeitado
+  até um `app.assign`/`app.clear-override`.
 
 Detalhes de topologia, latência e achados do spike: `docs/spike-notes.md`.
 
@@ -127,10 +176,24 @@ soberano-audio channel create midia --name "Mídia" --volume 80
 soberano-audio channel set-volume midia 80      # 80, 80% ou 0.8; máx. 150%
 soberano-audio channel set-mute midia on        # on|off|toggle
 soberano-audio channel set-target midia auto    # ou node.name do sink
-soberano-audio app assign firefox midia         # binário/nome/glob, ou --stream <id>
+soberano-audio app assign firefox midia         # binário/nome/glob, ou --stream <id>; --priority N
+soberano-audio app override firefox midia       # override manual persistente (ou `default`)
+soberano-audio app clear-override firefox
 soberano-audio app unassign firefox
 soberano-audio app set-volume <stream-id> 60
 soberano-audio app set-mute <stream-id> on
+soberano-audio mic list
+soberano-audio mic create call --name "Chamada" --source auto --mix soberano.channel.mix
+soberano-audio mic update mic --mix soberano.channel.mix --volume 90
+soberano-audio mic update mic --clear-mix
+soberano-audio mic set-source mic auto          # ou node.name físico / canal
+soberano-audio mic set-volume mic 80
+soberano-audio mic set-mute mic toggle
+soberano-audio mic remove call
+soberano-audio profile list
+soberano-audio profile add fone --sink "*usb*" --priority 10
+soberano-audio profile add hdmi --sink "*hdmi*" --source "*fifine*" --priority 5
+soberano-audio profile remove 0
 soberano-audio default set-sink alsa_output.pci-0000_01_00.1.hdmi-stereo
 soberano-audio default set-source alsa_input.usb-...
 soberano-audio scene list
@@ -139,6 +202,7 @@ soberano-audio scene load default
 soberano-audio scene duplicate default backup
 soberano-audio scene delete backup
 soberano-audio watch                             # eventos state.changed
+soberano-audio watch --json                      # eventos crus para Wayle/scripts
 soberano-audiod-rs daemon                       # usado pelo systemd
 ```
 
@@ -159,15 +223,20 @@ soberano-audiod-rs --socket /tmp/audio/run/soberano-audiod.sock status
 
 - Config: `~/.config/soberano/audio/config.toml` (exemplo em
   `config.example.toml`): `general.default_scene`, `restore_last_scene`,
-  `autosave_scene`, `default_sink_mode`, `sample_rate`, e `ui.window_width/height`.
+  `autosave_scene`, `default_sink_mode`, `sample_rate`,
+  `remember_last_channel`, `ui.window_width/height` e `[[profiles]]` (`scene`,
+  `sink`, `source`, `priority`).
 - Cenas: `~/.config/soberano/audio/scenes/<id>.toml` (exemplo em
   `scenes/default.toml`); o nome do arquivo deve casar com `id`.
   `[[channels]]` define `id`, `name`, `target`, `volume`, `mute`;
-  `[[apps]]` define `match_binary`/`match_name`/`channel`. Uma cena pode
+  `[[mics]]` define `id`, `name`, `source` (`auto`, node.name físico ou canal),
+  `mix` (fontes extras somadas), `volume`, `mute`; `[[apps]]` define
+  `match_binary`/`match_name`/`channel`/`priority`/`enabled`. Uma cena pode
   escolher `default_sink_mode = "channel"` e `default_channel = "<id>"`.
 - Estado: `~/.local/state/soberano/audio/state.json` (escrita atômica
-  tmp+fsync+rename): `active_scene`, `last_hardware_sink` e o último
-  `volume`/`mute`/`target` por canal.
+  tmp+fsync+rename): `active_scene`, `last_hardware_sink`, o último
+  `volume`/`mute`/`target` por canal, `app_overrides` (pins manuais por app,
+  incluindo `"default"`) e `app_last_channel` (memória opt-in).
 - O `install.sh` instala `config.toml` e `scenes/default.toml` se ausentes
   (nunca sobrescreve).
 
@@ -179,10 +248,14 @@ Resposta: `{"jsonrpc":"2.0","id":1,"result":...}` ou
 `{"jsonrpc":"2.0","id":1,"error":{"code":...,"message":...}}`.
 
 Métodos: `status.get`, `devices.list`, `streams.list`, `snapshot.get` (status +
-devices + streams + scenes numa chamada), `channel.{list,create,update,remove,
-set_volume,set_mute,set_target}`, `app.{assign,unassign,set_volume,set_mute}`,
+devices + streams + scenes + mics numa chamada), `channel.{list,create,update,
+remove,set_volume,set_mute,set_target}`, `mic.{list,create,update,remove,
+set_volume,set_mute,set_source,set_mix}`, `profile.{list,add,remove}`,
+`app.{assign,override,clear_override,unassign,set_volume,set_mute}`,
 `default.set`, `scene.{list,load,save,delete,duplicate}`, `events.subscribe`
-(stream de notificações `state.changed` com `revision` e `active_scene`).
+(stream de notificações `state.changed` com `revision`, `active_scene`,
+`changes`, `scene_name`, `default_sink`, `default_source`, `timestamp_ms`, além
+de `profile.applied`).
 
 ## GUI GTK4
 
@@ -202,18 +275,19 @@ estrutura muda (faders atualizam no lugar para não interromper o arrasto).
 ## Testes
 
 ```bash
-cargo test --lib                    # 14 unitários (modelo, store, volume, glob, guarda do fader, assinatura de devices)
-cargo test --test daemon_fake       # 11 integrações: Coordinator + IPC + FakeBackend (inclui snapshot.get)
+cargo test --lib                    # 17 unitários (modelo, store, volume, glob, perfis, mics, guarda do fader, devices)
+cargo test --test daemon_fake       # 20 integrações: Coordinator + IPC + FakeBackend (mics, perfis, regras/override, hotplug/suspend, eventos)
 cargo clippy --all-targets          # limpo
-./scripts/pw-isolated-test.sh       # teste #[ignore] em PipeWire/WirePlumber isolado
+./scripts/pw-isolated-test.sh       # 2 testes #[ignore] em PipeWire/WirePlumber isolado (canal + mic virtual)
 ```
 
 `scripts/pw-isolated-test.sh` sobe um PipeWire + WirePlumber + pipewire-pulse
 próprios em `/tmp/soberano-audiod-pw-$$` (nunca toca a sessão viva), cria um
 `module-null-sink` estável como hardware de mentira e roda
-`cargo test --test pipewire_integration -- --ignored --nocapture`. O teste cria
-um canal, confere portas, cria os links de rota, ajusta volume/mute via `Props`
-e destrói o canal conferindo que nó e links sumiram.
+`cargo test --test pipewire_integration -- --ignored --nocapture`. Os testes
+criam um canal (portas, links de rota, volume/mute via `Props`, destroy) e um
+mic virtual (portas `input_*`/`capture_*`, links de alimentação, captura real de
+um tom 1 kHz via `pw-record`, mix de canal nos mesmos inputs, mute e destroy).
 
 ## Integração no stack
 

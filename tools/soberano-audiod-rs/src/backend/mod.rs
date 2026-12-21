@@ -5,7 +5,7 @@
 pub mod fake;
 pub mod pipewire;
 
-use crate::model::{CHANNEL_NODE_PREFIX, NULL_SINK_FACTORY};
+use crate::model::{CHANNEL_NODE_PREFIX, MIC_NODE_PREFIX, NULL_SINK_FACTORY};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -77,6 +77,19 @@ impl BackendNode {
             None
         }
     }
+    /// Virtual microphone source created by this daemon (`Audio/Source/Virtual`).
+    pub fn is_mic(&self) -> bool {
+        self.node_name.starts_with(MIC_NODE_PREFIX)
+            && self.media_class == "Audio/Source/Virtual"
+            && self.factory_name.as_deref() == Some(NULL_SINK_FACTORY)
+    }
+    pub fn mic_id(&self) -> Option<&str> {
+        if self.is_mic() {
+            self.node_name.strip_prefix(MIC_NODE_PREFIX)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -127,6 +140,12 @@ impl BackendSnapshot {
             .iter()
             .find(|n| n.is_channel() && n.node_name == name)
     }
+    pub fn mic_node(&self, mic_id: &str) -> Option<&BackendNode> {
+        let name = format!("{MIC_NODE_PREFIX}{mic_id}");
+        self.nodes
+            .iter()
+            .find(|n| n.is_mic() && n.node_name == name)
+    }
     pub fn ports_of(&self, node_id: u32) -> impl Iterator<Item = &BackendPort> {
         self.ports.iter().filter(move |p| p.node_id == node_id)
     }
@@ -144,6 +163,21 @@ pub struct ChannelSpec {
 impl ChannelSpec {
     pub fn node_name(&self) -> String {
         format!("{CHANNEL_NODE_PREFIX}{}", self.id)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MicSpec {
+    pub id: String,
+    pub name: String,
+    pub volume: f32,
+    pub mute: bool,
+    pub sample_rate: u32,
+}
+
+impl MicSpec {
+    pub fn node_name(&self) -> String {
+        format!("{MIC_NODE_PREFIX}{}", self.id)
     }
 }
 
@@ -170,6 +204,8 @@ pub trait AudioBackend: Send + Sync {
     async fn snapshot(&self) -> Result<BackendSnapshot, BackendError>;
     async fn create_channel(&self, spec: ChannelSpec) -> Result<(), BackendError>;
     async fn destroy_channel(&self, node_name: &str) -> Result<(), BackendError>;
+    async fn create_mic(&self, spec: MicSpec) -> Result<(), BackendError>;
+    async fn destroy_mic(&self, node_name: &str) -> Result<(), BackendError>;
     async fn set_volume(&self, node_id: u32, ratio: f32) -> Result<(), BackendError>;
     async fn set_mute(&self, node_id: u32, mute: bool) -> Result<(), BackendError>;
     async fn set_default(&self, kind: DefaultKind, node_name: &str) -> Result<(), BackendError>;

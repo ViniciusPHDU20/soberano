@@ -15,7 +15,24 @@ autosave_scene = false
 default_sink_mode = "hardware"
 # Taxa forçada nos nós virtuais (node.force-rate). O stack Soberano roda 48 kHz.
 sample_rate = 48000
+# Se true, lembra o último canal de cada app e o reutiliza em streams novos
+# quando não há regra/override manual (opt-in).
+remember_last_channel = false
 
 [ui]
 window_width = 980
 window_height = 640
+
+# Perfis automáticos (Fase 3): quando o par (sink físico, source física) padrão muda
+# e casa com os globs, a cena indicada é carregada. `priority` maior vence; `sink`
+# e `source` são opcionais (pelo menos um), globs case-insensitive.
+# [[profiles]]
+# scene = "fone"
+# sink = "*usb*"
+# priority = 10
+#
+# [[profiles]]
+# scene = "hdmi"
+# sink = "alsa_output.pci-*hdmi*"
+# source = "*fifine*"
+# priority = 5

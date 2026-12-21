@@ -252,6 +252,54 @@ enable --now soberano-audiod.service`).
      janela (o teste headless via broadway só verificava o processo). Corrigido
      com `window.present()`.
 - **Rollback**: `systemctl --user disable --now soberano-audiod.service` +
-  `pkill -x soberano-audiod-rs`; o sink padrão original está registrado em
+  `pkill -f '(^|/)soberano-audiod(-rs)?([[:space:]]|$)'`; o sink padrão original está registrado em
   `/tmp/opencode/live-audio-backup.txt` (e o serviço restaura o hardware ao
   parar).
+
+## Spike do microfone virtual e Fase 3 (2026-12-21)
+
+- **Topologia validada em PipeWire 1.6.12 isolado:** `adapter` +
+  `factory.name=support.null-audio-sink`, `media.class=Audio/Source/Virtual`,
+  `node.name=soberano.mic.<id>`, `node.virtual=true`,
+  `node.always-process=true`, `node.driver=false`,
+  `node.group=soberano-audiod`, `node.force-rate=48000`, `audio.channels=2`,
+  `audio.position=FL,FR`, `monitor.passthrough=true`, `object.linger=false`,
+  `priority.session=5`. O nó expõe `input_FL/FR` (direction `in`) e
+  `capture_FL/FR` (direction `out`, `port.monitor=true`); apps gravam das portas
+  `capture_*`. (No `pw-cli` não-interativo o nó só sobrevive enquanto o cliente
+  está vivo; `object.linger=false` derruba o nó ao sair, como esperado.)
+- **Portas e links:** `create-link` usa IDs numéricos de nó e porta (não nomes);
+  ligar `capture_FL/FR` de uma fonte física (ou `monitor_FL/FR` de um canal) a
+  `input_FL/FR` do mic ativa o transporte. Fonte mono (uma porta `capture_MONO`)
+  faz fan-out para `input_FL` e `input_FR`.
+- **Volume/mute efetivos:** sem `monitor.channel-volumes=true` o passthrough
+  saía sempre em nível cheio e ignorava `channelVolumes`/`mute`. Com a prop,
+  volume `0.8` (`ratio³ = 0.512`) sobre tom de pico `12000` capturou pico
+  `6144`; mute capturou `0`. O backend Rust usa o mesmo `Node::set_param`
+  (`SPA_PROP_channelVolumes`/`SPA_PROP_mute`) dos canais.
+- **Mix de fontes:** várias portas de saída ligadas ao mesmo `input_FL/FR`
+  são somadas pelo PipeWire. Validado no teste de integração: além do monitor
+  do sink de teste, o monitor de um canal `soberano.channel.auxmix` foi ligado
+  aos mesmos inputs do mic; tom tocado só no canal saiu no mic com pico `6144`.
+  O coordenador resolve `source`/`mix` para fonte física (`Audio/Source`) ou
+  canal (`Audio/Sink`, usando `monitor_*`), deduplica por id e reconcilia links
+  obsoletos em troca/hotplug.
+- **Achado do fake/isolado:** `support.null-audio-sink` com `Audio/Source`
+  (sem `/Virtual`) criou só uma porta `capture_FR` e falhou ao iniciar em alguns
+  casos; `Audio/Source/Virtual` + `monitor.passthrough=true` foi a topologia
+  estável. Em sessão isolada fria, `pw-play`/`pw-record` podem levar ~1 s para
+  conectar; os testes usam tom de 6 s e margem de 700 ms para não depender de
+  timing. `pw-record --target=<mic>` grava das portas `capture_*`.
+- **Perfis/regras:** primeira reconciliação só grava o âncora
+  `(sink físico, source física)` para não sobrescrever a cena restaurada;
+  mudanças posteriores disparam `match_profile` (maior `priority`, empate pela
+  ordem) e carregam a cena. `physical_default_sink_name` em modo canal usa o
+  hardware alvo do canal default; `physical_default_source_name` cai para a
+  fonte física de maior prioridade quando a default some. Overrides manuais
+  persistem em `state.json` (`app_overrides`, valor `"default"` = hardware);
+  `app.assign` limpa o override; `remember_last_channel` é opt-in.
+- **Testes Fase 3:** `cargo test --lib` 17/17, `cargo test --test daemon_fake`
+  20/20 (mics, mix/canal, perfis sink/source + unplug/replug, prioridade/
+  override/lembrar, suspend/resume, eventos ricos), `cargo clippy --all-targets`
+  limpo, `./scripts/pw-isolated-test.sh` 2/2 (canal + mic virtual com captura
+  real, mix, mute e destroy).

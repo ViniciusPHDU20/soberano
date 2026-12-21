@@ -73,6 +73,12 @@ pub struct StateFile {
     /// Runtime channel state (volume/mute/target) applied on top of the active scene at start.
     #[serde(default)]
     pub channels: BTreeMap<String, SavedChannelState>,
+    /// Manual per-app routing overrides (key = `app_identity`; value = channel id or "default").
+    #[serde(default)]
+    pub app_overrides: BTreeMap<String, String>,
+    /// Last channel an app was routed to (used when `general.remember_last_channel = true`).
+    #[serde(default)]
+    pub app_last_channel: BTreeMap<String, String>,
 }
 
 /// Write via a sibling temp file + fsync + rename so readers never see a partial file.

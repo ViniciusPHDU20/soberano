@@ -356,7 +356,7 @@ soberano-audiod-rs daemon                       # usado pelo systemd
 - Layout:
   - **Header:** seletor de saída padrão (sink físico), seletor de cena ativa, botão salvar cena, indicador de status do daemon.
   - **Aba Saída:** strips dos canais (nome, fader 0–150%, mute, seletor de dispositivo alvo) + lista de aplicativos tocando (ícone, nome, volume, mute, dropdown "Canal" com "Padrão" + canais).
-  - **Aba Microfone (Fase 3):** fonte padrão, canais de entrada virtuais, apps gravando.
+  - **Aba Microfone (Fase 4):** fonte padrão, canais de entrada virtuais, apps gravando.
   - **Aba Cenas:** lista de cenas, carregar/salvar/duplicar/remover, opção "usar canal como saída padrão".
 - Atualização por eventos IPC (sem polling); se o daemon estiver offline, mostra estado "daemon offline" e botão para iniciar.
 - Single binary: `soberano-audiod-rs gui`; o symlink `soberano-audio` sem argumentos abre a GUI. Se o custo de linkar GTK4 no daemon incomodar, separar `soberano-audio-gui` num segundo binário fica como ajuste trivial (mesmo crate/workspace).
@@ -401,10 +401,10 @@ WantedBy=graphical-session.target
 - GUI GTK4 integrada ao tema.
 - Build/install/systemd/bind/wayle/update/README integrados ao stack Soberano.
 
-### Fora do MVP (Fase 3+)
+### Fora do MVP (Fase 4)
 
-- Canais de entrada / microfone virtual e mix de microfone.
-- Perfis automáticos por dispositivo (fone/HDMI/USB) e regras por workspace/janela.
+- Regras por workspace/janela (além de binário/nome/glob da Fase 3).
+- Aba Microfone/Perfis na GUI (CLI/IPC já cobrem a Fase 3).
 - EQ 3 bandas por canal via PipeWire (`module-filter-chain`/`module-parametric-equalizer`) e medidores peak/RMS.
 - Delay/sync por canal, mute groups, crossfade de modo de canal.
 - Módulo custom na Wayle para status/volume do mixer; left-click do `tape` aponta para `soberano-audio` (feito).
@@ -463,13 +463,15 @@ Critério de aceite: `./tools/build.sh --only soberano-audiod-rs --portable --no
 
 ### Fase 3 — Cenas avançadas, microfone virtual e perfis (3–4 dias)
 
-- Fonte virtual `Audio/Source/Virtual` + `monitor.passthrough=true` (ou sink de apoio + remap, se o spike exigir); mix de microfone.
-- Perfis automáticos por sink/source padrão (ex.: cena `fone` ao conectar Bluetooth/USB; cena `hdmi` ao trocar saída).
-- Regras de app com glob, prioridade e override manual persistente; opção de lembrar último canal por app.
-- Notificações/eventos ricos; `soberano-audio watch --json` para Wayle/scripts.
-- Testes de hotplug/suspend com dispositivo virtual de teste.
+**Status: concluída em 2026-12-21** (CLI/IPC/watch/testes; aba Microfone da GUI fica para o polimento da Fase 4).
 
-Critério de aceite: trocar saída padrão aplica o perfil correspondente; app desconectado/reconectado volta ao canal da regra; microfone virtual aparece para apps de chamada e transporta áudio do mic físico.
+- Fonte virtual `Audio/Source/Virtual` + `monitor.passthrough=true`; mix de microfone (múltiplas fontes/canal monitor somadas nos mesmos inputs). Feito: `soberano.mic.<id>`, `monitor.channel-volumes=true` para volume/mute efetivos, `mix` por cena/CLI, fan-out mono, reconciliação de links e hotplug.
+- Perfis automáticos por sink/source padrão (ex.: cena `fone` ao conectar Bluetooth/USB; cena `hdmi` ao trocar saída). Feito: `[[profiles]]` com globs, `priority`, `profile.applied`, fallback de fonte e suporte a modo canal.
+- Regras de app com glob, prioridade e override manual persistente; opção de lembrar último canal por app. Feito: `priority`/`enabled`, override em `state.json`, `app.override`/`clear_override`, `general.remember_last_channel`.
+- Notificações/eventos ricos; `soberano-audio watch --json` para Wayle/scripts. Feito: `state.changed` com `changes`/`scene_name`/defaults/`timestamp_ms` + `profile.applied`; `watch --json` emite os eventos crus.
+- Testes de hotplug/suspend com dispositivo virtual de teste. Feito: 20 testes `daemon_fake` (hotplug de mic/sink/source, unplug/replug, suspend/resume, mix, perfis, override, eventos) e 2 testes PipeWire isolado (canal + mic com captura real, mix, mute, destroy).
+
+Critério de aceite: trocar saída padrão aplica o perfil correspondente; app desconectado/reconectado volta ao canal da regra; microfone virtual aparece para apps de chamada e transporta áudio do mic físico. Verificado em `FakeBackend` e no PipeWire isolado (captura de tom 1 kHz pelo mic virtual com volume/mute e mix).
 
 ### Fase 4 — EQ, medidores e polimento (4–6 dias, opcional)
 

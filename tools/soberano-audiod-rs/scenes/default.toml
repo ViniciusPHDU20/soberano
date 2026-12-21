@@ -16,8 +16,24 @@ target = "auto"
 volume = 1.0
 mute = false
 
+# Microfone virtual: nó `Audio/Source/Virtual` (`soberano.mic.<id>`) alimentado pelas
+# fontes configuradas. `source = "auto"` segue a fonte física padrão; também aceita um
+# node.name físico ou um canal (`soberano.channel.<id>` ou o id do canal). `mix` soma
+# fontes extras nos mesmos inputs (ex.: mix = ["soberano.channel.mix"] para mic + áudio
+# do sistema em chamadas).
+[[mics]]
+id = "mic"
+name = "Microfone"
+source = "auto"
+mix = []
+volume = 1.0
+mute = false
+
 # Exemplo de regras de aplicativos (descomente e ajuste):
+# `priority` maior vence; empate mantém a ordem da cena; `enabled = false` desliga.
 # [[apps]]
 # match_binary = "firefox"
 # match_name = "Firefox"
 # channel = "midia"
+# priority = 10
+# enabled = true

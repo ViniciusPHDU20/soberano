@@ -49,6 +49,17 @@ pub enum Command {
         #[command(subcommand)]
         cmd: ChannelCmd,
     },
+    /// Manage virtual microphone sources
+    #[command(alias = "microphone")]
+    Mic {
+        #[command(subcommand)]
+        cmd: MicCmd,
+    },
+    /// Manage automatic device profiles (default sink/source -> scene)
+    Profile {
+        #[command(subcommand)]
+        cmd: ProfileCmd,
+    },
     /// Route and control application streams
     App {
         #[command(subcommand)]
@@ -132,6 +143,25 @@ pub enum AppCmd {
         /// Treat `app` as a live stream node id
         #[arg(long)]
         stream: bool,
+        /// Rule priority (higher wins; ties keep scene order)
+        #[arg(long)]
+        priority: Option<i32>,
+    },
+    /// Pin an app to a channel (or `default`) with a persistent manual override
+    Override {
+        app: String,
+        /// Channel id or `default` to return the app to the hardware default
+        channel: String,
+        /// Treat `app` as a live stream node id
+        #[arg(long)]
+        stream: bool,
+    },
+    /// Remove a persistent manual override for an app
+    ClearOverride {
+        app: Option<String>,
+        /// Live stream node id
+        #[arg(long)]
+        stream: Option<u32>,
     },
     /// Remove an app rule and send the stream back to the default sink
     Unassign {
@@ -144,6 +174,73 @@ pub enum AppCmd {
     SetVolume { stream_id: u32, volume: String },
     /// Set live stream mute (on|off|toggle)
     SetMute { stream_id: u32, mode: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MicCmd {
+    /// List virtual microphones in the active scene
+    List,
+    /// Create a virtual microphone source
+    Create {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        /// Physical source node.name, channel id/node.name, or `auto`
+        #[arg(long, default_value = "auto")]
+        source: String,
+        /// Extra source mixed into the mic (physical source or channel); repeatable
+        #[arg(long = "mix")]
+        mix: Vec<String>,
+        #[arg(long, default_value = "100")]
+        volume: String,
+        #[arg(long)]
+        mute: bool,
+    },
+    /// Update name/source/mix/volume/mute of a virtual microphone
+    Update {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        source: Option<String>,
+        /// Replace the mix list with these sources (comma-separated or repeated)
+        #[arg(long = "mix", value_delimiter = ',')]
+        mix: Vec<String>,
+        /// Clear all extra mix sources
+        #[arg(long)]
+        clear_mix: bool,
+        #[arg(long)]
+        volume: Option<String>,
+        /// on|off
+        #[arg(long)]
+        mute: Option<String>,
+    },
+    /// Remove a virtual microphone
+    Remove { id: String },
+    /// Set virtual microphone volume (80, 80% or 0.8; max 150%)
+    SetVolume { id: String, volume: String },
+    /// Set virtual microphone mute (on|off|toggle)
+    SetMute { id: String, mode: String },
+    /// Route the virtual microphone from a physical source node.name or `auto`
+    SetSource { id: String, source: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProfileCmd {
+    /// List automatic profiles and whether each matches the current default pair
+    List,
+    /// Add an automatic profile (sink/source are case-insensitive globs)
+    Add {
+        scene: String,
+        #[arg(long)]
+        sink: Option<String>,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        priority: i32,
+    },
+    /// Remove an automatic profile by index (see `profile list`)
+    Remove { index: u32 },
 }
 
 #[derive(Subcommand, Debug)]
@@ -271,6 +368,8 @@ async fn run_command(
             Ok(())
         }
         Some(Command::Channel { cmd }) => run_channel(&socket, cmd, json_mode).await,
+        Some(Command::Mic { cmd }) => run_mic(&socket, cmd, json_mode).await,
+        Some(Command::Profile { cmd }) => run_profile(&socket, cmd, json_mode).await,
         Some(Command::App { cmd }) => run_app(&socket, cmd, json_mode).await,
         Some(Command::Default { cmd }) => run_default(&socket, cmd, json_mode).await,
         Some(Command::Scene { cmd }) => run_scene(&socket, cmd, json_mode).await,
@@ -473,9 +572,196 @@ async fn run_channel(socket: &Path, cmd: ChannelCmd, json_mode: bool) -> Result<
     Ok(())
 }
 
+async fn run_mic(socket: &Path, cmd: MicCmd, json_mode: bool) -> Result<()> {
+    match cmd {
+        MicCmd::List => {
+            let res = call(socket, "mic.list", json!({})).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                print_mics_human(&res);
+            }
+        }
+        MicCmd::Create {
+            id,
+            name,
+            source,
+            mix,
+            volume,
+            mute,
+        } => {
+            let vol = parse_volume_arg(&volume).map_err(|e| anyhow!(e))?;
+            let mut params = json!({ "id": id, "source": source, "volume": vol, "mute": mute });
+            if let Some(n) = name {
+                params["name"] = json!(n);
+            }
+            if !mix.is_empty() {
+                params["mix"] = json!(mix);
+            }
+            let res = call(socket, "mic.create", params).await?;
+            emit_mutation(json_mode, &res, || {
+                format!(
+                    "microfone virtual '{}' criado ({})",
+                    id,
+                    res.pointer("/mic/node_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("?")
+                )
+            });
+        }
+        MicCmd::Update {
+            id,
+            name,
+            source,
+            mix,
+            clear_mix,
+            volume,
+            mute,
+        } => {
+            let mut params = json!({ "id": id });
+            if let Some(n) = name {
+                params["name"] = json!(n);
+            }
+            if let Some(src) = source {
+                params["source"] = json!(src);
+            }
+            if clear_mix {
+                params["mix"] = json!([]);
+            } else if !mix.is_empty() {
+                params["mix"] = json!(mix);
+            }
+            if let Some(v) = volume {
+                params["volume"] = json!(parse_volume_arg(&v).map_err(|e| anyhow!(e))?);
+            }
+            if let Some(m) = mute {
+                let b = parse_on_off(&m, false).map_err(|e| anyhow!(e))?;
+                params["mute"] = json!(b);
+            }
+            let res = call(socket, "mic.update", params).await?;
+            emit_mutation(json_mode, &res, || format!("microfone '{id}' atualizado"));
+        }
+        MicCmd::Remove { id } => {
+            let res = call(socket, "mic.remove", json!({ "id": id })).await?;
+            emit_mutation(json_mode, &res, || format!("microfone '{id}' removido"));
+        }
+        MicCmd::SetVolume { id, volume } => {
+            let vol = parse_volume_arg(&volume).map_err(|e| anyhow!(e))?;
+            let res = call(
+                socket,
+                "mic.set_volume",
+                json!({ "id": id, "volume": vol }),
+            )
+            .await?;
+            emit_mutation(json_mode, &res, || {
+                let p = res
+                    .pointer("/mic/volume_percent")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(vol as f64 * 100.0);
+                format!("microfone '{id}' volume = {:.0}%", p)
+            });
+        }
+        MicCmd::SetMute { id, mode } => {
+            let res = call(
+                socket,
+                "mic.set_mute",
+                json!({ "id": id, "mode": mode }),
+            )
+            .await?;
+            emit_mutation(json_mode, &res, || {
+                let m = res
+                    .pointer("/mic/mute")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                format!("microfone '{id}' mute = {}", if m { "on" } else { "off" })
+            });
+        }
+        MicCmd::SetSource { id, source } => {
+            let res = call(
+                socket,
+                "mic.set_source",
+                json!({ "id": id, "source": source }),
+            )
+            .await?;
+            emit_mutation(json_mode, &res, || {
+                let resolved = res
+                    .pointer("/mic/resolved_source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("?");
+                format!("microfone '{id}' fonte = {source} (resolvido: {resolved})")
+            });
+        }
+    }
+    Ok(())
+}
+
+async fn run_profile(socket: &Path, cmd: ProfileCmd, json_mode: bool) -> Result<()> {
+    match cmd {
+        ProfileCmd::List => {
+            let res = call(socket, "profile.list", json!({})).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                print_profiles_human(&res);
+            }
+        }
+        ProfileCmd::Add {
+            scene,
+            sink,
+            source,
+            priority,
+        } => {
+            let mut params = json!({ "scene": scene, "priority": priority });
+            if let Some(s) = sink {
+                params["sink"] = json!(s);
+            }
+            if let Some(s) = source {
+                params["source"] = json!(s);
+            }
+            let res = call(socket, "profile.add", params).await?;
+            emit_mutation(json_mode, &res, || {
+                format!("perfil automático -> cena '{scene}' adicionado")
+            });
+        }
+        ProfileCmd::Remove { index } => {
+            let res = call(socket, "profile.remove", json!({ "index": index })).await?;
+            emit_mutation(json_mode, &res, || {
+                format!("perfil automático #{index} removido")
+            });
+        }
+    }
+    Ok(())
+}
+
 async fn run_app(socket: &Path, cmd: AppCmd, json_mode: bool) -> Result<()> {
     match cmd {
         AppCmd::Assign {
+            app,
+            channel,
+            stream,
+            priority,
+        } => {
+            let mut params = if stream {
+                let sid: u32 = app
+                    .parse()
+                    .map_err(|_| anyhow!("--stream requires a numeric node id, got {app:?}"))?;
+                json!({ "stream_id": sid, "channel": channel })
+            } else {
+                json!({ "match": app, "channel": channel })
+            };
+            if let Some(p) = priority {
+                params["priority"] = json!(p);
+            }
+            let res = call(socket, "app.assign", params).await?;
+            emit_mutation(json_mode, &res, || {
+                let sid = res
+                    .get("stream_id")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| format!(" (stream {v})"))
+                    .unwrap_or_else(|| " (sem stream vivo; regra salva)".to_string());
+                format!("app '{app}' -> canal '{channel}'{sid}")
+            });
+        }
+        AppCmd::Override {
             app,
             channel,
             stream,
@@ -488,14 +774,29 @@ async fn run_app(socket: &Path, cmd: AppCmd, json_mode: bool) -> Result<()> {
             } else {
                 json!({ "match": app, "channel": channel })
             };
-            let res = call(socket, "app.assign", params).await?;
+            let res = call(socket, "app.override", params).await?;
             emit_mutation(json_mode, &res, || {
-                let sid = res
-                    .get("stream_id")
+                let moved = res
+                    .get("stream_ids")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                format!("override: '{app}' -> '{channel}' ({moved} stream(s))")
+            });
+        }
+        AppCmd::ClearOverride { app, stream } => {
+            let params = match (stream, app) {
+                (Some(sid), _) => json!({ "stream_id": sid }),
+                (None, Some(m)) => json!({ "match": m }),
+                (None, None) => bail!("informe um app/glob ou --stream <node_id>"),
+            };
+            let res = call(socket, "app.clear_override", params).await?;
+            emit_mutation(json_mode, &res, || {
+                let removed = res
+                    .get("removed")
                     .and_then(|v| v.as_u64())
-                    .map(|v| format!(" (stream {v})"))
-                    .unwrap_or_else(|| " (sem stream vivo; regra salva)".to_string());
-                format!("app '{app}' -> canal '{channel}'{sid}")
+                    .unwrap_or(0);
+                format!("override removido ({removed})")
             });
         }
         AppCmd::Unassign { app, stream } => {
@@ -634,12 +935,24 @@ async fn run_watch(socket: &Path, json_mode: bool) -> Result<()> {
                 .and_then(|v| v.as_str())
                 .map(|s| format!(" cena={s}"))
                 .unwrap_or_default();
+            let changes = event
+                .pointer("/params/changes")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(" [{s}]"))
+                .unwrap_or_default();
             let skipped = event
                 .pointer("/params/skipped")
                 .and_then(|v| v.as_u64())
                 .map(|s| format!(" (perdeu {s})"))
                 .unwrap_or_default();
-            println!("{rev}{method}{scene}{skipped}");
+            println!("{rev}{method}{scene}{changes}{skipped}");
         }
     }
     Ok(())
@@ -759,6 +1072,45 @@ pub fn print_status_human(v: &Value) {
             } else {
                 "SEM ROTA"
             }
+        );
+    }
+    println!("Microfones:");
+    let mics = v
+        .get("mics")
+        .and_then(|c| c.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if mics.is_empty() {
+        println!("  (nenhum)");
+    }
+    for m in &mics {
+        let src = m.get("resolved_source").and_then(|x| x.as_str()).unwrap_or("—");
+        let mix = m
+            .get("mix")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            })
+            .filter(|x| !x.is_empty())
+            .map(|x| format!("  mix {x}"))
+            .unwrap_or_default();
+        println!(
+            "  {:<12} {:<16} vol {:>5}  mute {:<3}  fonte {} -> {}  {}{}",
+            s(m, "/id"),
+            s(m, "/name"),
+            vol_str(m, "/volume_percent"),
+            on_off(m, "/mute"),
+            s(m, "/source"),
+            src,
+            if m.get("linked").and_then(|x| x.as_bool()).unwrap_or(false) {
+                "conectado"
+            } else {
+                "SEM FONTE"
+            },
+            mix
         );
     }
     println!("Aplicativos:");
@@ -901,6 +1253,85 @@ pub fn print_scenes_human(v: &Value) {
             sc.get("channels").and_then(|x| x.as_u64()).unwrap_or(0),
             sc.get("apps").and_then(|x| x.as_u64()).unwrap_or(0),
             s(sc, "/default_sink_mode")
+        );
+    }
+}
+
+pub fn print_mics_human(v: &Value) {
+    let mics = v
+        .get("mics")
+        .or_else(|| v.get("mic"))
+        .and_then(|c| c.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mics = if mics.is_empty() {
+        v.get("mic").cloned().map(|c| vec![c]).unwrap_or_default()
+    } else {
+        mics
+    };
+    println!(
+        "{:<12} {:<16} {:<6} {:>6} {:<5} {:<12} {:<40} {:<5} MIX",
+        "ID", "NOME", "NODE", "VOL", "MUTE", "FONTE", "RESOLVIDO", "LINK"
+    );
+    for m in &mics {
+        let mix = m
+            .get("mix")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            })
+            .unwrap_or_default();
+        println!(
+            "{:<12} {:<16} {:<6} {:>6} {:<5} {:<12} {:<40} {:<5} {}",
+            s(m, "/id"),
+            s(m, "/name"),
+            m.get("node_id")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "—".to_string()),
+            vol_str(m, "/volume_percent"),
+            on_off(m, "/mute"),
+            s(m, "/source"),
+            m.get("resolved_source")
+                .and_then(|x| x.as_str())
+                .unwrap_or("—"),
+            if m.get("linked").and_then(|x| x.as_bool()).unwrap_or(false) {
+                "sim"
+            } else {
+                "NÃO"
+            },
+            if mix.is_empty() { "—" } else { &mix }
+        );
+    }
+}
+
+pub fn print_profiles_human(v: &Value) {
+    let profiles = v
+        .get("profiles")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+    println!(
+        "{:<5} {:<16} {:<28} {:<28} {:>5} {:<8} CENA",
+        "#", "CENA", "SINK (glob)", "SOURCE (glob)", "PRIO", "CASOU"
+    );
+    for p in &profiles {
+        println!(
+            "{:<5} {:<16} {:<28} {:<28} {:>5} {:<8} {}",
+            p.get("index").and_then(|x| x.as_u64()).unwrap_or(0),
+            s(p, "/scene"),
+            p.get("sink").and_then(|x| x.as_str()).unwrap_or("*"),
+            p.get("source").and_then(|x| x.as_str()).unwrap_or("*"),
+            p.get("priority").and_then(|x| x.as_i64()).unwrap_or(0),
+            bool_str(p, "/matched"),
+            if p.get("scene_exists").and_then(|x| x.as_bool()).unwrap_or(false) {
+                "ok"
+            } else {
+                "AUSENTE"
+            }
         );
     }
 }

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_VOLUME: f32 = 1.5;
 /// Prefix of every virtual channel node created by this daemon.
 pub const CHANNEL_NODE_PREFIX: &str = "soberano.channel.";
+/// Prefix of every virtual microphone source node created by this daemon.
+pub const MIC_NODE_PREFIX: &str = "soberano.mic.";
 /// `node.group` property stamped on our virtual nodes (for audit/reconciliation).
 pub const NODE_GROUP: &str = "soberano-audiod";
 /// `factory.name` of the PipeWire null sink used for every channel.
@@ -36,6 +38,9 @@ impl DefaultSinkMode {
 pub struct Config {
     pub general: GeneralConfig,
     pub ui: UiConfig,
+    /// Automatic profiles: when the physical default sink/source pair matches, load the scene.
+    #[serde(default)]
+    pub profiles: Vec<ProfileConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +51,8 @@ pub struct GeneralConfig {
     pub autosave_scene: bool,
     pub default_sink_mode: DefaultSinkMode,
     pub sample_rate: u32,
+    /// Remember the last channel an app was routed to and reuse it for new streams.
+    pub remember_last_channel: bool,
 }
 
 impl Default for GeneralConfig {
@@ -56,6 +63,7 @@ impl Default for GeneralConfig {
             autosave_scene: false,
             default_sink_mode: DefaultSinkMode::Hardware,
             sample_rate: 48_000,
+            remember_last_channel: false,
         }
     }
 }
@@ -87,6 +95,8 @@ pub struct Scene {
     pub default_channel: Option<String>,
     #[serde(default)]
     pub channels: Vec<ChannelConfig>,
+    #[serde(default)]
+    pub mics: Vec<MicConfig>,
     #[serde(default)]
     pub apps: Vec<AppRule>,
 }
@@ -128,6 +138,44 @@ impl ChannelConfig {
     }
 }
 
+/// Virtual microphone source (`Audio/Source/Virtual` + `monitor.passthrough=true`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MicConfig {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// Primary source feeding the virtual mic: `auto` (default physical source), a physical
+    /// source node.name, or a channel (`soberano.channel.<id>` or the channel id).
+    #[serde(default = "default_target")]
+    pub source: String,
+    /// Extra sources mixed into the same virtual mic inputs (physical source node.name or
+    /// channel id/node.name). Multiple links into an input port are summed by PipeWire.
+    #[serde(default)]
+    pub mix: Vec<String>,
+    #[serde(default = "default_volume", serialize_with = "serialize_volume")]
+    pub volume: f32,
+    #[serde(default)]
+    pub mute: bool,
+}
+
+impl MicConfig {
+    pub fn node_name(&self) -> String {
+        format!("{MIC_NODE_PREFIX}{}", self.id)
+    }
+}
+
+/// Automatic scene profile matched against the physical default sink/source node names.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProfileConfig {
+    pub scene: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub priority: i32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,6 +183,15 @@ pub struct AppRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_name: Option<String>,
     pub channel: String,
+    /// Higher priority wins; ties keep scene order.
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Built-in fallback scene used when no scene file exists on disk.
@@ -150,6 +207,14 @@ pub fn builtin_default_scene() -> Scene {
             // state and app rules; the user-facing name is "Principal".
             name: "Principal".to_string(),
             target: "auto".to_string(),
+            volume: 1.0,
+            mute: false,
+        }],
+        mics: vec![MicConfig {
+            id: "mic".to_string(),
+            name: "Microfone".to_string(),
+            source: "auto".to_string(),
+            mix: Vec::new(),
             volume: 1.0,
             mute: false,
         }],
@@ -181,6 +246,27 @@ pub fn validate_config(cfg: &Config) -> Result<(), String> {
     if cfg.ui.window_width < 400 || cfg.ui.window_height < 300 {
         return Err("ui.window_width/window_height too small".to_string());
     }
+    for (i, p) in cfg.profiles.iter().enumerate() {
+        if !is_valid_slug(&p.scene) {
+            return Err(format!(
+                "profiles[{i}]: scene must be a slug ([a-z0-9_-]+), got {:?}",
+                p.scene
+            ));
+        }
+        let has_matcher = p
+            .sink
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+            || p
+                .source
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+        if !has_matcher {
+            return Err(format!("profiles[{i}]: needs sink and/or source glob"));
+        }
+    }
     Ok(())
 }
 
@@ -209,6 +295,37 @@ pub fn validate_scene(scene: &Scene) -> Result<(), String> {
     if let Some(dc) = &scene.default_channel {
         if !scene.channels.iter().any(|c| &c.id == dc) {
             return Err(format!("default_channel {:?} is not defined in channels", dc));
+        }
+    }
+    let mut seen_mics = std::collections::HashSet::new();
+    for mic in &scene.mics {
+        if !is_valid_slug(&mic.id) {
+            return Err(format!("mic id must be a slug ([a-z0-9_-]+), got {:?}", mic.id));
+        }
+        if !seen_mics.insert(mic.id.as_str()) {
+            return Err(format!("duplicate mic id {:?}", mic.id));
+        }
+        if mic.source.trim().is_empty() {
+            return Err(format!("mic {:?}: source cannot be empty", mic.id));
+        }
+        let mut seen_mix = std::collections::HashSet::new();
+        for extra in &mic.mix {
+            let trimmed = extra.trim();
+            if trimmed.is_empty() {
+                return Err(format!("mic {:?}: mix source cannot be empty", mic.id));
+            }
+            if !seen_mix.insert(trimmed) {
+                return Err(format!(
+                    "mic {:?}: duplicate mix source {:?}",
+                    mic.id, extra
+                ));
+            }
+        }
+        if !mic.volume.is_finite() || mic.volume < 0.0 || mic.volume > MAX_VOLUME {
+            return Err(format!(
+                "mic {:?}: volume must be within 0.0..={MAX_VOLUME}, got {}",
+                mic.id, mic.volume
+            ));
         }
     }
     for (i, rule) in scene.apps.iter().enumerate() {
@@ -281,16 +398,84 @@ pub fn app_rule_matches(rule: &AppRule, binary: Option<&str>, app_name: Option<&
     bin_ok && name_ok
 }
 
-/// First matching rule's channel id (scene order = priority).
+/// Best enabled matching rule: highest `priority`, ties keep scene order.
+pub fn match_app_rule<'a>(
+    rules: &'a [AppRule],
+    binary: Option<&str>,
+    app_name: Option<&str>,
+) -> Option<&'a AppRule> {
+    let mut best: Option<&AppRule> = None;
+    for rule in rules {
+        if !rule.enabled || !app_rule_matches(rule, binary, app_name) {
+            continue;
+        }
+        match best {
+            None => best = Some(rule),
+            Some(b) if rule.priority > b.priority => best = Some(rule),
+            _ => {}
+        }
+    }
+    best
+}
+
+/// Best matching rule's channel id (priority, then scene order).
 pub fn match_app<'a>(
     rules: &'a [AppRule],
     binary: Option<&str>,
     app_name: Option<&str>,
 ) -> Option<&'a str> {
-    rules
-        .iter()
-        .find(|r| app_rule_matches(r, binary, app_name))
-        .map(|r| r.channel.as_str())
+    match_app_rule(rules, binary, app_name).map(|r| r.channel.as_str())
+}
+
+/// Stable per-app key used by manual overrides and last-channel memory.
+pub fn app_identity(binary: Option<&str>, app_name: Option<&str>) -> Option<String> {
+    let raw = binary
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| app_name.map(str::trim).filter(|s| !s.is_empty()))?;
+    Some(raw.to_ascii_lowercase())
+}
+
+/// A profile matches when every present matcher matches (AND); empty profiles never match.
+pub fn profile_matches(
+    profile: &ProfileConfig,
+    sink: Option<&str>,
+    source: Option<&str>,
+) -> bool {
+    let sink_pat = profile.sink.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let source_pat = profile.source.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if sink_pat.is_none() && source_pat.is_none() {
+        return false;
+    }
+    let sink_ok = match sink_pat {
+        None => true,
+        Some(pat) => sink.map(|s| glob_match(pat, s)).unwrap_or(false),
+    };
+    let source_ok = match source_pat {
+        None => true,
+        Some(pat) => source.map(|s| glob_match(pat, s)).unwrap_or(false),
+    };
+    sink_ok && source_ok
+}
+
+/// Best matching profile: highest priority, ties keep config order.
+pub fn match_profile<'a>(
+    profiles: &'a [ProfileConfig],
+    sink: Option<&str>,
+    source: Option<&str>,
+) -> Option<&'a ProfileConfig> {
+    let mut best: Option<&ProfileConfig> = None;
+    for p in profiles {
+        if !profile_matches(p, sink, source) {
+            continue;
+        }
+        match best {
+            None => best = Some(p),
+            Some(b) if p.priority > b.priority => best = Some(p),
+            _ => {}
+        }
+    }
+    best
 }
 
 pub fn clamp_volume(v: f32) -> f32 {
@@ -389,16 +574,22 @@ mod tests {
                 match_binary: Some("fire*".into()),
                 match_name: None,
                 channel: "midia".into(),
+                priority: 0,
+                enabled: true,
             },
             AppRule {
                 match_binary: Some("steam".into()),
                 match_name: Some("Steam".into()),
                 channel: "jogos".into(),
+                priority: 0,
+                enabled: true,
             },
             AppRule {
                 match_binary: None,
                 match_name: None,
                 channel: "x".into(),
+                priority: 0,
+                enabled: true,
             },
         ];
         assert_eq!(match_app(&rules, Some("firefox"), None), Some("midia"));
@@ -434,6 +625,8 @@ mod tests {
             match_binary: Some("mpv".into()),
             match_name: None,
             channel: "nope".into(),
+            priority: 0,
+            enabled: true,
         });
         assert!(validate_scene(&s).is_err());
         let mut s = builtin_default_scene();
@@ -457,5 +650,103 @@ mod tests {
         assert!(raw.contains("volume = 0.8\n"), "raw scene: {raw}");
         let back: Scene = toml::from_str(&raw).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn app_rule_priority_and_enabled() {
+        let mk = |bin: &str, ch: &str, prio: i32, enabled: bool| AppRule {
+            match_binary: Some(bin.into()),
+            match_name: None,
+            channel: ch.into(),
+            priority: prio,
+            enabled,
+        };
+        let rules = vec![
+            mk("fire*", "baixo", 0, true),
+            mk("firefox", "alto", 10, true),
+            mk("*", "desligado", 99, false),
+        ];
+        assert_eq!(match_app(&rules, Some("firefox"), None), Some("alto"));
+        assert_eq!(match_app(&rules, Some("firebird"), None), Some("baixo"));
+        // Ties keep scene order.
+        let tie = vec![mk("fire*", "primeiro", 5, true), mk("firefox", "segundo", 5, true)];
+        assert_eq!(match_app(&tie, Some("firefox"), None), Some("primeiro"));
+        assert_eq!(app_identity(Some("Firefox"), Some("Mozilla")), Some("firefox".into()));
+        assert_eq!(app_identity(None, Some("Spotify")), Some("spotify".into()));
+        assert_eq!(app_identity(Some(""), Some("  ")), None);
+    }
+
+    #[test]
+    fn profile_matching_and_validation() {
+        let profiles = vec![
+            ProfileConfig {
+                scene: "fone".into(),
+                sink: Some("*usb*".into()),
+                source: None,
+                priority: 5,
+            },
+            ProfileConfig {
+                scene: "hdmi".into(),
+                sink: Some("alsa_output.pci*hdmi*".into()),
+                source: Some("*fifine*".into()),
+                priority: 1,
+            },
+        ];
+        assert_eq!(
+            match_profile(&profiles, Some("alsa_output.usb-headset"), None).map(|p| p.scene.as_str()),
+            Some("fone")
+        );
+        assert_eq!(
+            match_profile(&profiles, Some("alsa_output.pci-0000.hdmi-stereo"), Some("alsa_input.usb-fifine"))
+                .map(|p| p.scene.as_str()),
+            Some("hdmi")
+        );
+        assert_eq!(match_profile(&profiles, Some("alsa_output.pci-0000.hdmi-stereo"), None), None);
+        assert_eq!(match_profile(&profiles, None, None), None);
+        let mut cfg = Config::default();
+        cfg.profiles.push(ProfileConfig {
+            scene: "fone".into(),
+            sink: Some("usb*".into()),
+            source: None,
+            priority: 0,
+        });
+        assert!(validate_config(&cfg).is_ok());
+        cfg.profiles.push(ProfileConfig {
+            scene: "vazio".into(),
+            sink: None,
+            source: None,
+            priority: 0,
+        });
+        assert!(validate_config(&cfg).is_err());
+    }
+
+    #[test]
+    fn mic_validation_and_node_name() {
+        let mut s = builtin_default_scene();
+        assert_eq!(s.mics[0].node_name(), "soberano.mic.mic");
+        assert!(validate_scene(&s).is_ok());
+        s.mics.push(MicConfig {
+            id: "mic".into(),
+            name: "dup".into(),
+            source: "auto".into(),
+            mix: Vec::new(),
+            volume: 1.0,
+            mute: false,
+        });
+        assert!(validate_scene(&s).is_err());
+        let mut s = builtin_default_scene();
+        s.mics[0].volume = 2.0;
+        assert!(validate_scene(&s).is_err());
+        let mut s = builtin_default_scene();
+        s.mics[0].source = "  ".into();
+        assert!(validate_scene(&s).is_err());
+        let mut s = builtin_default_scene();
+        s.mics[0].mix = vec!["soberano.channel.mix".into(), "alsa_input.usb".into()];
+        assert!(validate_scene(&s).is_ok());
+        s.mics[0].mix.push("alsa_input.usb".into());
+        assert!(validate_scene(&s).is_err());
+        let mut s = builtin_default_scene();
+        s.mics[0].mix = vec!["  ".into()];
+        assert!(validate_scene(&s).is_err());
     }
 }

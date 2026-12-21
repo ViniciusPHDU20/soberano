@@ -3,9 +3,9 @@
 
 use super::{
     AudioBackend, BackendError, BackendEvent, BackendLink, BackendNode, BackendPort,
-    BackendSnapshot, ChannelSpec, DefaultKind,
+    BackendSnapshot, ChannelSpec, DefaultKind, MicSpec,
 };
-use crate::model::{CHANNEL_NODE_PREFIX, NULL_SINK_FACTORY, NODE_GROUP};
+use crate::model::{CHANNEL_NODE_PREFIX, MIC_NODE_PREFIX, NULL_SINK_FACTORY, NODE_GROUP};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -188,6 +188,92 @@ impl FakeBackend {
         self.notify();
     }
 
+    /// Test hook: add a physical source (stereo by default, or mono with a single `capture_MONO`).
+    pub fn add_physical_source(
+        &self,
+        node_name: &str,
+        description: &str,
+        priority: i32,
+        mono: bool,
+    ) {
+        let mut st = self.state.lock().unwrap();
+        let id = Self::alloc_id(&mut st);
+        st.nodes.push(BackendNode {
+            id,
+            serial: 3500 + id as u64,
+            node_name: node_name.to_string(),
+            description: description.to_string(),
+            media_class: "Audio/Source".to_string(),
+            volume: 1.0,
+            mute: false,
+            is_virtual: false,
+            factory_name: Some("api.alsa.pcm.source".to_string()),
+            state: "suspended".to_string(),
+            priority,
+            ..Default::default()
+        });
+        let channels: &[(&str, &str)] = if mono {
+            &[("capture_MONO", "MONO")]
+        } else {
+            &[("capture_FL", "FL"), ("capture_FR", "FR")]
+        };
+        for (name, channel) in channels {
+            let port_id = Self::alloc_port_id(&mut st);
+            st.ports.push(BackendPort {
+                id: port_id,
+                node_id: id,
+                name: name.to_string(),
+                direction: "out".to_string(),
+                is_monitor: false,
+                channel: channel.to_string(),
+            });
+        }
+        drop(st);
+        self.notify();
+    }
+
+    /// Test hook: remove any node by node.name (hotplug/unplug simulation).
+    pub fn remove_node(&self, node_name: &str) {
+        let mut st = self.state.lock().unwrap();
+        let ids: Vec<u32> = st
+            .nodes
+            .iter()
+            .filter(|n| n.node_name == node_name)
+            .map(|n| n.id)
+            .collect();
+        for id in ids {
+            Self::remove_channel_node(&mut st, id);
+        }
+        if st.default_effective_sink.as_deref() == Some(node_name) {
+            st.default_effective_sink = None;
+        }
+        if st.default_effective_source.as_deref() == Some(node_name) {
+            st.default_effective_source = None;
+        }
+        drop(st);
+        self.notify();
+    }
+
+    /// Test hook: change a node's state (e.g. `suspended`/`running`) without removing it,
+    /// simulating a device suspend/resume.
+    pub fn set_node_state(&self, node_name: &str, state: &str) {
+        let mut st = self.state.lock().unwrap();
+        for n in st.nodes.iter_mut().filter(|n| n.node_name == node_name) {
+            n.state = state.to_string();
+        }
+        drop(st);
+        self.notify();
+    }
+
+    /// Test hook: simulate default source changes (configured vs effective, like WirePlumber).
+    pub fn set_default_sources(&self, configured: Option<&str>, effective: Option<&str>) {
+        let mut st = self.state.lock().unwrap();
+        st.default_configured_source = configured.map(str::to_string);
+        st.default_effective_source = effective.map(str::to_string);
+        drop(st);
+        self.notify();
+    }
+
     pub fn notify(&self) {
         if let Some(tx) = self.events.lock().unwrap().as_ref() {
             let _ = tx.send(BackendEvent::Changed);
@@ -305,7 +391,84 @@ impl FakeBackend {
             state: "running".to_string(),
             priority: 0,
         });
-        Self::alloc_port_id(&mut st);
+        let in_fl = Self::alloc_port_id(&mut st);
+        let in_fr = Self::alloc_port_id(&mut st);
+        st.ports.push(BackendPort {
+            id: in_fl,
+            node_id: id,
+            name: "input_FL".to_string(),
+            direction: "in".to_string(),
+            is_monitor: false,
+            channel: "FL".to_string(),
+        });
+        st.ports.push(BackendPort {
+            id: in_fr,
+            node_id: id,
+            name: "input_FR".to_string(),
+            direction: "in".to_string(),
+            is_monitor: false,
+            channel: "FR".to_string(),
+        });
+        // Auto-link from the effective default source (WirePlumber capture policy).
+        let default_source = st
+            .default_effective_source
+            .clone()
+            .or_else(|| st.default_configured_source.clone());
+        if let Some(src_name) = default_source {
+            if let Some(src) = st
+                .nodes
+                .iter()
+                .find(|n| n.node_name == src_name && n.is_source() && !n.is_mic())
+                .cloned()
+            {
+                let outs: Vec<BackendPort> = st
+                    .ports
+                    .iter()
+                    .filter(|p| p.node_id == src.id && p.direction == "out")
+                    .cloned()
+                    .collect();
+                for (i, op) in outs.iter().enumerate() {
+                    let target = if outs.len() == 1 {
+                        Some(if i == 0 { in_fl } else { in_fr })
+                    } else {
+                        let chan = if i == 0 { "FL" } else { "FR" };
+                        st.ports
+                            .iter()
+                            .find(|p| {
+                                p.node_id == id
+                                    && p.direction == "in"
+                                    && p.channel == chan
+                            })
+                            .map(|p| p.id)
+                    };
+                    if let Some(ip) = target {
+                        let link_id = Self::alloc_id(&mut st);
+                        st.links.push(BackendLink {
+                            id: link_id,
+                            output_node: src.id,
+                            output_port: op.id,
+                            input_node: id,
+                            input_port: ip,
+                            state: "active".to_string(),
+                        });
+                        if outs.len() == 1 {
+                            // Mono source fans out to both stereo inputs.
+                            let other = if ip == in_fl { in_fr } else { in_fl };
+                            let link_id2 = Self::alloc_id(&mut st);
+                            st.links.push(BackendLink {
+                                id: link_id2,
+                                output_node: src.id,
+                                output_port: op.id,
+                                input_node: id,
+                                input_port: other,
+                                state: "active".to_string(),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         drop(st);
         self.notify();
         id
@@ -490,6 +653,69 @@ impl AudioBackend for FakeBackend {
             .nodes
             .iter()
             .filter(|n| n.is_channel() && n.node_name == node_name)
+            .map(|n| n.id)
+            .collect();
+        for id in ids {
+            Self::remove_channel_node(&mut st, id);
+        }
+        drop(st);
+        self.notify();
+        Ok(())
+    }
+
+    async fn create_mic(&self, spec: MicSpec) -> Result<(), BackendError> {
+        let mut st = self.state.lock().unwrap();
+        let node_name = spec.node_name();
+        if st
+            .nodes
+            .iter()
+            .any(|n| n.node_name == node_name && n.is_mic())
+        {
+            return Ok(());
+        }
+        let id = Self::alloc_id(&mut st);
+        st.nodes.push(BackendNode {
+            id,
+            serial: 4500 + id as u64,
+            node_name: node_name.clone(),
+            description: spec.name.clone(),
+            media_class: "Audio/Source/Virtual".to_string(),
+            volume: spec.volume,
+            mute: spec.mute,
+            is_virtual: true,
+            factory_name: Some(NULL_SINK_FACTORY.to_string()),
+            state: "suspended".to_string(),
+            priority: 5,
+            ..Default::default()
+        });
+        for (name, direction, is_monitor, channel) in [
+            ("input_FL", "in", false, "FL"),
+            ("input_FR", "in", false, "FR"),
+            ("capture_FL", "out", true, "FL"),
+            ("capture_FR", "out", true, "FR"),
+        ] {
+            let port_id = Self::alloc_port_id(&mut st);
+            st.ports.push(BackendPort {
+                id: port_id,
+                node_id: id,
+                name: name.to_string(),
+                direction: direction.to_string(),
+                is_monitor,
+                channel: channel.to_string(),
+            });
+        }
+        let _ = (NODE_GROUP, MIC_NODE_PREFIX);
+        drop(st);
+        self.notify();
+        Ok(())
+    }
+
+    async fn destroy_mic(&self, node_name: &str) -> Result<(), BackendError> {
+        let mut st = self.state.lock().unwrap();
+        let ids: Vec<u32> = st
+            .nodes
+            .iter()
+            .filter(|n| n.is_mic() && n.node_name == node_name)
             .map(|n| n.id)
             .collect();
         for id in ids {
