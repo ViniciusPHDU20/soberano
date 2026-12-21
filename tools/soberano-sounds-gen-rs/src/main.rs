@@ -264,10 +264,12 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn all_23_themes_and_10_events_synthesize_valid_wav() {
+    fn all_23_themes_and_11_events_synthesize_valid_wav() {
         let mut signatures = HashSet::new();
+        let mut key_signatures = HashSet::new();
         for &slug in THEME_SLUGS {
             let mut theme_sig = String::new();
+            let mut key_sig = String::new();
             for &ev in EVENTS {
                 let samples = synthesize(slug, ev);
                 assert!(
@@ -295,12 +297,27 @@ mod tests {
                         .sqrt();
                     theme_sig = format!("{}:{:.4}", samples.len(), rms);
                 }
+                if ev == "key" {
+                    let rms = (samples.iter().map(|v| v * v).sum::<f64>()
+                        / samples.len() as f64)
+                        .sqrt();
+                    let zcr = samples
+                        .windows(2)
+                        .filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0))
+                        .count();
+                    key_sig = format!("{}:{:.4}:{zcr}", samples.len(), rms);
+                }
             }
             assert!(
                 signatures.insert(theme_sig.clone()),
                 "duplicate theme acoustic signature for {slug}: {theme_sig}"
             );
+            assert!(
+                key_signatures.insert(key_sig.clone()),
+                "duplicate keystroke acoustic signature for {slug}: {key_sig}"
+            );
         }
         assert_eq!(signatures.len(), 23);
+        assert_eq!(key_signatures.len(), 23);
     }
 }

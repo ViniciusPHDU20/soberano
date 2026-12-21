@@ -141,5 +141,6 @@ entrance_ms = 520                  # transição suave ao travar (0 desliga)
 fps = 60                           # teto de FPS para animações ambientes (1..=60)
 
 [audio]
-enabled = true                     # sons DSP exclusivos do tema da tela de bloqueio (lock / error / open .opus)
+enabled = true                     # sons DSP exclusivos do tema da tela de bloqueio (lock / key / error / open .opus)
+key_sound = true                   # som tátil exclusivo do tema ao digitar a senha (debounce 38 ms)
 volume = 0.72                      # volume de saída (0.0..=1.0)

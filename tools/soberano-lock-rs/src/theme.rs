@@ -363,8 +363,10 @@ impl Default for MotionCfg {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AudioCfg {
-    /// Plays the lockscreen theme's own DSP `.opus` sounds on lock, error, and unlock.
+    /// Plays the lockscreen theme's own DSP `.opus` sounds on lock, key, error, and unlock.
     pub enabled: bool,
+    /// Plays the theme's distinct tactile keystroke DSP sound (`key.opus`) while typing.
+    pub key_sound: bool,
     /// Output volume (0.0..=1.0).
     pub volume: f32,
 }
@@ -372,6 +374,7 @@ impl Default for AudioCfg {
     fn default() -> Self {
         Self {
             enabled: true,
+            key_sound: true,
             volume: 0.72,
         }
     }

@@ -18,6 +18,7 @@ pub enum LockSound {
     Lock,
     Unlock,
     Error,
+    Key,
 }
 
 /// Maps built-in Soberano theme ID (`1..=23`) to its exact sound pack directory
@@ -77,6 +78,7 @@ pub fn resolve_event_file(
         LockSound::Lock => &["lock.opus"],
         LockSound::Error => &["error.opus"],
         LockSound::Unlock => &["open.opus", "theme.opus"],
+        LockSound::Key => &["key.opus", "volume.opus"],
     };
 
     if let Some(dir) = ext_dir {
@@ -143,6 +145,9 @@ pub fn play(theme: &ResolvedTheme, event: LockSound) {
     if !acfg.enabled || acfg.volume <= 0.001 {
         return;
     }
+    if matches!(event, LockSound::Key) && !acfg.key_sound {
+        return;
+    }
     if is_globally_muted(&theme.config_home) {
         return;
     }
@@ -155,7 +160,8 @@ pub fn play(theme: &ResolvedTheme, event: LockSound) {
         return;
     };
 
-    let vol = acfg.volume.clamp(0.0, 1.0);
+    let scale = if matches!(event, LockSound::Key) { 0.68 } else { 1.0 };
+    let vol = (acfg.volume * scale).clamp(0.0, 1.0);
     let vol_str = format!("{vol:.2}");
     let path_str = path.to_string_lossy().into_owned();
 
@@ -274,6 +280,7 @@ mod tests {
 
         fs::write(sounds_root.join("radar-sonar/lock.opus"), b"sonar-lock").unwrap();
         fs::write(sounds_root.join("radar-sonar/open.opus"), b"sonar-open").unwrap();
+        fs::write(sounds_root.join("radar-sonar/key.opus"), b"sonar-key").unwrap();
         fs::write(sounds_root.join("nordic-slate/error.opus"), b"nordic-err").unwrap();
         fs::write(ext_dir.join("sounds/lock.opus"), b"ext-lock").unwrap();
 
@@ -281,9 +288,12 @@ mod tests {
         let p_lock = resolve_event_file(&sounds_root, "radar-sonar", Some(&ext_dir), LockSound::Lock).unwrap();
         assert_eq!(p_lock, ext_dir.join("sounds/lock.opus"));
 
-        // Built-in open.opus wins when external doesn't ship open.opus
+        // Built-in open.opus and key.opus win when external doesn't ship them
         let p_unlock = resolve_event_file(&sounds_root, "radar-sonar", Some(&ext_dir), LockSound::Unlock).unwrap();
         assert_eq!(p_unlock, sounds_root.join("radar-sonar/open.opus"));
+
+        let p_key = resolve_event_file(&sounds_root, "radar-sonar", Some(&ext_dir), LockSound::Key).unwrap();
+        assert_eq!(p_key, sounds_root.join("radar-sonar/key.opus"));
 
         // Nordic fallback wins when neither external nor theme has error.opus
         let p_err = resolve_event_file(&sounds_root, "radar-sonar", Some(&ext_dir), LockSound::Error).unwrap();

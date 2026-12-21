@@ -74,8 +74,13 @@ fn print_summary(theme: &ResolvedTheme) {
     println!("fonte UI: {} | fonte relógio: {}", theme.font_ui, theme.font_clock);
     println!("PAM: {}", theme.config.auth.service);
     if theme.config.audio.enabled {
+        let events = if theme.config.audio.key_sound {
+            "lock/key/error/open"
+        } else {
+            "lock/error/open"
+        };
         println!(
-            "áudio: {} (lock/error/open .opus, vol {:.0}%)",
+            "áudio: {} ({events} .opus, vol {:.0}%)",
             theme.sound_slug,
             theme.config.audio.volume * 100.0
         );

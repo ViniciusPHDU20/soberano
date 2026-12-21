@@ -88,6 +88,7 @@ pub struct LockApp {
     lock_start: Instant,
     was_entrance: bool,
     last_key_time: Option<Instant>,
+    last_key_sound: Option<Instant>,
     was_key_pulse: bool,
     error_flash_start: Option<Instant>,
     was_error_flash: bool,
@@ -222,6 +223,7 @@ impl LockApp {
             lock_start: Instant::now(),
             was_entrance: has_entrance,
             last_key_time: None,
+            last_key_sound: None,
             was_key_pulse: false,
             error_flash_start: None,
             was_error_flash: false,
@@ -612,6 +614,18 @@ impl LockApp {
         }
     }
 
+    fn play_key_sound(&mut self) {
+        let now = Instant::now();
+        if self
+            .last_key_sound
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(38))
+        {
+            return;
+        }
+        self.last_key_sound = Some(now);
+        audio::play(&self.theme, LockSound::Key);
+    }
+
     fn pop_password(&mut self) {
         if !self.password.is_empty() {
             self.password.pop();
@@ -623,6 +637,7 @@ impl LockApp {
             }
             self.last_key_time = Some(Instant::now());
             self.typing_energy = (self.typing_energy + 0.30).min(1.0);
+            self.play_key_sound();
             self.dirty = true;
         }
     }
@@ -674,6 +689,7 @@ impl LockApp {
             }
             self.last_key_time = Some(Instant::now());
             self.typing_energy = (self.typing_energy + 0.42).min(1.0);
+            self.play_key_sound();
             self.dirty = true;
         }
     }
