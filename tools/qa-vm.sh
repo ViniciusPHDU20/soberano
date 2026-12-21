@@ -967,6 +967,81 @@ printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM
     fail "Falha na validação ao vivo de power-helper / GameMode / shader / sounds-gen-rs"
 }
 
+# Verify opt-in Autonomous System Updater (soberano-sysup-helper) end-to-end with NOPASSWD:ALL already revoked:
+#   1) opt-in off by default + desktop entry present
+#   2) --install-auto-helper creates root:root 0755 helper + wildcard-free visudo sudoers + active timer
+#   3) sudo -n rejects unauthorized flags while whitelisted --helper-sync-schedule succeeds passwordless
+#   4) GameMode=1 triggers deferred_gaming guard; normal --helper-run-auto completes cleanly (status=ok)
+#   5) --uninstall-auto-helper revokes and removes every artifact cleanly
+AUTO_REPORT=$(vm_bash '
+set -euo pipefail
+desktop_ok=0
+[ -f ~/.local/share/applications/soberano-sysup.desktop ] && desktop_ok=1
+default_off=0
+if [ ! -e /usr/local/libexec/soberano-sysup-helper ] && [ ! -e /etc/sudoers.d/50-soberano-sysup ]; then
+    default_off=1
+fi
+
+echo soberano | sudo -S -k /home/soberano/dotfiles/scripts/soberano-sysup-rs \
+    --install-auto-helper --user soberano --mode fast --schedule daily --time 04:00 >/dev/null
+
+perm=$(stat -c "%u:%g:%a" /usr/local/libexec/soberano-sysup-helper 2>/dev/null || echo BAD)
+visudo_ok=0
+if echo soberano | sudo -S visudo -cf /etc/sudoers.d/50-soberano-sysup >/dev/null 2>&1 \
+    && ! echo soberano | sudo -S grep -q "\*" /etc/sudoers.d/50-soberano-sysup; then
+    visudo_ok=1
+fi
+timer_ok=0
+if systemctl is-enabled --quiet soberano-sysup-auto.timer && systemctl is-active --quiet soberano-sysup-auto.timer; then
+    timer_ok=1
+fi
+
+# Clear sudo timestamp so sudo -n tests strictly our hardened sudoers rule
+sudo -k
+unauth_rc=0
+sudo -n /usr/local/libexec/soberano-sysup-helper --uninstall-auto-helper >/dev/null 2>&1 || unauth_rc=$?
+sync_rc=0
+sudo -n /usr/local/libexec/soberano-sysup-helper --helper-sync-schedule >/dev/null 2>&1 || sync_rc=$?
+
+# Gaming deferral guard test
+echo 1 > /tmp/soberano_gamemode.state
+echo soberano | sudo -S /usr/local/libexec/soberano-sysup-helper --helper-run-auto >/dev/null
+defer_st=$(grep -m1 "^LAST_RUN_STATUS=" /var/lib/soberano-sysup/last-run.env 2>/dev/null | cut -d= -f2 | tr -d "\"" || echo MISS)
+rm -f /tmp/soberano_gamemode.state
+
+# Real headless autonomous run (pacman -Syu + soberano-update --background as soberano)
+echo soberano | sudo -S /usr/local/libexec/soberano-sysup-helper --helper-run-auto >/dev/null
+run_st=$(grep -m1 "^LAST_RUN_STATUS=" /var/lib/soberano-sysup/last-run.env 2>/dev/null | cut -d= -f2 | tr -d "\"" || echo MISS)
+log_ok=0
+[ -s /var/log/soberano-sysup-auto.log ] && log_ok=1
+
+# Full revocation test
+echo soberano | sudo -S /home/soberano/dotfiles/scripts/soberano-sysup-rs --uninstall-auto-helper >/dev/null
+revoked_ok=0
+if [ ! -e /usr/local/libexec/soberano-sysup-helper ] \
+    && [ ! -e /etc/sudoers.d/50-soberano-sysup ] \
+    && [ ! -e /etc/systemd/system/soberano-sysup-auto.timer ] \
+    && [ ! -e /etc/systemd/system/soberano-sysup-auto.service ] \
+    && [ ! -e /etc/soberano/sysup-auto.conf ]; then
+    revoked_ok=1
+fi
+
+printf "DESKTOP=%s DEFAULT_OFF=%s PERM=%s VISUDO=%s TIMER=%s UNAUTH_RC=%s SYNC_RC=%s DEFER=%s RUN=%s LOG=%s REVOKED=%s\n" \
+    "$desktop_ok" "$default_off" "$perm" "$visudo_ok" "$timer_ok" "$unauth_rc" "$sync_rc" "$defer_st" "$run_st" "$log_ok" "$revoked_ok"
+
+[ "$desktop_ok" = "1" ] && [ "$default_off" = "1" ] && [ "$perm" = "0:0:755" ] \
+    && [ "$visudo_ok" = "1" ] && [ "$timer_ok" = "1" ] \
+    && [ "$unauth_rc" -ne 0 ] && [ "$sync_rc" = "0" ] \
+    && [ "$defer_st" = "deferred_gaming" ] && [ "$run_st" = "ok" ] \
+    && [ "$log_ok" = "1" ] && [ "$revoked_ok" = "1" ]
+' 2>&1) && {
+    printf "%s\n" "$AUTO_REPORT"
+    pass "Modo Autônomo SysUp validado ponta-a-ponta (visudo sem wildcards, guarda gaming, execução headless e revogação)"
+} || {
+    printf "%s\n" "$AUTO_REPORT" >&2
+    fail "Falha na validação ponta-a-ponta do Modo Autônomo SysUp"
+}
+
 # Verify real S4 hibernation end-to-end inside disposable KVM VM (open DRM + Btrfs/GRUB):
 # Note TOOLS_REPORT revoked generic NOPASSWD above, so we invoke --hibernate-setup as root only inside VM
 # via QEMU guest reboot check + real S4 power-off and resume retaining RAM boot_id and tmpfs state.

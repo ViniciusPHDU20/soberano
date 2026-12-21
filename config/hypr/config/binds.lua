@@ -172,6 +172,7 @@ hl.bind("XF86AudioMute",         hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_
 hl.bind("XF86AudioMicMute",      hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),     { locked = true })
 hl.bind(mainMod .. " + ALT + M",       hl.dsp.exec_cmd(scriptsDir .. "/soberano-sound-menu.sh"))
 hl.bind(mainMod .. " + ALT + O",       hl.dsp.exec_cmd(scriptsDir .. "/soberano-audiod-rs gui"))
+hl.bind(mainMod .. " + ALT + U",       hl.dsp.exec_cmd(scriptsDir .. "/soberano-sysup-rs"))
 
 hl.bind("XF86AudioPlay",         hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
 hl.bind("XF86AudioPause",        hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })

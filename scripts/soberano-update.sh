@@ -95,6 +95,10 @@ notify() {
 # (sem nunca rodar sudo/pacman em segundo plano). Controlado por AUTO_UPDATE_NOTIFY_SYS em system.conf.
 check_system_updates_notice() {
     [ "$BACKGROUND" = true ] || return 0
+    # When the root autonomous system updater timer is active, it handles OS updates and notices itself.
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet soberano-sysup-auto.timer 2>/dev/null; then
+        return 0
+    fi
     local notify_sys="true"
     if [ -f "$CONFIG_DIR/soberano/system.conf" ]; then
         local ns_line
@@ -126,7 +130,7 @@ check_system_updates_notice() {
         printf '%s\n' "$cur" > "$marker" 2>/dev/null || true
         if command -v notify-send >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
             notify-send -u normal -a "Soberano" "Atualizações do Sistema (${total})" \
-                "${repo_n} oficial(is) e ${aur_n} AUR aguardando. Abra o Soberano Update (clique direito no botão de upgrade da barra)." 2>/dev/null || true
+                "${repo_n} oficial(is) e ${aur_n} AUR aguardando. Clique no botão de upgrade da barra ou pressione Super + Alt + U." 2>/dev/null || true
         fi
     fi
 }
@@ -454,6 +458,19 @@ sync_symlinks_and_units() {
     ln -sfn "$DOTFILES_DIR/scripts/soberano-cursors-gen-rs" "$HOME/.local/bin/soberano-cursors-gen-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-rs" "$HOME/.local/bin/soberano-sysup-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-rs" "$HOME/.local/bin/soberano-sysup" 2>/dev/null || true
+    mkdir -p "$HOME/.local/share/applications"
+    cat > "$HOME/.local/share/applications/soberano-sysup.desktop" << DESKTOP_EOF
+[Desktop Entry]
+Type=Application
+Name=Soberano Update
+GenericName=Central de Atualizações
+Comment=Atualizações do sistema e do projeto Soberano, compilação nativa e modo autônomo
+Exec=${DOTFILES_DIR}/scripts/soberano-sysup-rs
+Icon=system-software-update
+Terminal=false
+Categories=System;Settings;
+Keywords=update;upgrade;sysup;pacman;aur;soberano;atualizar;autonomo;
+DESKTOP_EOF
     ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen-rs" 2>/dev/null || true

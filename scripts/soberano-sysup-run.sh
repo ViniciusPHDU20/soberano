@@ -389,8 +389,16 @@ if [ "$DRY_RUN" = true ]; then
     exit 0
 fi
 
-# Require sudo interactively
-sudo -v
+# Use passwordless hardened root helper when autonomous mode is active and no AUR build needs sudo
+USE_AUTO_HELPER_FAST=false
+if [ "$MODE" = "fast" ] && [ ${#PENDING_AUR[@]} -eq 0 ] \
+    && [ -x /usr/local/libexec/soberano-sysup-helper ] \
+    && timeout 2 sudo -n -l /usr/local/libexec/soberano-sysup-helper --helper-pacman-syu >/dev/null 2>&1; then
+    USE_AUTO_HELPER_FAST=true
+else
+    # Require sudo interactively
+    sudo -v
+fi
 
 # Ensure /etc/makepkg.conf.d/10-soberano-native.conf stays calibrated before builds
 if [ "$MODE" != "fast" ] && declare -F soberano_write_makepkg_native >/dev/null 2>&1; then
@@ -400,7 +408,11 @@ fi
 case "$MODE" in
     fast)
         info "[1/3] Atualizando pacotes oficiais (pacman -Syu)..."
-        sudo pacman -Syu --noconfirm
+        if [ "$USE_AUTO_HELPER_FAST" = true ]; then
+            sudo -n /usr/local/libexec/soberano-sysup-helper --helper-pacman-syu
+        else
+            sudo pacman -Syu --noconfirm
+        fi
         if [ -n "$AUR_CMD" ]; then
             info "[2/3] Atualizando pacotes AUR ($AUR_CMD)..."
             env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm || true

@@ -346,6 +346,14 @@ const SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         category: CategoryId::Utils,
+        name: "Soberano Update (Central de Atualizações)",
+        desc: "Atualiza sistema e projeto, perfis de compilação, agendador e modo autônomo",
+        keys: &[("SUPER", "+"), ("ALT", "+"), ("U", "")],
+        search_tags: "update upgrade atualizar sistema projeto sysup pacman aur autonomo agendamento",
+        requires_live_wallpaper: false,
+    },
+    ShortcutDef {
+        category: CategoryId::Utils,
         name: "Bloquear Sessão",
         desc: "Bloqueia a tela com Soberano Lock (ext-session-lock-v1)",
         keys: &[("SUPER", "+"), ("L", "")],

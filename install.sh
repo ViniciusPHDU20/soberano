@@ -1294,6 +1294,21 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-hardware-menu-rs" "$HOME/.local/bin/sobe
 ln -sfn "$DOTFILES_DIR/scripts/soberano-dashboard-rs" "$HOME/.local/bin/soberano-dashboard" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-cursors-gen-rs" "$HOME/.local/bin/soberano-cursors-gen-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-rs" "$HOME/.local/bin/soberano-sysup" 2>/dev/null || true
+if [ "$DRY_RUN" != true ]; then
+    mkdir -p "$HOME/.local/share/applications"
+    cat > "$HOME/.local/share/applications/soberano-sysup.desktop" << DESKTOP_EOF
+[Desktop Entry]
+Type=Application
+Name=Soberano Update
+GenericName=Central de Atualizações
+Comment=Atualizações do sistema e do projeto Soberano, compilação nativa e modo autônomo
+Exec=${DOTFILES_DIR}/scripts/soberano-sysup-rs
+Icon=system-software-update
+Terminal=false
+Categories=System;Settings;
+Keywords=update;upgrade;sysup;pacman;aur;soberano;atualizar;autonomo;
+DESKTOP_EOF
+fi
 ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen-rs" 2>/dev/null || true

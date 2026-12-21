@@ -26,21 +26,21 @@ SHORT=$(git -C "$DOTFILES_DIR" rev-parse --short HEAD 2>/dev/null || echo "main"
 
 # Quick connectivity test (timeout 1s)
 if ! curl -fsS --head --request GET https://github.com --max-time 1 >/dev/null 2>&1; then
-    printf '{"text": "", "class": "soberano-updates synced", "tooltip": "󰚰 Soberano (%s)\\n• Clique para atualizar / SysUp"}\n' "$SHORT"
+    printf '{"text": "", "class": "soberano-updates synced", "tooltip": "󰚰 Soberano (%s)\\n• Clique: Soberano Update | Botão direito: sync rápido"}\n' "$SHORT"
     exit 0
 fi
 
 cd "$DOTFILES_DIR"
 BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || echo "main")
 GIT_TERMINAL_PROMPT=0 git -c gc.auto=0 fetch origin "$BRANCH" --quiet 2>/dev/null || {
-    printf '{"text": "", "class": "soberano-updates synced", "tooltip": "󰚰 Soberano (%s)\\n• Clique para atualizar / SysUp"}\n' "$SHORT"
+    printf '{"text": "", "class": "soberano-updates synced", "tooltip": "󰚰 Soberano (%s)\\n• Clique: Soberano Update | Botão direito: sync rápido"}\n' "$SHORT"
     exit 0
 }
 
 BEHIND=$(git rev-list --count "HEAD..origin/$BRANCH" 2>/dev/null || echo "0")
 
 if [ "$BEHIND" -gt 0 ]; then
-    printf '{"text": "%s", "class": "soberano-updates has-updates", "tooltip": "󰚰 Atualização Disponível\\n• %s alteração(ões) no GitHub\\n• Clique para aplicar agora"}\n' "$BEHIND" "$BEHIND"
+    printf '{"text": "%s", "class": "soberano-updates has-updates", "tooltip": "󰚰 Atualização Disponível\\n• %s alteração(ões) no GitHub\\n• Clique: abrir Soberano Update | Direito: sync rápido"}\n' "$BEHIND" "$BEHIND"
 else
-    printf '{"text": "", "class": "soberano-updates synced", "tooltip": "󰚰 Soberano (%s)\\n• Sistema sincronizado\\n• Clique para verificar o GitHub"}\n' "$SHORT"
+    printf '{"text": "", "class": "soberano-updates synced", "tooltip": "󰚰 Soberano (%s)\\n• Sistema sincronizado\\n• Clique: abrir Soberano Update | Direito: sync rápido"}\n' "$SHORT"
 fi

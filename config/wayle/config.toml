@@ -277,8 +277,8 @@ icon-bg-color = "accent"
 label-color = "accent"
 class-format = "soberano-updates"
 tooltip-format = "{{ tooltip }}"
-left-click = "bash -c '$HOME/dotfiles/scripts/soberano-update.sh'"
-right-click = "bash -c '$HOME/dotfiles/scripts/soberano-sysup-rs'"
+left-click = "bash -c '$HOME/dotfiles/scripts/soberano-sysup-rs'"
+right-click = "bash -c '$HOME/dotfiles/scripts/soberano-update.sh'"
 
 [[modules.custom]]
 id = "cadgeo"

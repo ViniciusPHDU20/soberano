@@ -884,11 +884,11 @@ fn build_ui(app: &Application) {
     let sep2 = Label::new(Some("│"));
     sep2.add_css_class("cockpit-sep");
 
-    // 3. Discreet Upgrade Button (left-click: soberano-update, right-click: sysup)
+    // 3. Discreet Upgrade Button (left-click: sysup center, right-click: quick soberano-update)
     let upd_box = GtkBox::new(Orientation::Horizontal, 4);
     upd_box.add_css_class("cockpit-chip");
     upd_box.add_css_class("cockpit-chip-muted");
-    upd_box.set_tooltip_text(Some("Soberano • Clique: atualizar | Botão direito: SysUp"));
+    upd_box.set_tooltip_text(Some("Soberano Update • Clique: abrir painel | Botão direito: sync rápido"));
     let upd_icon = Label::new(Some("󰚰"));
     upd_icon.add_css_class("cockpit-label");
     let upd_badge = Label::new(Some(""));
@@ -939,8 +939,8 @@ fn build_ui(app: &Application) {
     let click_upd = GestureClick::new();
     click_upd.set_button(0);
     click_upd.connect_released(move |g, _, _, _| match g.current_button() {
-        1 => spawn_dotfile_script("scripts/soberano-update.sh"),
-        3 => spawn_dotfile_script("scripts/soberano-sysup-rs"),
+        1 => spawn_dotfile_script("scripts/soberano-sysup-rs"),
+        3 => spawn_dotfile_script("scripts/soberano-update.sh"),
         _ => {}
     });
     upd_box.add_controller(click_upd);

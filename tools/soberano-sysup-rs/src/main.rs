@@ -1,3 +1,5 @@
+mod auto;
+
 use gtk4::prelude::*;
 use gtk4::{
     gdk, gio, glib, graphene::Point, Application, Box as GtkBox, Button, CheckButton, CssProvider,
@@ -17,14 +19,14 @@ use std::time::Duration;
 const APP_ID: &str = "org.soberano.sysup";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UpdateMode {
+pub(crate) enum UpdateMode {
     Fast,
     Aur,
     Source,
 }
 
 impl UpdateMode {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Fast => "fast",
             Self::Aur => "aur",
@@ -47,32 +49,48 @@ impl UpdateMode {
             Self::Source => "Compilação Máxima",
         }
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RebuildScope {
-    Desktop,
-    All,
-}
-
-impl RebuildScope {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Desktop => "desktop",
-            Self::All => "all",
+    fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "aur" | "partial" => Self::Aur,
+            "source" => Self::Source,
+            _ => Self::Fast,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AutoSchedule {
+pub(crate) enum RebuildScope {
+    Desktop,
+    All,
+}
+
+impl RebuildScope {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::All => "all",
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("all") {
+            Self::All
+        } else {
+            Self::Desktop
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutoSchedule {
     Manual,
     Periodic,
     Daily,
 }
 
 impl AutoSchedule {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Manual => "manual",
             Self::Periodic => "periodic",
@@ -80,7 +98,7 @@ impl AutoSchedule {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "manual" | "off" | "disabled" => Self::Manual,
             "daily" | "diario" => Self::Daily,
@@ -90,7 +108,7 @@ impl AutoSchedule {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct SystemConf {
+pub(crate) struct SystemConf {
     install_profile: String,
     mode: UpdateMode,
     scope: RebuildScope,
@@ -138,6 +156,7 @@ struct PendingStats {
     dot_count: usize,
     soberano_ver: String,
     legacy_pkgs: Vec<String>,
+    auto_status: auto::AutoStatus,
 }
 
 fn home_dir() -> String {
@@ -173,7 +192,7 @@ fn num_cpus_fallback() -> usize {
 }
 
 /// Validates a 24-hour `HH:MM` schedule string and returns canonical zero-padded `HH:MM`.
-fn parse_hhmm(raw: &str) -> Result<String, String> {
+pub(crate) fn parse_hhmm(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     let Some((h_s, m_s)) = trimmed.split_once(':') else {
         return Err("Use o formato 24h HH:MM (ex.: 04:00 ou 20:30).".to_string());
@@ -195,7 +214,7 @@ fn parse_hhmm(raw: &str) -> Result<String, String> {
 
 /// Parses `~/.config/soberano/system.conf` cleanly, keeping compatibility with older configs
 /// that only had `BUILD_MODE` or `SYSUP_DEFAULT_MODE`.
-fn parse_system_conf_str(raw: &str, fallback_auto: AutoSchedule) -> SystemConf {
+pub(crate) fn parse_system_conf_str(raw: &str, fallback_auto: AutoSchedule) -> SystemConf {
     let mut cfg = SystemConf::default_for_host();
     cfg.auto_mode = fallback_auto;
     let mut saw_default_mode = false;
@@ -344,7 +363,7 @@ fn apply_preferences(cfg: &SystemConf) -> Result<String, String> {
     atomic_write(&system_conf_path(), &render_system_conf(&normalized))?;
 
     let override_path = timer_override_path();
-    match normalized.auto_mode {
+    let base_msg = match normalized.auto_mode {
         AutoSchedule::Daily => {
             let dropin = build_timer_override_conf(&norm_time)?;
             atomic_write(&override_path, &dropin)?;
@@ -352,10 +371,10 @@ fn apply_preferences(cfg: &SystemConf) -> Result<String, String> {
             let _ = Command::new("systemctl")
                 .args(["--user", "enable", "--now", "soberano-autoupdate.timer"])
                 .status();
-            Ok(format!(
+            format!(
                 "✓ Salvo: Diário às {norm_time} • Perfil {}",
                 normalized.mode.label_pt()
-            ))
+            )
         }
         AutoSchedule::Periodic => {
             if override_path.exists() {
@@ -365,21 +384,35 @@ fn apply_preferences(cfg: &SystemConf) -> Result<String, String> {
             let _ = Command::new("systemctl")
                 .args(["--user", "enable", "--now", "soberano-autoupdate.timer"])
                 .status();
-            Ok(format!(
+            format!(
                 "✓ Salvo: Automático (2h) • Perfil {}",
                 normalized.mode.label_pt()
-            ))
+            )
         }
         AutoSchedule::Manual => {
             let _ = Command::new("systemctl")
                 .args(["--user", "disable", "--now", "soberano-autoupdate.timer"])
                 .status();
-            Ok(format!(
+            format!(
                 "✓ Salvo: Somente Manual • Perfil {}",
                 normalized.mode.label_pt()
-            ))
+            )
         }
+    };
+
+    let auto_st = auto::probe_auto_status();
+    if auto_st.is_fully_active() {
+        auto::sync_system_timer_non_interactive()?;
+        let hint = if normalized.auto_mode == AutoSchedule::Periodic
+            && normalized.mode == UpdateMode::Source
+        {
+            " (dica: Diário economiza CPU/SSD no modo Source)"
+        } else {
+            ""
+        };
+        return Ok(format!("{base_msg} • Autônomo sincronizado{hint}"));
     }
+    Ok(base_msg)
 }
 
 fn build_css() -> String {
@@ -520,6 +553,38 @@ fn build_css() -> String {
             font-size: 11px;
             font-weight: 700;
             color: @destructive_color;
+        }}
+        .sysup-auto-sep {{
+            background-color: alpha(@window_fg_color, 0.12);
+            min-height: 1px;
+            margin-top: 2px;
+            margin-bottom: 2px;
+        }}
+        .sysup-badge-on {{
+            background-color: alpha(@accent_color, 0.22);
+            border: 1px solid @accent_color;
+            border-radius: {pill_radius}px;
+            padding: 2px 8px;
+            font-size: 10px;
+            font-weight: 800;
+            color: @accent_color;
+        }}
+        .sysup-badge-off {{
+            background-color: alpha(@card_bg_color, 0.65);
+            border: 1px solid alpha(@window_fg_color, 0.22);
+            border-radius: {pill_radius}px;
+            padding: 2px 8px;
+            font-size: 10px;
+            font-weight: 800;
+            color: alpha(@window_fg_color, 0.72);
+        }}
+        button.scope-btn.danger-btn {{
+            border-color: alpha(@destructive_color, 0.55);
+            color: @destructive_color;
+        }}
+        button.scope-btn.danger-btn:hover {{
+            background-color: alpha(@destructive_color, 0.16);
+            border-color: @destructive_color;
         }}
         button.action-cancel, .action-cancel {{
             background-image: none;
@@ -677,12 +742,15 @@ fn fetch_pending_counts() -> PendingStats {
         Vec::new()
     };
 
+    let auto_status = auto::probe_auto_status();
+
     PendingStats {
         repo_count,
         aur_count,
         dot_count,
         soberano_ver,
         legacy_pkgs,
+        auto_status,
     }
 }
 
@@ -719,6 +787,53 @@ fn launch_legacy_cleanup_terminal() {
     let home = home_dir();
     let cmd = format!("\"{home}/dotfiles/scripts/soberano-cleanup-legacy.sh\"");
     spawn_kitty_command("Soberano — Limpeza de Legados", &cmd);
+}
+
+fn launch_enable_auto_terminal(cfg: &SystemConf) {
+    let home = home_dir();
+    let user = std::env::var("USER").unwrap_or_else(|_| "root".to_string());
+    let norm_time = parse_hhmm(&cfg.auto_time).unwrap_or_else(|_| "04:00".to_string());
+    let sched = if cfg.auto_mode == AutoSchedule::Manual {
+        AutoSchedule::Daily
+    } else {
+        cfg.auto_mode
+    };
+    let cmd = format!(
+        "printf '\\033[1;36m:: Ativando Modo Autônomo Soberano (1 única senha)\\033[0m\\n\
+         • Instala helper root endurecido (/usr/local/libexec/soberano-sysup-helper)\\n\
+         • Regra sudoers sem wildcards validada com visudo (/etc/sudoers.d/50-soberano-sysup)\\n\
+         • Timer systemd atualiza sistema oficial + Soberano sem pedir senha toda hora\\n\
+         • Adia automaticamente durante jogos, tela cheia ou bateria; nunca reinicia sozinho\\n\
+         • Você pode revogar tudo com 1 clique no painel a qualquer momento.\\n\\n'; \
+         sudo \"{home}/dotfiles/scripts/soberano-sysup-rs\" --install-auto-helper \
+         --user \"{user}\" --mode {} --scope {} --schedule {} --time {}",
+        cfg.mode.as_str(),
+        cfg.scope.as_str(),
+        sched.as_str(),
+        norm_time
+    );
+    spawn_kitty_command("Soberano — Ativar Modo Autônomo", &cmd);
+}
+
+fn launch_disable_auto_terminal() {
+    let home = home_dir();
+    let cmd = format!(
+        "printf '\\033[1;33m:: Revogando Modo Autônomo Soberano\\033[0m\\n\
+         Remove o helper root, a regra sudoers e o timer autônomo de sistema.\\n\\n'; \
+         sudo \"{home}/dotfiles/scripts/soberano-sysup-rs\" --uninstall-auto-helper"
+    );
+    spawn_kitty_command("Soberano — Revogar Modo Autônomo", &cmd);
+}
+
+fn launch_auto_log_terminal() {
+    let cmd = format!(
+        "printf '\\033[1;36m:: Log do Modo Autônomo ({})\\033[0m\\n\\n'; \
+         if [ -f \"{}\" ]; then tail -n 80 \"{}\"; else echo 'Nenhum registro ainda.'; fi",
+        auto::LOG_PATH,
+        auto::LOG_PATH,
+        auto::LOG_PATH
+    );
+    spawn_kitty_command("Soberano — Log do Modo Autônomo", &cmd);
 }
 
 fn run_cli() -> glib::ExitCode {
@@ -886,37 +1001,11 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     legacy_row.append(&legacy_btn);
     shell.append(&legacy_row);
 
-    // Fetch pending stats & legacy packages off the UI thread
+    // Fetch pending stats, legacy packages & autonomous status off the UI thread
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(fetch_pending_counts());
     });
-    {
-        let l_repo = l_repo.clone();
-        let l_aur = l_aur.clone();
-        let l_dot = l_dot.clone();
-        let sub_lbl = sub.clone();
-        let cpu_s = cpu_summary.clone();
-        let leg_row = legacy_row.clone();
-        let leg_lbl = legacy_lbl.clone();
-        glib::timeout_add_local(Duration::from_millis(80), move || {
-            if let Ok(st) = rx.try_recv() {
-                l_repo.set_text(&st.repo_count.to_string());
-                l_aur.set_text(&st.aur_count.to_string());
-                l_dot.set_text(&st.dot_count.to_string());
-                sub_lbl.set_text(&format!("Alvo nativo: {cpu_s} • Soberano {}", st.soberano_ver));
-                if !st.legacy_pkgs.is_empty() {
-                    leg_lbl.set_text(&format!(
-                        "Legados substituídos pela suíte Rust prontos para remoção segura: {}",
-                        st.legacy_pkgs.join(", ")
-                    ));
-                    leg_row.set_visible(true);
-                }
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        });
-    }
 
     // Mode Selection Cards
     let conf_state = Rc::new(RefCell::new(init_conf));
@@ -957,8 +1046,8 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     scope_row.append(&btn_scope_desk);
     scope_row.append(&btn_scope_all);
 
-    // Automation & Schedule Card
-    let sched_card = GtkBox::new(Orientation::Vertical, 8);
+    // Automation, Schedule & Autonomous Mode Card
+    let sched_card = GtkBox::new(Orientation::Vertical, 7);
     sched_card.add_css_class("sysup-card");
 
     let sched_top = GtkBox::new(Orientation::Horizontal, 8);
@@ -1024,6 +1113,117 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     sched_status.set_halign(gtk4::Align::Start);
     sched_status.set_wrap(true);
     sched_card.append(&sched_status);
+
+    // Opt-in Autonomous Headless System Update section (1× password setup, zero wildcards)
+    let auto_sep = GtkBox::new(Orientation::Horizontal, 0);
+    auto_sep.add_css_class("sysup-auto-sep");
+    sched_card.append(&auto_sep);
+
+    let auto_row = GtkBox::new(Orientation::Horizontal, 6);
+    let auto_lbl = Label::new(Some("󰒃  Modo Autônomo (Sistema)"));
+    auto_lbl.add_css_class("sysup-section-lbl");
+    auto_lbl.set_halign(gtk4::Align::Start);
+
+    let auto_badge = Label::new(Some("..."));
+    auto_badge.add_css_class("sysup-badge-off");
+
+    let auto_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    auto_spacer.set_hexpand(true);
+
+    let btn_auto_enable = Button::with_label("Ativar (1× senha)");
+    btn_auto_enable.add_css_class("scope-btn");
+    btn_auto_enable.set_visible(false);
+    btn_auto_enable.set_tooltip_text(Some(
+        "Pede senha 1 única vez para instalar o helper endurecido e atualizar o sistema oficial + Soberano no agendador",
+    ));
+
+    let btn_auto_now = Button::with_label("Rodar Agora");
+    btn_auto_now.add_css_class("scope-btn");
+    btn_auto_now.set_visible(false);
+    btn_auto_now.set_tooltip_text(Some(
+        "Dispara soberano-sysup-auto.service em segundo plano sem pedir senha",
+    ));
+
+    let btn_auto_log = Button::with_label("Log");
+    btn_auto_log.add_css_class("scope-btn");
+    btn_auto_log.set_visible(false);
+
+    let btn_auto_disable = Button::with_label("Revogar");
+    btn_auto_disable.add_css_class("scope-btn");
+    btn_auto_disable.add_css_class("danger-btn");
+    btn_auto_disable.set_visible(false);
+    btn_auto_disable.set_tooltip_text(Some(
+        "Remove o helper root, a regra sudoers e o timer autônomo de sistema",
+    ));
+
+    auto_row.append(&auto_lbl);
+    auto_row.append(&auto_badge);
+    auto_row.append(&auto_spacer);
+    auto_row.append(&btn_auto_enable);
+    auto_row.append(&btn_auto_now);
+    auto_row.append(&btn_auto_log);
+    auto_row.append(&btn_auto_disable);
+    sched_card.append(&auto_row);
+
+    let auto_desc = Label::new(Some(
+        "Verificando estado do modo autônomo de sistema...",
+    ));
+    auto_desc.add_css_class("sysup-sub");
+    auto_desc.set_halign(gtk4::Align::Start);
+    auto_desc.set_wrap(true);
+    sched_card.append(&auto_desc);
+
+    {
+        let cs = Rc::clone(&conf_state);
+        let te = time_entry.clone();
+        let nc = notify_chk.clone();
+        let cw = Rc::clone(&close_window);
+        btn_auto_enable.connect_clicked(move |_| {
+            {
+                let mut cur = cs.borrow_mut();
+                cur.auto_time = te.text().to_string();
+                cur.notify_sys = nc.is_active();
+                if cur.auto_mode == AutoSchedule::Manual {
+                    cur.auto_mode = AutoSchedule::Daily;
+                }
+            }
+            let snap = cs.borrow().clone();
+            let _ = apply_preferences(&snap);
+            launch_enable_auto_terminal(&snap);
+            cw();
+        });
+    }
+    {
+        let cw = Rc::clone(&close_window);
+        btn_auto_disable.connect_clicked(move |_| {
+            launch_disable_auto_terminal();
+            cw();
+        });
+    }
+    {
+        let cw = Rc::clone(&close_window);
+        btn_auto_log.connect_clicked(move |_| {
+            launch_auto_log_terminal();
+            cw();
+        });
+    }
+    {
+        let desc = auto_desc.clone();
+        btn_auto_now.connect_clicked(move |_| match auto::trigger_auto_now_non_interactive() {
+            Ok(()) => {
+                desc.remove_css_class("sysup-status-err");
+                desc.remove_css_class("sysup-sub");
+                desc.add_css_class("sysup-status-ok");
+                desc.set_text("✓ Atualização autônoma disparada em segundo plano (sem senha).");
+            }
+            Err(err) => {
+                desc.remove_css_class("sysup-status-ok");
+                desc.remove_css_class("sysup-sub");
+                desc.add_css_class("sysup-status-err");
+                desc.set_text(&err);
+            }
+        });
+    }
 
     let sync_ui_selection = {
         let cs = Rc::clone(&conf_state);
@@ -1170,6 +1370,80 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     shell.append(&sched_card);
     sync_ui_selection();
 
+    // Populate pending stats, legacy banner & autonomous status once worker finishes
+    {
+        let l_repo = l_repo.clone();
+        let l_aur = l_aur.clone();
+        let l_dot = l_dot.clone();
+        let sub_lbl = sub.clone();
+        let cpu_s = cpu_summary.clone();
+        let leg_row = legacy_row.clone();
+        let leg_lbl = legacy_lbl.clone();
+        let a_badge = auto_badge.clone();
+        let a_desc = auto_desc.clone();
+        let b_en = btn_auto_enable.clone();
+        let b_now = btn_auto_now.clone();
+        let b_log = btn_auto_log.clone();
+        let b_dis = btn_auto_disable.clone();
+        let n_chk = notify_chk.clone();
+        glib::timeout_add_local(Duration::from_millis(80), move || {
+            if let Ok(st) = rx.try_recv() {
+                l_repo.set_text(&st.repo_count.to_string());
+                l_aur.set_text(&st.aur_count.to_string());
+                l_dot.set_text(&st.dot_count.to_string());
+                sub_lbl.set_text(&format!("Alvo nativo: {cpu_s} • Soberano {}", st.soberano_ver));
+                if !st.legacy_pkgs.is_empty() {
+                    leg_lbl.set_text(&format!(
+                        "Legados substituídos pela suíte Rust prontos para remoção segura: {}",
+                        st.legacy_pkgs.join(", ")
+                    ));
+                    leg_row.set_visible(true);
+                }
+                let has_log = Path::new(auto::LOG_PATH)
+                    .metadata()
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false);
+                b_log.set_visible(has_log);
+
+                if st.auto_status.is_fully_active() {
+                    a_badge.set_text(if st.auto_status.service_running {
+                        "RODANDO"
+                    } else {
+                        "ATIVO"
+                    });
+                    a_badge.remove_css_class("sysup-badge-off");
+                    a_badge.add_css_class("sysup-badge-on");
+                    b_en.set_visible(false);
+                    b_now.set_visible(true);
+                    b_dis.set_visible(true);
+                    n_chk.set_visible(false);
+
+                    let detail = if st.auto_status.service_running {
+                        "Executando ciclo autônomo em segundo plano agora...".to_string()
+                    } else if let Some(lr) = &st.auto_status.last_run {
+                        format!("Última execução [{}]: {}", lr.status, lr.summary)
+                    } else {
+                        "Ativo: sistema oficial + Soberano no agendador (adia em jogos/bateria; nunca reinicia sozinho).".to_string()
+                    };
+                    a_desc.set_text(&detail);
+                } else {
+                    a_badge.set_text("DESATIVADO");
+                    a_badge.remove_css_class("sysup-badge-on");
+                    a_badge.add_css_class("sysup-badge-off");
+                    b_en.set_visible(true);
+                    b_now.set_visible(false);
+                    b_dis.set_visible(false);
+                    n_chk.set_visible(true);
+                    a_desc.set_text(
+                        "Opcional: pede senha 1× na ativação para atualizar Arch/CachyOS + Soberano sozinho (adia em jogos/bateria; revogável em 1 clique).",
+                    );
+                }
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
     let save_chk = CheckButton::with_label("Salvar este perfil como padrão ao iniciar");
     save_chk.add_css_class("sysup-sub");
     shell.append(&save_chk);
@@ -1276,17 +1550,92 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     window.present();
 }
 
+fn parse_opt_value(args: &[String], flag: &str) -> Option<String> {
+    let prefix = format!("{flag}=");
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == flag {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(rest) = args[i].strip_prefix(&prefix) {
+            return Some(rest.to_string());
+        }
+        i += 1;
+    }
+    None
+}
+
+fn exit_from_result(res: Result<(), String>) -> glib::ExitCode {
+    match res {
+        Ok(()) => glib::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("soberano-sysup-rs: {e}");
+            glib::ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> glib::ExitCode {
-    if std::env::args().any(|a| a == "--help" || a == "-h") {
-        println!("soberano-sysup-rs — Native Update, Scheduler & Compilation Center for Soberano");
-        println!("Usage: soberano-sysup-rs [--cli|--help|--version]");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("soberano-sysup-rs — Native Update, Scheduler & Autonomous Center for Soberano");
+        println!("Usage: soberano-sysup-rs [OPTIONS]");
+        println!("  --cli                      Interactive terminal menu");
+        println!("  --auto-status              Show autonomous system updater status");
+        println!("  --install-auto-helper      Install root-owned helper, visudo rule & systemd timer (requires sudo)");
+        println!("  --uninstall-auto-helper    Revoke & remove autonomous helper, sudoers & timer (requires sudo)");
+        println!("  --helper-run-auto          Run headless autonomous cycle (--dry-run supported)");
+        println!("  --helper-pacman-syu        Run signed official pacman -Syu (root helper)");
+        println!("  --helper-trigger-now       Start soberano-sysup-auto.service asynchronously (root helper)");
+        println!("  --helper-sync-schedule     Sync validated schedule from user system.conf (root helper)");
+        println!("  --version                  Show version");
         return glib::ExitCode::SUCCESS;
     }
-    if std::env::args().any(|a| a == "--version" || a == "-V") {
+    if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("soberano-sysup-rs {}", env!("CARGO_PKG_VERSION"));
         return glib::ExitCode::SUCCESS;
     }
-    if std::env::args().any(|a| a == "--cli") || std::env::var_os("WAYLAND_DISPLAY").is_none() {
+    if args.iter().any(|a| a == "--auto-status") {
+        auto::print_auto_status();
+        return glib::ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--helper-pacman-syu") {
+        return exit_from_result(auto::helper_pacman_syu());
+    }
+    if args.iter().any(|a| a == "--helper-trigger-now") {
+        return exit_from_result(auto::helper_trigger_now());
+    }
+    if args.iter().any(|a| a == "--helper-sync-schedule") {
+        return exit_from_result(auto::helper_sync_schedule());
+    }
+    if args.iter().any(|a| a == "--helper-run-auto") {
+        let dry = args.iter().any(|a| a == "--dry-run");
+        return exit_from_result(auto::helper_run_auto(dry));
+    }
+    if args.iter().any(|a| a == "--install-auto-helper") {
+        let user = parse_opt_value(&args, "--user");
+        let mode = parse_opt_value(&args, "--mode")
+            .map(|v| UpdateMode::parse(&v))
+            .unwrap_or(UpdateMode::Fast);
+        let scope = parse_opt_value(&args, "--scope")
+            .map(|v| RebuildScope::parse(&v))
+            .unwrap_or(RebuildScope::Desktop);
+        let schedule = parse_opt_value(&args, "--schedule")
+            .map(|v| AutoSchedule::parse(&v))
+            .unwrap_or(AutoSchedule::Daily);
+        let time = parse_opt_value(&args, "--time").unwrap_or_else(|| "04:00".to_string());
+        return exit_from_result(auto::install_auto_helper(
+            user.as_deref(),
+            mode,
+            scope,
+            schedule,
+            &time,
+        ));
+    }
+    if args.iter().any(|a| a == "--uninstall-auto-helper") {
+        return exit_from_result(auto::uninstall_auto_helper());
+    }
+    if args.iter().any(|a| a == "--cli") || std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return run_cli();
     }
 

@@ -183,6 +183,19 @@ else
     ROOT_ACTIONS+=("soberano-power --install-helper")
 fi
 
+# 4b. Optional Autonomous System Updater (opt-in; OK when off or fully active, WARN only if half-installed)
+if [ -x /usr/local/libexec/soberano-sysup-helper ] || [ -f /etc/sudoers.d/50-soberano-sysup ] || [ -f /etc/soberano/sysup-auto.conf ]; then
+    if [ -x /usr/local/libexec/soberano-sysup-helper ] && [ -f /etc/soberano/sysup-auto.conf ] \
+        && timeout 2 sudo -n -l /usr/local/libexec/soberano-sysup-helper --helper-sync-schedule >/dev/null 2>&1; then
+        AUTO_TMR="$(systemctl is-active soberano-sysup-auto.timer 2>/dev/null || echo inactive)"
+        rec_ok "Modo Autônomo SysUp" "Ativo via visudo (timer: ${AUTO_TMR})"
+    else
+        rec_warn "Modo Autônomo SysUp" "Instalação parcial detectada — reative ou revogue via soberano-sysup"
+    fi
+else
+    rec_ok "Modo Autônomo SysUp" "Sob demanda / com senha (opt-in no Soberano Update)"
+fi
+
 # 5. GTK3 / GTK4 dark mode, Nemo palette & inode/directory MIME
 GTK_ISSUES=()
 grep -q 'colors\.css' "$CONFIG_DIR/gtk-3.0/gtk.css" 2>/dev/null || GTK_ISSUES+=("gtk-3.0/gtk.css")
