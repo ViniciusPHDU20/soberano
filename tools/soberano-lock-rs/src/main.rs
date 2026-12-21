@@ -7,6 +7,7 @@
 //!   soberano-lock-rs --print-default-config    prints the commented example config
 
 mod app;
+mod audio;
 mod auth;
 mod clock;
 mod presets;
@@ -72,6 +73,15 @@ fn print_summary(theme: &ResolvedTheme) {
     }
     println!("fonte UI: {} | fonte relógio: {}", theme.font_ui, theme.font_clock);
     println!("PAM: {}", theme.config.auth.service);
+    if theme.config.audio.enabled {
+        println!(
+            "áudio: {} (lock/error/open .opus, vol {:.0}%)",
+            theme.sound_slug,
+            theme.config.audio.volume * 100.0
+        );
+    } else {
+        println!("áudio: desligado");
+    }
     println!(
         "paleta: canvas={} clock={} date={} field_bg={} accent={} error={} warning={}",
         p.canvas.hex(),

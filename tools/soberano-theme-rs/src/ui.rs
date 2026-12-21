@@ -1346,6 +1346,13 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     let btn_lock_mode = Button::with_label(lock_mode_label(&lock_state.borrow().bg_mode));
     btn_lock_mode.add_css_class("ts-action-secondary");
 
+    let btn_lock_audio = Button::with_label(if lock_state.borrow().audio_enabled {
+        "Som: ON"
+    } else {
+        "Som: OFF"
+    });
+    btn_lock_audio.add_css_class("ts-action-secondary");
+
     let btn_lock_test = Button::with_label("Testar agora");
     btn_lock_test.add_css_class("ts-action-primary");
 
@@ -1353,6 +1360,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     lock_bar.append(&btn_lock_anim);
     lock_bar.append(&btn_lock_fps);
     lock_bar.append(&btn_lock_mode);
+    lock_bar.append(&btn_lock_audio);
     lock_bar.append(&btn_lock_test);
     lock_page.append(&lock_bar);
 
@@ -1379,6 +1387,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let b_anim = btn_lock_anim.clone();
         let b_fps = btn_lock_fps.clone();
         let b_mode = btn_lock_mode.clone();
+        let b_audio = btn_lock_audio.clone();
         Rc::new(move || {
             let cfg = state.borrow().clone();
             let active_ext_ref = active_ext_slug_for_lock
@@ -1402,6 +1411,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 "video" => "Fundo: Vídeo",
                 _ => "Fundo: Auto",
             });
+            b_audio.set_label(if cfg.audio_enabled { "Som: ON" } else { "Som: OFF" });
             for (key, btn, badge) in handles.borrow().iter() {
                 let selected = *key == cfg.theme;
                 if selected {
@@ -1447,6 +1457,17 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                     "image" => "color".to_string(),
                     _ => "auto".to_string(),
                 };
+            }
+            refresh();
+        });
+    }
+    {
+        let state = Rc::clone(&lock_state);
+        let refresh = Rc::clone(&persist_and_refresh_lock);
+        btn_lock_audio.connect_clicked(move |_| {
+            {
+                let mut st = state.borrow_mut();
+                st.audio_enabled = !st.audio_enabled;
             }
             refresh();
         });
@@ -1572,7 +1593,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
             lp.architecture.to_string(),
             lp.fx_badge.to_string(),
             lp.material_badge.to_string(),
-            "Matugen".to_string(),
+            "DSP .opus".to_string(),
             format!(
                 "{:02} {} {} {} {} {} {}",
                 t.id,

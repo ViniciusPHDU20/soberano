@@ -1,6 +1,6 @@
 # soberano-theme-rs
 
-Motor nativo em Rust (zero Python residente) responsável por aplicar os **23 bundles de temas oficiais**, os **26 presets de barra Wayle**, os **shaders GLSL 300 es adaptativos**, pacotes **externos declarativos (`theme.toml`)**, a **Loja GitHub** com verificação obrigatória de SHA-256 e a configuração cirúrgica do **Lockscreen Nativo (`~/.config/soberano-lock/config.toml`)** — além do estúdio visual GTK4 **Soberano Studio** (4 abas: `Temas`, `Barras`, `Bloqueio · 23`, `Loja`), que adapta sua própria geometria, texturas e emblema ao tema ativo.
+Motor nativo em Rust (zero Python residente) responsável por aplicar os **23 bundles de temas oficiais**, os **26 presets de barra Wayle**, os **shaders GLSL 300 es adaptativos**, pacotes **externos declarativos (`theme.toml`)**, a **Loja GitHub** com verificação obrigatória de SHA-256 e a configuração cirúrgica do **Lockscreen Nativo (`~/.config/soberano-lock/config.toml`)** (perfil independente, GPU/FPS, fundo e áudio DSP por tema) — além do estúdio visual GTK4 **Soberano Studio** (4 abas: `Temas`, `Barras`, `Bloqueio · 23` com 23 miniaturas Cairo 1:1, `Loja`), que adapta sua própria geometria, texturas e emblema ao tema ativo.
 
 ## Comandos CLI
 

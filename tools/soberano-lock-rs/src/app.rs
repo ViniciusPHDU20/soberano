@@ -1,6 +1,7 @@
 //! Wayland session-lock client: owns the ext-session-lock-v1 lock, one lock
 //! surface per output, keyboard input, PAM worker and the render loop.
 
+use crate::audio::{self, LockSound};
 use crate::auth::{self, AuthOutcome};
 use crate::clock;
 use crate::presets;
@@ -517,6 +518,7 @@ impl LockApp {
             }
             AuthOutcome::Denied(reason) => {
                 log::warn!("PAM negou a tentativa ({reason})");
+                audio::play(&self.theme, LockSound::Error);
                 self.fail_count = self.fail_count.saturating_add(1);
                 self.failure = Failure::Denied;
                 self.error_flash_start = Some(Instant::now());
@@ -544,6 +546,7 @@ impl LockApp {
             return;
         }
         self.unlocked = true;
+        audio::play(&self.theme, LockSound::Unlock);
         self.password.zeroize();
         self.password.clear();
         match self.session_lock.as_ref() {
@@ -828,6 +831,9 @@ impl LockApp {
 impl SessionLockHandler for LockApp {
     fn locked(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _session_lock: SessionLock) {
         log::info!("sessão bloqueada ({} output(s))", self.outputs.len());
+        if !self.unlocked {
+            audio::play(&self.theme, LockSound::Lock);
+        }
         if self.pending_unlock {
             self.pending_unlock = false;
             if let Some(lock) = self.session_lock.as_ref() {

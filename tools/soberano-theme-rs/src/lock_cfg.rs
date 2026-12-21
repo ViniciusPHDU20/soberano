@@ -24,6 +24,8 @@ pub struct LockScreenSettings {
     pub fps: u32,
     /// `"auto"` (Wallpaper Engine video/scene or static), `"image"`, or `"color"`.
     pub bg_mode: String,
+    /// Per-theme DSP audio feedback (`[audio] enabled`).
+    pub audio_enabled: bool,
 }
 
 impl Default for LockScreenSettings {
@@ -33,6 +35,7 @@ impl Default for LockScreenSettings {
             ambient: true,
             fps: 60,
             bg_mode: "auto".to_string(),
+            audio_enabled: true,
         }
     }
 }
@@ -50,161 +53,161 @@ pub const LOCK_PROFILES: &[LockProfileMeta] = &[
     LockProfileMeta {
         id: 1,
         style: "nordic-card",
-        architecture: "Card nórdico equilibrado com vidro fosco",
+        architecture: "Relógio livre no topo + horizonte + card 3 chips",
         fx_badge: "Névoa Seda",
         material_badge: "Frost",
     },
     LockProfileMeta {
         id: 2,
         style: "cyber-hud",
-        architecture: "HUD chanfrado à esquerda com espinha neon",
+        architecture: "Espinha neon à esquerda + deck chanfrado + telemetria",
         fx_badge: "Chuva Neon",
-        material_badge: "Scanlines",
+        material_badge: "Hatch",
     },
     LockProfileMeta {
         id: 3,
         style: "velvet-card",
-        architecture: "Cartão aveludado central com halo suave",
+        architecture: "Cartão aveludado central + coroa pílula 3 pérolas",
         fx_badge: "Bokeh Quente",
-        material_badge: "Vignette",
+        material_badge: "Aurora",
     },
     LockProfileMeta {
         id: 4,
         style: "zen-split",
-        architecture: "Divisão vertical shoji com anel zen",
+        architecture: "Divisão vertical shoji + selo hanko + anel zen",
         fx_badge: "Ondas Zen",
         material_badge: "Washi",
     },
     LockProfileMeta {
         id: 5,
         style: "everforest-sanctuary",
-        architecture: "Santuário orgânico com moldura fosca",
+        architecture: "Santuário botânico à esquerda + caule + floresta livre",
         fx_badge: "Vagalumes",
-        material_badge: "Frost",
+        material_badge: "Clean",
     },
     LockProfileMeta {
         id: 6,
         style: "crimson-eclipse",
-        architecture: "Disco solar eclipse com corona luminosa",
+        architecture: "Eclipse solar com asas corona + baia blindada",
         fx_badge: "Corona Solar",
         material_badge: "Vignette",
     },
     LockProfileMeta {
         id: 7,
         style: "aurora-dual",
-        architecture: "Palco dual com cortinas Aurora + EQ 9B",
+        architecture: "Duas cápsulas topo/base + céu livre + EQ 9 bandas",
         fx_badge: "Aurora + EQ",
         material_badge: "Aurora",
     },
     LockProfileMeta {
         id: 8,
         style: "sakura-corner",
-        architecture: "Cápsula assimétrica de canto em vidro",
+        architecture: "Notch topo + relógio direita + pod vidro esquerda",
         fx_badge: "Pétalas 3D",
-        material_badge: "Washi",
+        material_badge: "Aurora",
     },
     LockProfileMeta {
         id: 9,
         style: "frost-glass",
-        architecture: "Painel de vidro líquido cristalino central",
+        architecture: "Lente dupla cristal glacial + 4 vértices luminosos",
         fx_badge: "Vidro Líquido",
         material_badge: "Frost",
     },
     LockProfileMeta {
         id: 10,
         style: "rog-deck",
-        architecture: "Deck tático chanfrado com colchetes HUD",
+        architecture: "Colchetes L + cockpit esquerda + barras Armory direita",
         fx_badge: "Scanner ROG",
         material_badge: "Hatch",
     },
     LockProfileMeta {
         id: 11,
         style: "swiss-sidebar",
-        architecture: "Barra lateral editorial Bauhaus altura total",
+        architecture: "Coluna editorial Bauhaus 38% + régua cinética",
         fx_badge: "Glint Suíço",
-        material_badge: "Grid",
+        material_badge: "Clean",
     },
     LockProfileMeta {
         id: 12,
         style: "retro-tty",
-        architecture: "Terminal TTY duplo com fósforo CRT",
+        architecture: "Janela TTY com barra título + cursor piscando CRT",
         fx_badge: "Fósforo CRT",
         material_badge: "Scanlines",
     },
     LockProfileMeta {
         id: 13,
         style: "archipelago-islands",
-        architecture: "Ilhas flutuantes separadas com levitação",
-        fx_badge: "Ilhas + Bokeh",
-        material_badge: "Frost",
+        architecture: "Trio de ilhas diagonais levitando em vidro fosco",
+        fx_badge: "3 Ilhas + Bokeh",
+        material_badge: "Aurora",
     },
     LockProfileMeta {
         id: 14,
         style: "macos-dock",
-        architecture: "Relógio aéreo no topo + dock inferior vidro",
+        architecture: "Ilha topo + relógio aéreo + dock inferior vidro",
         fx_badge: "Cáusticas Vidro",
         material_badge: "Frost",
     },
     LockProfileMeta {
         id: 15,
         style: "stealth-strip",
-        architecture: "Faixa noir full-width + horizonte laser",
+        architecture: "Relógio direita + faixa noir base + horizonte laser",
         fx_badge: "Laser + Foco",
         material_badge: "Clean",
     },
     LockProfileMeta {
         id: 16,
         style: "blueprint-cad",
-        architecture: "Prancha técnica CAD com carimbo e mira",
+        architecture: "Prancha CAD com régua scanner + carimbo inferior dir.",
         fx_badge: "Scan Plotter",
         material_badge: "Grid",
     },
     LockProfileMeta {
         id: 17,
         style: "portal-ring",
-        architecture: "Portal dimensional concêntrico giratório",
+        architecture: "Vórtice dimensional + anéis + 2 satélites orbitais",
         fx_badge: "Vórtice Espiral",
-        material_badge: "Aurora",
+        material_badge: "Vignette",
     },
     LockProfileMeta {
         id: 18,
         style: "baphomet-altar",
-        architecture: "Altar hermético com selo rotativo",
+        architecture: "Monólito gravado duplo + selo giratório + brasas",
         fx_badge: "Brasas + Selo",
         material_badge: "Vignette",
     },
     LockProfileMeta {
         id: 19,
         style: "chronos-astrolabe",
-        architecture: "Mostrador astrolábio com planeta orbital",
+        architecture: "Astrolábio triplo + pontos cardeais + planeta orbital",
         fx_badge: "Órbita Horol.",
-        material_badge: "Hatch",
+        material_badge: "Vignette",
     },
     LockProfileMeta {
         id: 20,
         style: "sonar-radar",
-        architecture: "Escopo PPI abissal com varredura + blips",
+        architecture: "Escopo PPI com feixe rotativo + 3 blips reativos",
         fx_badge: "Radar + Blips",
         material_badge: "Grid",
     },
     LockProfileMeta {
         id: 21,
         style: "origami-fold",
-        architecture: "Cartão geométrico dobrado com vincos",
+        architecture: "Relógio direita + cartão 0px sombra dura esquerda",
         fx_badge: "Névoa Seda",
         material_badge: "Washi",
     },
     LockProfileMeta {
         id: 22,
         style: "tape-cassette",
-        architecture: "Deck cassete Hi-Fi com carretéis + VU",
+        architecture: "Deck horizontal duplo + VU central + carretéis",
         fx_badge: "Carretéis + VU",
         material_badge: "Scanlines",
     },
     LockProfileMeta {
         id: 23,
         style: "biolum-dome",
-        architecture: "Domo abissal com esporos bioluminescentes",
+        architecture: "Domo abissal + 2 bolhas orbitando + esporos",
         fx_badge: "Esporos + Água",
         material_badge: "Aurora",
     },
@@ -294,6 +297,13 @@ pub fn read_lock_settings_from(toml_text: &str) -> LockScreenSettings {
                     cfg.bg_mode = m;
                 }
             }
+            ("audio", "enabled") => {
+                if val.eq_ignore_ascii_case("true") {
+                    cfg.audio_enabled = true;
+                } else if val.eq_ignore_ascii_case("false") {
+                    cfg.audio_enabled = false;
+                }
+            }
             _ => {}
         }
     }
@@ -350,10 +360,12 @@ pub fn apply_lock_settings_to(existing: &str, cfg: &LockScreenSettings) -> Strin
     let ambient_val = if cfg.ambient { "true" } else { "false" };
     let fps_val = cfg.fps.clamp(1, 60).to_string();
     let mode_val = format!("\"{}\"", cfg.bg_mode.replace('"', ""));
+    let audio_val = if cfg.audio_enabled { "true" } else { "false" };
 
     let s1 = upsert_toml_table(&base, "profile", &[("theme", &theme_val)]);
     let s2 = upsert_toml_table(&s1, "background", &[("mode", &mode_val)]);
-    upsert_toml_table(&s2, "motion", &[("ambient", ambient_val), ("fps", &fps_val)])
+    let s3 = upsert_toml_table(&s2, "motion", &[("ambient", ambient_val), ("fps", &fps_val)]);
+    upsert_toml_table(&s3, "audio", &[("enabled", audio_val)])
 }
 
 pub fn save_lock_settings(cfg: &LockScreenSettings) -> Result<PathBuf, String> {
@@ -466,6 +478,7 @@ size = 190.0
             ambient: true,
             fps: 60,
             bg_mode: "auto".to_string(),
+            audio_enabled: true,
         };
         let next = apply_lock_settings_to(existing, &cfg);
         assert!(next.contains("service = \"soberano-lock\""));
@@ -473,6 +486,7 @@ size = 190.0
         assert!(next.contains("size = 190.0"));
         assert!(next.contains("[profile]\ntheme = \"20\""));
         assert!(next.contains("[motion]\nambient = true\nfps = 60"));
+        assert!(next.contains("[audio]\nenabled = true"));
 
         let parsed = read_lock_settings_from(&next);
         assert_eq!(parsed, cfg);
@@ -492,19 +506,26 @@ dim = 0.40
 shake = true
 ambient = false
 fps = 30
+
+[audio]
+enabled = true
+volume = 0.55
 ";
         let cfg = LockScreenSettings {
             theme: "auto".to_string(),
             ambient: true,
             fps: 60,
             bg_mode: "color".to_string(),
+            audio_enabled: false,
         };
         let next = apply_lock_settings_to(existing, &cfg);
         assert_eq!(next.matches("[profile]").count(), 1);
         assert_eq!(next.matches("[motion]").count(), 1);
         assert_eq!(next.matches("[background]").count(), 1);
+        assert_eq!(next.matches("[audio]").count(), 1);
         assert!(next.contains("dim = 0.40"));
         assert!(next.contains("shake = true"));
+        assert!(next.contains("volume = 0.55"));
         let parsed = read_lock_settings_from(&next);
         assert_eq!(parsed, cfg);
     }

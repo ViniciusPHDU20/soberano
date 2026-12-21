@@ -3,6 +3,7 @@
 //! Layering: built-in/material preset < `<external-theme-dir>/lock.toml` <
 //! `~/.config/soberano-lock/config.toml`. Every key is optional.
 
+use crate::audio;
 use crate::presets;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -32,6 +33,7 @@ pub struct Config {
     pub hint: HintCfg,
     pub auth: AuthCfg,
     pub motion: MotionCfg,
+    pub audio: AudioCfg,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -358,6 +360,23 @@ impl Default for MotionCfg {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AudioCfg {
+    /// Plays the lockscreen theme's own DSP `.opus` sounds on lock, error, and unlock.
+    pub enabled: bool,
+    /// Output volume (0.0..=1.0).
+    pub volume: f32,
+}
+impl Default for AudioCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            volume: 0.72,
+        }
+    }
+}
+
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
         let l = &self.layout;
@@ -450,6 +469,9 @@ impl Config {
         }
         if !(1..=60).contains(&self.motion.fps) {
             return Err("motion.fps deve estar entre 1 e 60".into());
+        }
+        if !(0.0..=1.0).contains(&self.audio.volume) || !self.audio.volume.is_finite() {
+            return Err("audio.volume deve estar entre 0.0 e 1.0".into());
         }
         Ok(())
     }
@@ -673,6 +695,10 @@ pub struct ResolvedTheme {
     /// and `ffmpeg` is missing or fails to decode.
     pub background_fallback: Option<PathBuf>,
     pub profile_label: String,
+    pub sound_slug: String,
+    pub sound_ext_dir: Option<PathBuf>,
+    pub sounds_root: PathBuf,
+    pub config_home: PathBuf,
     pub warning: Option<String>,
 }
 
@@ -1084,7 +1110,7 @@ fn resolve_theme(
 ) -> Result<ResolvedTheme, String> {
     let mut warning: Option<String> = None;
 
-    let (profile_label, base_font, static_wallpaper) = match &kind {
+    let (profile_label, base_font, static_wallpaper, sound_slug, sound_ext_dir) = match &kind {
         ProfileKind::Builtin { id } => {
             let style = soberano_theme_style::ThemeUiStyle::for_theme(*id);
             let mut font = soberano_theme_style::primary_font_name(style.font_family).to_string();
@@ -1098,6 +1124,8 @@ fn resolve_theme(
                 format!("{} (built-in #{})", style.display_name, id),
                 font,
                 wp,
+                audio::builtin_sound_slug(*id).to_string(),
+                None,
             )
         }
         ProfileKind::External { slug, dir } => {
@@ -1112,7 +1140,14 @@ fn resolve_theme(
                 .map(PathBuf::from)
                 .filter(|p| p.is_file());
             let wp = user_wp.or(info.wallpaper);
-            (format!("{} (externo:{})", info.name, slug), font, wp)
+            let base_slug = audio::builtin_sound_slug(info.base_theme_id.unwrap_or(1)).to_string();
+            (
+                format!("{} (externo:{})", info.name, slug),
+                font,
+                wp,
+                base_slug,
+                Some(dir.clone()),
+            )
         }
     };
 
@@ -1211,6 +1246,10 @@ fn resolve_theme(
         background,
         background_fallback,
         profile_label,
+        sound_slug,
+        sound_ext_dir,
+        sounds_root: audio::resolve_sounds_root(&paths.home),
+        config_home: paths.config_home.clone(),
         warning,
     })
 }
@@ -1324,6 +1363,10 @@ pub fn minimal(paths: &EnvPaths) -> ResolvedTheme {
         background: Background::Color,
         background_fallback: None,
         profile_label: "fallback mínimo".into(),
+        sound_slug: "nordic-slate".into(),
+        sound_ext_dir: None,
+        sounds_root: audio::resolve_sounds_root(&paths.home),
+        config_home: paths.config_home.clone(),
         warning: Some("configuração inválida; usando padrões seguros".into()),
     }
 }

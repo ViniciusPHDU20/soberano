@@ -156,8 +156,8 @@ hl.bind(mainMod .. " + ALT + S",        hl.dsp.exec_cmd(shaderScript .. " menu")
 hl.bind(mainMod .. " + ALT + N",        hl.dsp.exec_cmd(shaderScript .. " toggle-night"))
 hl.bind(mainMod .. " + ALT + V",        hl.dsp.exec_cmd(shaderScript .. " toggle-vibrance"))
 
--- Session & Lock
-local lockCmd = scriptsDir .. "/soberano-sound.sh lock; ([ -x " .. scriptsDir .. "/soberano-lock-rs ] && (pidof soberano-lock-rs || " .. scriptsDir .. "/soberano-lock-rs)) || (command -v hyprlock >/dev/null && (pidof hyprlock || hyprlock)) || loginctl lock-session"
+-- Session & Lock (soberano-lock-rs toca o som DSP do próprio tema de bloqueio; fallback mantém soberano-sound.sh)
+local lockCmd = "([ -x " .. scriptsDir .. "/soberano-lock-rs ] && (pidof soberano-lock-rs || " .. scriptsDir .. "/soberano-lock-rs)) || (" .. scriptsDir .. "/soberano-sound.sh lock; command -v hyprlock >/dev/null && (pidof hyprlock || hyprlock)) || loginctl lock-session"
 hl.bind(mainMod .. " + L",             hl.dsp.exec_cmd(lockCmd))
 hl.bind("CONTROL + ALT + L",           hl.dsp.exec_cmd(lockCmd))
 hl.bind("CONTROL + ALT + Delete",      hl.dsp.exec_cmd("hyprctl dispatch exit"))

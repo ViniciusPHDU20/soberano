@@ -20,7 +20,8 @@ MVP funcional (monitor único ou múltiplos, saída lógica):
 - shader de fundo com **blur 32-tap em disco de Vogel**, `dim`, `grayscale`, `tint`, vinheta e 8 materiais procedurais WGSL (`clean`, `frost`, `scanlines`, `grid`, `hatch`, `washi`, `aurora`, `vignette`)
 - shader SDF instanciado (11 primitivas: retângulo, chanfro 45°, vidro fosco com brilho ao cursor, faixa estrutural, moldura dupla gravada, scanlines/grade, anel/círculo giratório tracejado, sublinhado minimalista, halo radial pulsante, feixe giratório de sonar e arco de eclipse solar)
 - **animações reativas na GPU a 60 FPS em todos os 23 temas** (`motion.ambient`, `motion.entrance_ms = 520`, `motion.fps = 60`): **12 camadas WGSL dedicadas** (esporos + cáusticas abissais, pétalas sakura em 3 camadas, cortinas de aurora boreal + EQ 9 bandas, chuva neon + scanner tático, fósforo CRT + VU/carretéis, vórtice espiral dimensional, brasas + selo rotativo, corona solar, vidro líquido reativo, vagalumes/bokeh, névoa seda e glint arquitetural/laser), **paralaxe 3D + spotlight ao cursor via `wl_pointer`**, halo expansivo + barra de carga ao digitar, onda de scanner PAM e choque carmim em erro
-- seletor independente no **Soberano Studio** (`soberano-theme-rs lock` → aba `Bloqueio · 23`), permitindo escolher um tema de bloqueio separado do desktop (ou `auto`), alternar GPU/FPS/fundo e testar em 1 clique sem alterar `[auth]`
+- **áudio DSP nativo por tema (`[audio]`)**: toca `lock.opus` ao travar, `error.opus` em senha incorreta e `open.opus` (fallback `theme.opus`) ao desbloquear usando o pacote de som do **próprio tema escolhido para a tela de bloqueio** (23 packs em `sounds/themes/<slug>/` ou `sounds/` de tema externo da Loja) via `pw-play -P` com `state.restore-props=false`, respeitando mute global (`~/.config/soberano/sound.conf`) e `[audio] enabled`
+- seletor independente no **Soberano Studio** (`soberano-theme-rs lock` → aba `Bloqueio · 23`), permitindo escolher um tema de bloqueio separado do desktop (ou `auto`) com miniaturas vetoriais Cairo 1:1 de cada arquitetura, alternar GPU/FPS/Fundo/Som e testar em 1 clique sem alterar `[auth]`
 - relógio/data localizados (`pt_BR`/`en_US`), alinhamento `left`/`center`/`right`, nome do usuário, máscara de senha, dica, status
 - autenticação PAM em thread dedicada (`pam 0.8`), senha zerada com `zeroize`
 - `Caps Lock` em tempo real, shake em senha errada, lockout opcional por tentativas
@@ -160,6 +161,7 @@ tema externo) → **`config.toml` do usuário**. A config do usuário sempre ven
 | `[hint]` | `show`, `x`, `y`, `size`, `text` | dica inferior |
 | `[auth]` | `service`, `lockout_after`, `lockout_ms`, `max_length` | PAM e política de tentativas |
 | `[motion]` | `shake`, `shake_amp`, `shake_ms`, `ambient`, `entrance_ms`, `fps` | shake em senha errada + animações procedurais WGSL a 60 FPS e transição de entrada |
+| `[audio]` | `enabled`, `volume` | sons DSP `.opus` exclusivos do tema da tela de bloqueio (travar, erro, desbloquear) |
 
 Posições são normalizadas `0.0..=1.0` (o `x,y` é o **centro** do elemento). Tamanhos
 são px lógicos na referência 1080p lógica: em 2560×1440 lógico tudo escala por
