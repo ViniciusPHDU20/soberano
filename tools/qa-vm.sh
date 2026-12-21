@@ -233,7 +233,11 @@ if [ ! -f "$BASE_QCOW" ]; then
     exit 1
 fi
 
-TMP_VM="$(mktemp -d /tmp/soberano-qa-vm.XXXXXX)"
+# Place disposable qcow2 overlay on real disk (/var/tmp) rather than tmpfs /tmp so
+# package install + S4 swapfile write never hit ENOSPC (which pauses QEMU via werror=enospc).
+QA_TMP_BASE="${SOBERANO_QA_TMPDIR:-/var/tmp}"
+[ -d "$QA_TMP_BASE" ] && [ -w "$QA_TMP_BASE" ] || QA_TMP_BASE="/tmp"
+TMP_VM="$(mktemp -d "${QA_TMP_BASE}/soberano-qa-vm.XXXXXX")"
 cleanup() {
     if [ "$KEEP_VM" = false ]; then
         if [ -f "$TMP_VM/qemu.pid" ]; then
@@ -915,6 +919,19 @@ soundd_svc_ok=0
 if systemctl --user is-active --quiet soberano-soundd.service 2>/dev/null; then
     soundd_svc_ok=1
 fi
+audiod_svc_ok=0
+if systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null \
+    && ~/dotfiles/scripts/soberano-audiod status >/dev/null 2>&1; then
+    audiod_svc_ok=1
+fi
+lock_chk_ok=0
+if ~/dotfiles/scripts/soberano-lock-rs --check >/dev/null 2>&1; then
+    lock_chk_ok=1
+fi
+legacy_clean_ok=0
+if [ -z "$(~/dotfiles/scripts/soberano-cleanup-legacy.sh --list 2>/dev/null || echo ERR)" ]; then
+    legacy_clean_ok=1
+fi
 
 # 6. Verify autoupdate TimeoutStartSec >= 900, GTK3/GTK4 dark + Matugen import, and Nemo MIME default
 au_timeout=$(grep -m1 "^TimeoutStartSec=" ~/.config/systemd/user/soberano-autoupdate.service 2>/dev/null | cut -d= -f2 || echo 0)
@@ -928,18 +945,18 @@ if grep -q "colors\.css" ~/.config/gtk-3.0/gtk.css 2>/dev/null \
 fi
 dir_mime=$(xdg-mime query default inode/directory 2>/dev/null || echo NONE)
 
-printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM_OFF(swap=%s wayle=%s stuck=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s SOUNDD_SVC=%s SND_CTL=%s SCHEME=%s ANIM=%s KILL_CLI=%s HUD_RESTORE=%s AWWW_Z=%s HUD_GPU_FDS=%s AU_TO=%s GTK_DARK=%s MIME=%s IPC=(%s)\n" \
+printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM_OFF(swap=%s wayle=%s stuck=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s SOUNDD_SVC=%s AUDIOD_SVC=%s LOCK_CHK=%s LEGACY_CLEAN=%s SND_CTL=%s SCHEME=%s ANIM=%s KILL_CLI=%s HUD_RESTORE=%s AWWW_Z=%s HUD_GPU_FDS=%s AU_TO=%s GTK_DARK=%s MIME=%s IPC=(%s)\n" \
     "$generic_sudo_rc" "$bad_rc" \
     "$gm_on_state" "$gm_on_swap" "$gm_on_wayle" "$gm_on_stuck" \
     "$gm_off_swap" "$gm_off_wayle" "$gm_off_stuck" \
-    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt" "$snd_log_ok" "$soundd_svc_ok" "$snd_ctl_ok" "$scheme_ok" "$anim_ok" "$kill_cli_ok" "$hud_restore_ok" "$awww_z" "$hud_gpu_fds" "$au_timeout" "$gtk_ok" "$dir_mime" "$ipc_bench"
+    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt" "$snd_log_ok" "$soundd_svc_ok" "$audiod_svc_ok" "$lock_chk_ok" "$legacy_clean_ok" "$snd_ctl_ok" "$scheme_ok" "$anim_ok" "$kill_cli_ok" "$hud_restore_ok" "$awww_z" "$hud_gpu_fds" "$au_timeout" "$gtk_ok" "$dir_mime" "$ipc_bench"
 
 [ "$generic_sudo_rc" -ne 0 ] && [ "$bad_rc" -ne 0 ] \
     && [ "$gm_on_state" = "1" ] && [ "$gm_on_swap" = "10" ] && [ "$gm_on_wayle" != "active" ] && [ "$gm_on_stuck" = "0" ] \
     && [ "$gm_off_swap" = "60" ] && [ "$gm_off_wayle" = "active" ] && [ "$gm_off_stuck" = "0" ] \
     && [ "$sh_v" = "vibrance" ] && [ "$sh_off" = "off" ] && [ "$sh_back" = "vibrance" ] \
     && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" = "10" ] \
-    && [ "$snd_log_ok" = "1" ] && [ "$soundd_svc_ok" = "1" ] && [ "$snd_ctl_ok" = "1" ] && [ "$scheme_ok" = "1" ] && [ "$anim_ok" = "1" ] && [ "$kill_cli_ok" = "1" ] && [ "$hud_restore_ok" = "1" ] && [ "$awww_z" = "0" ] && [ "$hud_gpu_fds" = "0" ] \
+    && [ "$snd_log_ok" = "1" ] && [ "$soundd_svc_ok" = "1" ] && [ "$audiod_svc_ok" = "1" ] && [ "$lock_chk_ok" = "1" ] && [ "$legacy_clean_ok" = "1" ] && [ "$snd_ctl_ok" = "1" ] && [ "$scheme_ok" = "1" ] && [ "$anim_ok" = "1" ] && [ "$kill_cli_ok" = "1" ] && [ "$hud_restore_ok" = "1" ] && [ "$awww_z" = "0" ] && [ "$hud_gpu_fds" = "0" ] \
     && [ "${au_timeout:-0}" -ge 900 ] && [ "$gtk_ok" = "1" ] && [ "$dir_mime" = "nemo.desktop" ] \
     && echo "$ipc_bench" | grep -q "mediana"
 ' 2>&1) && {
@@ -968,7 +985,7 @@ if vm_bash 'test -r /sys/power/state && grep -qw disk /sys/power/state'; then
                 && echo "$STATUS_OUT" | grep -q "estado           : PRONTO" \
                 && echo "$STATUS_OUT" | grep -q "AMD/Intel (suporte DRM nativo)"; then
                 QPID=$(cat "$TMP_VM/qemu.pid" 2>/dev/null || true)
-                vm_bash 'setsid bash -c "sleep 1; echo soberano | sudo -S systemctl hibernate" </dev/null >/dev/null 2>&1 &' || true
+                vm_bash 'setsid bash -c "sleep 1; echo soberano | sudo -S systemctl hibernate >/tmp/qa-hib-cmd.log 2>&1" </dev/null >/dev/null 2>&1 &' || true
                 pw_off=0
                 if [ -n "$QPID" ]; then
                     for _ in $(seq 1 60); do
@@ -996,7 +1013,8 @@ if vm_bash 'test -r /sys/power/state && grep -qw disk /sys/power/state'; then
                         HIB_REPORT="Timeout SSH após retomar VM do estado S4"
                     fi
                 else
-                    HIB_REPORT="QEMU não desligou em ACPI S4 dentro de 60s (log: $(tail -n 5 "$TMP_VM/qemu.log" 2>/dev/null | tr '\n' ' '))"
+                    GUEST_DIAG=$(vm_bash 'echo "CMD_LOG:"; cat /tmp/qa-hib-cmd.log 2>/dev/null || true; echo "SWAP:"; swapon --show 2>/dev/null || true; free -m 2>/dev/null || true; echo "INHIBIT:"; systemd-inhibit --list --no-pager 2>/dev/null || true; echo "JOURNAL:"; journalctl -b -u systemd-hibernate.service -u systemd-logind.service --no-pager -n 15 2>/dev/null || true' 2>/dev/null || echo "(guest SSH unreachable)")
+                    HIB_REPORT="QEMU não desligou em ACPI S4 dentro de 60s (tmp_df: $(df -h "$TMP_VM" | tail -n1); qemu_log: $(tail -n 5 "$TMP_VM/qemu.log" 2>/dev/null | tr '\n' ' '))\n$GUEST_DIAG"
                 fi
             else
                 HIB_REPORT="--hibernate-status pós-reboot inválido (before=$BOOT_ID_BEFORE pre=$BOOT_ID_PRE_S4): $STATUS_OUT"
