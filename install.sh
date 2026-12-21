@@ -863,7 +863,6 @@ else
         pipewire-alsa
         wireplumber
         playerctl
-        pavucontrol
 
         # Nerd Fonts, Icons & 48-Theme Typography Suite (official Arch extra)
         ttf-jetbrains-mono-nerd

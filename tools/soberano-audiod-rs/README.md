@@ -20,7 +20,7 @@ não toca samples, não cria engine RT e não substitui o WirePlumber.
   (`target = "auto"` segue o sink padrão; um `node.name` fixa o destino).
 - Mixer por app: lista streams vivos, atribui a um canal, volume/mute por
   stream, regras persistentes na cena (binário/nome/glob), respeito a movimento
-  manual feito em `pavucontrol`/`wpctl` (o daemon não briga com o usuário).
+  manual feito fora do daemon (`wpctl` etc.; o daemon não briga com o usuário).
 - Cenas TOML (`scene.list/load/save/delete/duplicate`), modo de sink padrão
   `hardware` (fail-safe) ou `channel` (opt-in por cena), estado atômico.
 - IPC JSON-RPC 2.0 newline-delimited em `$XDG_RUNTIME_DIR/soberano-audiod.sock`
@@ -211,5 +211,6 @@ e destrói o canal conferindo que nó e links sumiram.
   daemon parado).
 
 Não altera: `soberano-soundd-rs`, `soberano-wallpaper-watcher-rs`,
-`50-soberano-lowlatency.conf`, `pavucontrol` (continua como ferramenta de
-emergência) nem o módulo de volume da Wayle.
+`50-soberano-lowlatency.conf` nem o módulo de volume da Wayle. O `pavucontrol`
+deixou de ser dependência do `install.sh`; o clique do módulo `tape` da Wayle e
+o duplo clique do volume na cockpit bar abrem a GUI do `soberano-audio`.

@@ -171,7 +171,7 @@ Fatos verificados nesta máquina (2026-12-20):
 - `pw-metadata -n default` mostra `default.configured.audio.sink`, `default.configured.audio.source`, `default.audio.sink`, `default.audio.source` (JSON `{"name":"..."}`) e entradas por nó `id:<node> key:'target.node' value:'-1'` (ids 88, 106, 120, 75 no momento da leitura) — ou seja, o alvo por stream é metadado `target.node` indexado pelo id do nó do stream.
 - Módulos PipeWire disponíveis: `libpipewire-module-adapter.so`, `libpipewire-module-loopback.so`, `libpipewire-module-filter-chain.so`, `libpipewire-module-parametric-equalizer.so` (usa `module-filter-chain` com `builtin name=eq label=param_eq` e `equalizer.filepath`), `libpipewire-module-combine-stream.so`.
 - `soberano-soundd-rs` cuida de **sons de UI** (eventos do tema), não de mixagem — não será tocado.
-- `pavucontrol` está instalado e é o left-click do módulo custom `tape` na Wayle; os binds de volume usam `wpctl`.
+- `pavucontrol` está instalado nesta máquina, mas não é mais o left-click do módulo custom `tape` na Wayle (agora `soberano-audio`); os binds de volume usam `wpctl`.
 
 #### Canal de saída (virtual sink)
 
@@ -407,7 +407,7 @@ WantedBy=graphical-session.target
 - Perfis automáticos por dispositivo (fone/HDMI/USB) e regras por workspace/janela.
 - EQ 3 bandas por canal via PipeWire (`module-filter-chain`/`module-parametric-equalizer`) e medidores peak/RMS.
 - Delay/sync por canal, mute groups, crossfade de modo de canal.
-- Módulo custom na Wayle para status/volume do mixer; substituir left-click do `tape` (`pavucontrol` → `soberano-audio`) se o operador aprovar.
+- Módulo custom na Wayle para status/volume do mixer; left-click do `tape` aponta para `soberano-audio` (feito).
 - DSP próprio (`soberano-dsp`) só se os módulos nativos do PipeWire não atenderem.
 
 ### Fora de escopo permanente
@@ -457,7 +457,7 @@ Critério de aceite: com o daemon rodando, criar canal via CLI, mover um app rea
 - `scripts/soberano-update.sh`: `LOCAL_BINARIES` + symlinks (~linha 404).
 - `config/hypr/config/binds.lua`: bind novo `Super + Alt + O` → `$HOME/dotfiles/scripts/soberano-audiod-rs gui` (tecla livre na lista atual; `Super+Alt+M` já é o menu de sons, `Super+Alt+A` é animações). Binds `XF86Audio*` continuam com `wpctl` (master do hardware, funciona mesmo com o daemon parado).
 - `tools/README.md` (nova linha na tabela) e `opencode_changes.md`.
-- Opcional (com aprovação do operador): trocar left-click do módulo custom `tape` da Wayle de `pavucontrol` para `soberano-audio`; módulo `[modules.volume]` da Wayle permanece intocado.
+- Feito: left-click do módulo custom `tape` da Wayle trocado de `pavucontrol` para `soberano-audio`; módulo `[modules.volume]` da Wayle permanece intocado.
 
 Critério de aceite: `./tools/build.sh --only soberano-audiod-rs --portable --no-sudo` gera `scripts/soberano-audiod-rs`; serviço sobe no login; `Super + Alt + O` abre a GUI temática; GUI controla tudo que a CLI controla; `qa-vm.sh --static-only` sem regressão.
 
@@ -496,7 +496,7 @@ Critério de aceite: EQ audível e mensurável (resposta em frequência via swee
 | `tools/README.md` | Linha do crate na tabela e contagem de crates |
 | `opencode_changes.md` | Registro de cada etapa/commit |
 
-Não mexer em: `soberano-soundd-rs` (sons de UI), `soberano-wallpaper-watcher-rs` (usa `pactl` para auto-mute), `config/pipewire/.../50-soberano-lowlatency.conf`, `pavucontrol` (permanece instalado como ferramenta de emergência), binds `XF86Audio*`.
+Não mexer em: `soberano-soundd-rs` (sons de UI), `soberano-wallpaper-watcher-rs` (usa `pactl` para auto-mute), `config/pipewire/.../50-soberano-lowlatency.conf`, binds `XF86Audio*`. `pavucontrol` permanece instalado nesta máquina como ferramenta de emergência, mas não é mais dependência do `install.sh`.
 
 ---
 
@@ -542,7 +542,7 @@ Não mexer em: `soberano-soundd-rs` (sons de UI), `soberano-wallpaper-watcher-rs
 - Cenas em TOML por arquivo; sem SQLite.
 - EQ e medidores ficam para a Fase 4 (opcional), usando módulos nativos do PipeWire primeiro.
 - Atalho da GUI: `Super + Alt + O`.
-- `pavucontrol` permanece instalado como ferramenta de emergência; o clique do `tape` na Wayle só muda com aprovação.
+- `pavucontrol` permanece instalado nesta máquina como ferramenta de emergência, mas saiu do `install.sh`; o clique do `tape` na Wayle abre `soberano-audio`.
 
 ---
 

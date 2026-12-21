@@ -79,7 +79,7 @@ hl.window_rule({ match = { class = "^(nemo|Nemo|org\\.gnome\\.Nautilus|[Tt]hunar
 -- Float Utility Windows & Modals
 local floatApps = {
     { class = "^(kvantummanager|qt[56]ct|nwg-look)$" },
-    { class = "^(org.pulseaudio.pavucontrol|blueman-manager|nm-applet|nm-connection-editor)$" },
+    { class = "^(blueman-manager|nm-applet|nm-connection-editor)$" },
     { title = "^(Winetricks.*|Protontricks.*)$" },
     { title = "^(Open|Authentication Required|Add Folder to Workspace|Choose Files|Save As|Confirm to replace files|File Operation Progress)$" },
     { initial_title = "^(Open File)$" },

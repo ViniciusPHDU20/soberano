@@ -783,7 +783,7 @@ fn build_ui(app: &Application) {
     let right_island = GtkBox::new(Orientation::Horizontal, 4);
     right_island.add_css_class("cockpit-island");
 
-    // 1. Volume Widget with scroll to change and click for mute / pavucontrol
+    // 1. Volume Widget with scroll to change and click for mute / soberano-audio
     let vol_box = GtkBox::new(Orientation::Horizontal, 5);
     vol_box.add_css_class("cockpit-chip");
 
@@ -849,7 +849,7 @@ fn build_ui(app: &Application) {
         if n_press == 1 {
             toggle_mute();
         } else if n_press >= 2 {
-            let _ = Command::new("pavucontrol").spawn();
+            spawn_audio_gui();
         }
     });
     vol_box.add_controller(click_vol);
@@ -1001,6 +1001,18 @@ fn build_ui(app: &Application) {
 struct UpdatePoll {
     text: String,
     tooltip: String,
+}
+
+fn spawn_audio_gui() {
+    // *systemd user units do not put ~/.local/bin on PATH; resolve the symlink by $HOME
+    //  so double-click works no matter how the bar was started.*
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let path = PathBuf::from(home).join(".local/bin/soberano-audio");
+    let _ = Command::new(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 fn spawn_dotfile_script(rel: &str) {
