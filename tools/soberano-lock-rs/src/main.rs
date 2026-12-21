@@ -9,6 +9,7 @@
 mod app;
 mod auth;
 mod clock;
+mod presets;
 mod render;
 mod theme;
 mod video;
@@ -59,8 +60,16 @@ fn parse_args() -> Result<Cmd, String> {
 
 fn print_summary(theme: &ResolvedTheme) {
     let p = &theme.palette;
+    let l = &theme.config.layout;
     println!("perfil: {}", theme.profile_label);
+    println!(
+        "layout: {} (material: {}, input: {})",
+        l.style, l.material, l.input_style
+    );
     println!("fundo: {}", theme.background_label());
+    if let Some(fb) = &theme.background_fallback {
+        println!("fallback vídeo: {}", fb.display());
+    }
     println!("fonte UI: {} | fonte relógio: {}", theme.font_ui, theme.font_clock);
     println!("PAM: {}", theme.config.auth.service);
     println!(

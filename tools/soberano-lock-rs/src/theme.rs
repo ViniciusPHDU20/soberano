@@ -1,11 +1,13 @@
 //! Theme schema, Soberano/Matugen token resolution and TOML config loading.
 //!
-//! Layering: built-in defaults < `<external-theme-dir>/lock.toml` <
+//! Layering: built-in/material preset < `<external-theme-dir>/lock.toml` <
 //! `~/.config/soberano-lock/config.toml`. Every key is optional.
 
-use serde::Deserialize;
+use crate::presets;
+use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub const CONFIG_REL: &str = "soberano-lock/config.toml";
@@ -14,10 +16,11 @@ pub const CONFIG_REL: &str = "soberano-lock/config.toml";
 // Raw TOML schema
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub profile: ProfileCfg,
+    pub layout: LayoutCfg,
     pub background: BackgroundCfg,
     pub palette: PaletteCfg,
     pub typography: TypographyCfg,
@@ -31,7 +34,45 @@ pub struct Config {
     pub motion: MotionCfg,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LayoutCfg {
+    /// Structural layout architecture (e.g. "classic", "cyber-hud", "swiss-sidebar", "biolum-dome").
+    pub style: String,
+    /// Fullscreen procedural background treatment ("clean", "frost", "scanlines", "grid", "hatch", "washi", "aurora", "vignette").
+    pub material: String,
+    /// Input box treatment ("solid", "glass", "chamfer", "underline", "engraved", "scanline").
+    pub input_style: String,
+    /// Optional small architectural badge rendered by layout chrome (empty hides it).
+    pub badge: String,
+    /// Horizontal alignment for clock & date ("left" | "center" | "right").
+    pub clock_align: String,
+    /// Horizontal alignment for user & status ("left" | "center" | "right").
+    pub auth_align: String,
+    /// Procedural background material intensity (0.0..=1.0).
+    pub material_strength: f32,
+    /// Edge vignette intensity (0.0..=1.0).
+    pub vignette: f32,
+    /// Ambient glow intensity behind layout chrome (0.0..=1.0).
+    pub glow: f32,
+}
+impl Default for LayoutCfg {
+    fn default() -> Self {
+        Self {
+            style: "classic".into(),
+            material: "clean".into(),
+            input_style: "solid".into(),
+            badge: String::new(),
+            clock_align: "center".into(),
+            auth_align: "center".into(),
+            material_strength: 0.0,
+            vignette: 0.25,
+            glow: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProfileCfg {
     /// "auto" follows the active Soberano theme; or `"15"` / builtin slug / external slug.
@@ -43,10 +84,10 @@ impl Default for ProfileCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BackgroundCfg {
-    /// "auto" = active wallpaper; "none" = solid color; or a path (`~/...` allowed).
+    /// "auto" = active Wallpaper Engine or static wallpaper; "none" = solid color; or a path (`~/...` allowed).
     pub source: String,
     /// auto | image | video | color
     pub mode: String,
@@ -75,7 +116,7 @@ impl Default for BackgroundCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PaletteCfg {
     /// Semantic slot -> Matugen token (`on_surface`), optional alpha (`token@0.7`), or `#rrggbb[aa]`.
@@ -83,12 +124,16 @@ pub struct PaletteCfg {
     pub clock: String,
     pub date: String,
     pub user: String,
+    pub card_bg: String,
+    pub card_border: String,
     pub field_bg: String,
     pub field_border: String,
     pub field_border_focus: String,
     pub input: String,
     pub placeholder: String,
     pub accent: String,
+    pub secondary: String,
+    pub glow: String,
     pub error: String,
     pub warning: String,
     pub hint: String,
@@ -101,12 +146,16 @@ impl Default for PaletteCfg {
             clock: "on_surface".into(),
             date: "primary".into(),
             user: "on_surface_variant".into(),
+            card_bg: "surface_container@0.76".into(),
+            card_border: "primary@0.42".into(),
             field_bg: "surface_container@0.72".into(),
             field_border: "primary@0.45".into(),
             field_border_focus: "primary".into(),
             input: "on_surface".into(),
             placeholder: "on_surface_variant@0.68".into(),
             accent: "primary".into(),
+            secondary: "tertiary".into(),
+            glow: "primary@0.28".into(),
             error: "error".into(),
             warning: "tertiary".into(),
             hint: "on_surface_variant@0.60".into(),
@@ -115,7 +164,7 @@ impl Default for PaletteCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TypographyCfg {
     /// "auto" = active Soberano theme font (font_preset / soberano_active_font.txt).
@@ -142,7 +191,7 @@ impl Default for TypographyCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClockCfg {
     pub x: f32,
@@ -157,7 +206,7 @@ impl Default for ClockCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DateCfg {
     pub x: f32,
@@ -180,7 +229,7 @@ impl Default for DateCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UserCfg {
     pub show: bool,
@@ -194,7 +243,7 @@ impl Default for UserCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PasswordCfg {
     pub x: f32,
@@ -226,7 +275,7 @@ impl Default for PasswordCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StatusCfg {
     pub x: f32,
@@ -239,7 +288,7 @@ impl Default for StatusCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HintCfg {
     pub show: bool,
@@ -260,7 +309,7 @@ impl Default for HintCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthCfg {
     /// PAM service name in /etc/pam.d/<service>.
@@ -281,7 +330,7 @@ impl Default for AuthCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MotionCfg {
     pub shake: bool,
@@ -297,6 +346,28 @@ impl Default for MotionCfg {
 
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        let l = &self.layout;
+        if !presets::VALID_LAYOUT_STYLES.contains(&l.style.as_str()) {
+            return Err(format!("layout.style inválido: '{}'", l.style));
+        }
+        if !presets::VALID_MATERIALS.contains(&l.material.as_str()) {
+            return Err(format!("layout.material inválido: '{}'", l.material));
+        }
+        if !presets::VALID_INPUT_STYLES.contains(&l.input_style.as_str()) {
+            return Err(format!("layout.input_style inválido: '{}'", l.input_style));
+        }
+        if !matches!(l.clock_align.as_str(), "left" | "center" | "right") {
+            return Err(format!("layout.clock_align inválido: '{}'", l.clock_align));
+        }
+        if !matches!(l.auth_align.as_str(), "left" | "center" | "right") {
+            return Err(format!("layout.auth_align inválido: '{}'", l.auth_align));
+        }
+        if !(0.0..=1.0).contains(&l.material_strength)
+            || !(0.0..=1.0).contains(&l.vignette)
+            || !(0.0..=1.0).contains(&l.glow)
+        {
+            return Err("layout.material_strength/vignette/glow devem estar entre 0.0 e 1.0".into());
+        }
         let b = &self.background;
         if !(0.0..=64.0).contains(&b.blur) {
             return Err("background.blur deve estar entre 0 e 64".into());
@@ -515,12 +586,16 @@ pub struct Palette {
     pub clock: Color,
     pub date: Color,
     pub user: Color,
+    pub card_bg: Color,
+    pub card_border: Color,
     pub field_bg: Color,
     pub field_border: Color,
     pub field_border_focus: Color,
     pub input: Color,
     pub placeholder: Color,
     pub accent: Color,
+    pub secondary: Color,
+    pub glow: Color,
     pub error: Color,
     pub warning: Color,
     pub hint: Color,
@@ -538,12 +613,16 @@ impl Palette {
             clock: r("clock", &cfg.clock)?,
             date: r("date", &cfg.date)?,
             user: r("user", &cfg.user)?,
+            card_bg: r("card_bg", &cfg.card_bg)?,
+            card_border: r("card_border", &cfg.card_border)?,
             field_bg: r("field_bg", &cfg.field_bg)?,
             field_border: r("field_border", &cfg.field_border)?,
             field_border_focus: r("field_border_focus", &cfg.field_border_focus)?,
             input: r("input", &cfg.input)?,
             placeholder: r("placeholder", &cfg.placeholder)?,
             accent: r("accent", &cfg.accent)?,
+            secondary: r("secondary", &cfg.secondary)?,
+            glow: r("glow", &cfg.glow)?,
             error: r("error", &cfg.error)?,
             warning: r("warning", &cfg.warning)?,
             hint: r("hint", &cfg.hint)?,
@@ -570,6 +649,9 @@ pub struct ResolvedTheme {
     pub font_ui: String,
     pub font_clock: String,
     pub background: Background,
+    /// Optional still frame fallback when `background` is `Background::Video`
+    /// and `ffmpeg` is missing or fails to decode.
+    pub background_fallback: Option<PathBuf>,
     pub profile_label: String,
     pub warning: Option<String>,
 }
@@ -635,6 +717,12 @@ impl EnvPaths {
     fn wallpaper_file(&self) -> PathBuf {
         self.cache_home.join("soberano_wallpaper.txt")
     }
+    fn live_wallpaper_file(&self) -> PathBuf {
+        self.cache_home.join("soberano_livewallpaper.state")
+    }
+    fn thumbnails_dir(&self) -> PathBuf {
+        self.cache_home.join("soberano_thumbnails")
+    }
     fn external_themes_dir(&self) -> PathBuf {
         self.data_home.join("soberano/themes")
     }
@@ -655,6 +743,8 @@ struct ExternalInfo {
     wallpaper: Option<PathBuf>,
     font: Option<String>,
     lock_toml: Option<PathBuf>,
+    base_theme_id: Option<u8>,
+    texture_preset: Option<u8>,
 }
 
 fn clean_font_name(raw: &str) -> String {
@@ -681,6 +771,8 @@ fn inspect_external(dir: &Path, slug: &str) -> ExternalInfo {
         wallpaper: None,
         font: None,
         lock_toml: None,
+        base_theme_id: None,
+        texture_preset: None,
     };
     let lock = dir.join("lock.toml");
     if lock.is_file() {
@@ -696,6 +788,17 @@ fn inspect_external(dir: &Path, slug: &str) -> ExternalInfo {
                 info.name = name.trim().to_string();
             }
         }
+        info.base_theme_id = v
+            .get("base_theme_id")
+            .and_then(|x| x.as_integer())
+            .filter(|id| (1..=soberano_theme_style::THEME_COUNT as i64).contains(id))
+            .map(|id| id as u8);
+        info.texture_preset = v
+            .get("ui")
+            .and_then(|ui| ui.get("texture_preset"))
+            .and_then(|x| x.as_integer())
+            .filter(|id| (1..=soberano_theme_style::MATERIAL_COUNT as i64).contains(id))
+            .map(|id| id as u8);
         // External theme wallpaper path (relative to the theme directory).
         if let Some(wp) = v.get("wallpaper").and_then(|x| x.as_str()) {
             let rel = Path::new(wp.trim());
@@ -804,6 +907,155 @@ fn is_video_ext(path: &Path) -> bool {
     )
 }
 
+fn is_static_image_ext(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp")
+    )
+}
+
+fn is_png_complete(path: &Path) -> bool {
+    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    const PNG_IEND: [u8; 12] = [
+        0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < (PNG_SIG.len() + PNG_IEND.len()) as u64 {
+        return false;
+    }
+    let mut head = [0u8; 8];
+    if f.read_exact(&mut head).is_err() || head != PNG_SIG {
+        return false;
+    }
+    let mut tail = [0u8; 12];
+    if f.seek(SeekFrom::End(-(PNG_IEND.len() as i64))).is_err()
+        || f.read_exact(&mut tail).is_err()
+    {
+        return false;
+    }
+    tail == PNG_IEND
+}
+
+fn read_project_json_file(dir: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(dir.join("project.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let rel = v.get("file")?.as_str()?.trim();
+    if rel.is_empty() || rel.contains("..") {
+        return None;
+    }
+    let cand = dir.join(rel);
+    cand.is_file().then_some(cand)
+}
+
+fn cached_palette_frame(paths: &EnvPaths, item_id: &str) -> PathBuf {
+    let safe_id: String = item_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    paths
+        .thumbnails_dir()
+        .join(format!("palette_{safe_id}.png"))
+}
+
+fn find_live_video(target: &Path) -> Option<PathBuf> {
+    if target.is_file() && is_video_ext(target) {
+        return Some(target.to_path_buf());
+    }
+    if target.is_dir() {
+        if let Some(proj_file) = read_project_json_file(target) {
+            if is_video_ext(&proj_file) {
+                return Some(proj_file);
+            }
+        }
+        for name in ["video.mp4", "video.webm", "video.mkv"] {
+            let p = target.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        if let Ok(entries) = fs::read_dir(target) {
+            let mut vids: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && is_video_ext(p))
+                .collect();
+            vids.sort();
+            if let Some(first) = vids.into_iter().next() {
+                return Some(first);
+            }
+        }
+    }
+    None
+}
+
+fn find_live_still_frame(paths: &EnvPaths, target: &Path, item_id: &str) -> Option<PathBuf> {
+    let cached = cached_palette_frame(paths, item_id);
+    if cached.is_file() && is_png_complete(&cached) {
+        return Some(cached);
+    }
+    if target.is_dir() {
+        if let Some(proj_file) = read_project_json_file(target) {
+            if is_static_image_ext(&proj_file) {
+                return Some(proj_file);
+            }
+        }
+        for cand in ["thumb.jpg", "image.png", "preview.jpg", "preview.png", "preview.webp"] {
+            let p = target.join(cand);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    } else if target.is_file() {
+        if let Some(parent) = target.parent() {
+            for cand in ["thumb.jpg", "image.png", "preview.jpg", "preview.png", "preview.webp"] {
+                let p = parent.join(cand);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        if is_static_image_ext(target) {
+            return Some(target.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Resolves the active Wallpaper Engine / mpvpaper item recorded in
+/// `~/.cache/soberano_livewallpaper.state`:
+/// - Video wallpapers -> `(Background::Video(mp4/webm), still_fallback)`
+/// - 3D Scene / Web wallpapers -> `(Background::Image(captured_frame_or_preview), None)`
+fn resolve_live_background(paths: &EnvPaths) -> Option<(Background, Option<PathBuf>)> {
+    let raw = read_trimmed(&paths.live_wallpaper_file())?;
+    let target = expand_source(&raw, paths);
+    if !target.exists() {
+        return None;
+    }
+    let item_id = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("live");
+    let still = find_live_still_frame(paths, &target, item_id);
+    if let Some(video) = find_live_video(&target) {
+        return Some((Background::Video(video), still));
+    }
+    still.map(|img| (Background::Image(img), None))
+}
+
 fn resolve_theme(
     paths: &EnvPaths,
     config: Config,
@@ -812,7 +1064,7 @@ fn resolve_theme(
 ) -> Result<ResolvedTheme, String> {
     let mut warning: Option<String> = None;
 
-    let (profile_label, base_font, mut wallpaper) = match &kind {
+    let (profile_label, base_font, static_wallpaper) = match &kind {
         ProfileKind::Builtin { id } => {
             let style = soberano_theme_style::ThemeUiStyle::for_theme(*id);
             let mut font = soberano_theme_style::primary_font_name(style.font_family).to_string();
@@ -834,7 +1086,12 @@ fn resolve_theme(
             let font = info.font.unwrap_or_else(|| {
                 soberano_theme_style::primary_font_name(fallback_style.font_family).to_string()
             });
-            let wp = info.wallpaper.or_else(|| read_trimmed(&paths.wallpaper_file()).map(PathBuf::from));
+            // Prefer the user's currently applied static wallpaper if present and valid;
+            // fall back to the Store theme's bundled wallpaper otherwise.
+            let user_wp = read_trimmed(&paths.wallpaper_file())
+                .map(PathBuf::from)
+                .filter(|p| p.is_file());
+            let wp = user_wp.or(info.wallpaper);
             (format!("{} (externo:{})", info.name, slug), font, wp)
         }
     };
@@ -851,49 +1108,73 @@ fn resolve_theme(
     };
 
     let requested_source = config.background.source.trim();
-    let chosen_path: Option<PathBuf> = match requested_source {
-        "auto" => wallpaper.take(),
-        "none" | "" => None,
-        other => Some(expand_source(other, paths)),
-    };
+    let mode_req = config.background.mode.trim();
+    let mut background_fallback: Option<PathBuf> = None;
 
-    if let Some(p) = &chosen_path {
+    let background = if mode_req == "color" || matches!(requested_source, "none" | "") {
+        Background::Color
+    } else if requested_source == "auto" {
+        if let Some((live_bg, live_still)) = resolve_live_background(paths) {
+            match (mode_req, live_bg) {
+                ("image", Background::Video(_)) => match live_still {
+                    Some(p) if p.is_file() => Background::Image(p),
+                    _ => static_wallpaper
+                        .filter(|p| p.is_file())
+                        .map(Background::Image)
+                        .unwrap_or(Background::Color),
+                },
+                ("video", Background::Image(_)) => Background::Color,
+                (_, Background::Video(v)) => {
+                    background_fallback = live_still.or_else(|| static_wallpaper.filter(|p| p.is_file()));
+                    Background::Video(v)
+                }
+                (_, Background::Image(img)) => Background::Image(img),
+                (_, Background::Color) => Background::Color,
+            }
+        } else {
+            let chosen_path = static_wallpaper;
+            if let Some(p) = &chosen_path {
+                if !p.is_file() {
+                    warning = Some(format!(
+                        "fundo não encontrado ({}); usando palette.canvas",
+                        p.display()
+                    ));
+                }
+            }
+            match (mode_req, chosen_path) {
+                ("image", Some(p)) if p.is_file() => Background::Image(p),
+                ("video", Some(p)) if p.is_file() => Background::Video(p),
+                ("auto", Some(p)) if p.is_file() => {
+                    if is_video_ext(&p) {
+                        Background::Video(p)
+                    } else {
+                        Background::Image(p)
+                    }
+                }
+                _ => Background::Color,
+            }
+        }
+    } else {
+        let p = expand_source(requested_source, paths);
         if !p.is_file() {
             warning = Some(format!(
                 "fundo não encontrado ({}); usando palette.canvas",
                 p.display()
             ));
-        }
-    }
-
-    let background = match config.background.mode.trim() {
-        "color" => Background::Color,
-        "image" => match chosen_path {
-            Some(p) if p.is_file() => Background::Image(p),
-            Some(p) => {
-                warning.get_or_insert_with(|| format!("fundo não encontrado ({})", p.display()));
-                Background::Color
-            }
-            None => Background::Color,
-        },
-        "video" => match chosen_path {
-            Some(p) if p.is_file() => Background::Video(p),
-            Some(p) => {
-                warning.get_or_insert_with(|| format!("vídeo não encontrado ({})", p.display()));
-                Background::Color
-            }
-            None => Background::Color,
-        },
-        _ => match chosen_path {
-            Some(p) if p.is_file() => {
-                if is_video_ext(&p) {
-                    Background::Video(p)
-                } else {
-                    Background::Image(p)
+            Background::Color
+        } else {
+            match mode_req {
+                "image" => Background::Image(p),
+                "video" => Background::Video(p),
+                _ => {
+                    if is_video_ext(&p) {
+                        Background::Video(p)
+                    } else {
+                        Background::Image(p)
+                    }
                 }
             }
-            _ => Background::Color,
-        },
+        }
     };
 
     let matugen = fs::read_to_string(paths.matugen_file())
@@ -908,6 +1189,7 @@ fn resolve_theme(
         font_ui,
         font_clock,
         background,
+        background_fallback,
         profile_label,
         warning,
     })
@@ -967,30 +1249,36 @@ pub fn load_effective(paths: &EnvPaths, config_arg: Option<&Path>) -> Result<Res
 
     let (kind, active_by_auto) = resolve_profile(paths, user_cfg.profile.theme.trim())?;
 
-    let final_cfg: Config = match &kind {
-        ProfileKind::External { dir, .. } => {
-            let lock_path = dir.join("lock.toml");
-            if lock_path.is_file() {
-                let text = fs::read_to_string(&lock_path)
-                    .map_err(|e| format!("não foi possível ler {}: {e}", lock_path.display()))?;
-                let mut theme_doc = parse_user_document(&text, &lock_path.display().to_string())?;
-                // Security boundary: external/Store themes may style visuals, never PAM/auth or profile selection.
-                if let Some(tbl) = theme_doc.as_table_mut() {
-                    tbl.remove("auth");
-                    tbl.remove("profile");
-                }
-                let merged = deep_merge(theme_doc, doc);
-                let cfg: Config = merged
-                    .try_into()
-                    .map_err(|e| format!("lock.toml + config inválidos: {e}"))?;
-                cfg.validate()?;
-                cfg
-            } else {
-                user_cfg
-            }
+    let base_preset: Config = match &kind {
+        ProfileKind::Builtin { id } => presets::preset_for_builtin(*id),
+        ProfileKind::External { slug, dir } => {
+            let info = inspect_external(dir, slug);
+            presets::preset_for_external(info.texture_preset, info.base_theme_id, &info.name)
         }
-        ProfileKind::Builtin { .. } => user_cfg,
     };
+    let mut layered = toml::Value::try_from(&base_preset)
+        .map_err(|e| format!("falha interna ao serializar preset: {e}"))?;
+
+    if let ProfileKind::External { dir, .. } = &kind {
+        let lock_path = dir.join("lock.toml");
+        if lock_path.is_file() {
+            let text = fs::read_to_string(&lock_path)
+                .map_err(|e| format!("não foi possível ler {}: {e}", lock_path.display()))?;
+            let mut theme_doc = parse_user_document(&text, &lock_path.display().to_string())?;
+            // Security boundary: external/Store themes may style visuals, never PAM/auth or profile selection.
+            if let Some(tbl) = theme_doc.as_table_mut() {
+                tbl.remove("auth");
+                tbl.remove("profile");
+            }
+            layered = deep_merge(layered, theme_doc);
+        }
+    }
+
+    let merged = deep_merge(layered, doc);
+    let final_cfg: Config = merged
+        .try_into()
+        .map_err(|e| format!("preset + config inválidos: {e}"))?;
+    final_cfg.validate()?;
 
     resolve_theme(paths, final_cfg, kind, active_by_auto)
 }
@@ -1014,6 +1302,7 @@ pub fn minimal(paths: &EnvPaths) -> ResolvedTheme {
         font_clock: font.clone(),
         font_ui: font,
         background: Background::Color,
+        background_fallback: None,
         profile_label: "fallback mínimo".into(),
         warning: Some("configuração inválida; usando padrões seguros".into()),
     }
@@ -1214,5 +1503,109 @@ blur = 14.0
         assert!(matches!(theme.background, Background::Video(_)));
         assert_eq!(theme.palette.date, Color([0xaa, 0xbb, 0xcc, 255]));
         assert!(theme.profile_label.contains("built-in #15"));
+        assert_eq!(theme.config.layout.style, "stealth-strip");
+    }
+
+    #[test]
+    fn all_23_builtins_and_9_store_materials_validate_distinct_and_hex_free() {
+        use std::collections::HashSet;
+        let mut styles = HashSet::new();
+        for id in 1..=soberano_theme_style::THEME_COUNT {
+            let cfg = presets::preset_for_builtin(id);
+            cfg.validate().unwrap_or_else(|e| panic!("builtin #{id} failed validate: {e}"));
+            assert!(
+                styles.insert(cfg.layout.style.clone()),
+                "duplicate layout.style '{}' on builtin #{id}",
+                cfg.layout.style
+            );
+            let p = &cfg.palette;
+            for slot in [
+                &p.canvas, &p.clock, &p.date, &p.user, &p.card_bg, &p.card_border,
+                &p.field_bg, &p.field_border, &p.field_border_focus, &p.input,
+                &p.placeholder, &p.accent, &p.secondary, &p.glow,
+                &p.error, &p.warning, &p.hint, &p.overlay,
+            ] {
+                assert!(
+                    !slot.contains('#'),
+                    "builtin #{id} leaked hardcoded hex '{slot}'"
+                );
+            }
+            // Verify every token resolves cleanly in both dark and light Matugen modes
+            Palette::resolve(p, None, "dark").expect("dark palette");
+            Palette::resolve(p, None, "light").expect("light palette");
+        }
+        assert_eq!(styles.len(), 23);
+
+        for mat in 24..=soberano_theme_style::MATERIAL_COUNT {
+            let cfg = presets::preset_for_external(Some(mat), Some(1), "Store Test");
+            cfg.validate().unwrap_or_else(|e| panic!("material #{mat} failed validate: {e}"));
+            Palette::resolve(&cfg.palette, None, "dark").expect("dark material palette");
+        }
+    }
+
+    #[test]
+    fn live_wallpaper_video_and_scene_frame_resolution() {
+        let (paths, root) = temp_env();
+        let ws_video = root.join("workshop/200001");
+        fs::create_dir_all(&ws_video).unwrap();
+        fs::write(ws_video.join("project.json"), r#"{"title":"Neon Loop","file":"loop.mp4"}"#).unwrap();
+        fs::write(ws_video.join("loop.mp4"), b"fake-mp4").unwrap();
+        fs::write(ws_video.join("preview.jpg"), b"fake-jpg").unwrap();
+        fs::write(paths.live_wallpaper_file(), ws_video.to_string_lossy().as_ref()).unwrap();
+
+        let t = load_effective(&paths, None).unwrap();
+        assert!(matches!(t.background, Background::Video(ref p) if p.ends_with("loop.mp4")));
+        assert!(matches!(t.background_fallback, Some(ref p) if p.ends_with("preview.jpg")));
+
+        // Explicit mode="image" falls back to still preview instead of spawning video
+        let cfg_dir = paths.config_home.join("soberano-lock");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(cfg_dir.join("config.toml"), "[background]\nmode = \"image\"\n").unwrap();
+        let t_img = load_effective(&paths, None).unwrap();
+        assert!(matches!(t_img.background, Background::Image(ref p) if p.ends_with("preview.jpg")));
+        let _ = fs::remove_file(cfg_dir.join("config.toml"));
+
+        // 3D Scene (no video file) -> uses complete PNG palette frame in soberano_thumbnails
+        let ws_scene = root.join("workshop/300002");
+        fs::create_dir_all(&ws_scene).unwrap();
+        fs::write(ws_scene.join("project.json"), r#"{"title":"3D Reef","type":"scene","file":"scene.json"}"#).unwrap();
+        fs::write(ws_scene.join("preview.jpg"), b"lowres").unwrap();
+        fs::create_dir_all(paths.thumbnails_dir()).unwrap();
+        let fake_png: Vec<u8> = [
+            &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+            &[0u8; 16][..],
+            &[0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82][..],
+        ]
+        .concat();
+        let cached = paths.thumbnails_dir().join("palette_300002.png");
+        fs::write(&cached, &fake_png).unwrap();
+        fs::write(paths.live_wallpaper_file(), ws_scene.to_string_lossy().as_ref()).unwrap();
+
+        let t_scene = load_effective(&paths, None).unwrap();
+        assert!(matches!(t_scene.background, Background::Image(ref p) if p == &cached));
+    }
+
+    #[test]
+    fn external_theme_prefers_user_wallpaper_when_present() {
+        let (mut paths, root) = temp_env();
+        paths.home = root.clone();
+        let slug = "store-theme";
+        let theme_dir = paths.data_home.join("soberano/themes").join(slug);
+        fs::create_dir_all(&theme_dir).unwrap();
+        fs::write(
+            theme_dir.join("theme.toml"),
+            "name = \"Store Test\"\nwallpaper = \"wallpaper.webp\"\n[ui]\ntexture_preset = 30\n",
+        )
+        .unwrap();
+        fs::write(theme_dir.join("wallpaper.webp"), b"pack-wp").unwrap();
+        let custom_wp = root.join("my-custom.png");
+        fs::write(&custom_wp, b"custom-wp").unwrap();
+        fs::write(paths.wallpaper_file(), custom_wp.to_string_lossy().as_ref()).unwrap();
+        fs::write(paths.active_ext_file(), format!("{slug}\n")).unwrap();
+
+        let t = load_effective(&paths, None).unwrap();
+        assert!(matches!(t.background, Background::Image(ref p) if p == &custom_wp));
+        assert_eq!(t.config.layout.style, "retro-tty");
+        assert_eq!(t.config.layout.badge, "STORE TEST");
     }
 }

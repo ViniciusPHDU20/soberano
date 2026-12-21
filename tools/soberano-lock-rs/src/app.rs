@@ -146,6 +146,7 @@ impl LockApp {
             .unwrap_or_else(|_| "user".to_string());
         let (auth_tx, auth_rx) = mpsc::channel();
 
+        let mut theme = theme;
         let video = match &theme.background {
             Background::Video(path) => match VideoSource::spawn(path, VIDEO_WIDTH, VIDEO_HEIGHT) {
                 Ok(v) => {
@@ -153,7 +154,15 @@ impl LockApp {
                     Some(v)
                 }
                 Err(e) => {
-                    log::error!("vídeo de fundo indisponível ({e}); usando palette.canvas");
+                    if let Some(fb) = theme.background_fallback.clone().filter(|p| p.is_file()) {
+                        log::warn!(
+                            "vídeo de fundo indisponível ({e}); usando frame estático {}",
+                            fb.display()
+                        );
+                        theme.background = Background::Image(fb);
+                    } else {
+                        log::error!("vídeo de fundo indisponível ({e}); usando palette.canvas");
+                    }
                     None
                 }
             },

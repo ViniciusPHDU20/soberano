@@ -14,16 +14,17 @@ QML, sem Qt/Quickshell, sem Python.
 MVP funcional (monitor único ou múltiplos, saída lógica):
 
 - `ext-session-lock-v1` via `smithay-client-toolkit 0.21` (uma lock surface por output, hotplug, buffer scale inteiro)
-- render `wgpu 30` + texto `glyphon 0.12`/`cosmic-text 0.19`
-- fundo: imagem (`image`), cor sólida (token Matugen) ou vídeo (`ffmpeg` pipe 1280x720@30)
-- shader de fundo com **blur gaussiano 25-tap**, `dim`, `grayscale`, `tint` e cover/stretch
-- shader SDF de cantos arredondados (campo de senha em pílula, pílula de Caps Lock)
-- relógio/data localizados (`pt_BR`/`en_US`), nome do usuário, máscara de senha, dica, status
+- render `wgpu 30` + texto `glyphon 0.12`/`cosmic-text 0.19` (com remoção de fontes Emoji do banco interno e snap de peso para evitar fallback de dígitos `0–9`)
+- **23 layouts estruturais + 9 presets de material da Loja (`24..=32`)**: vidro fosco, chanfro 45°, sidebar editorial, folha CAD, anéis concêntricos/tracejados, janela CRT, deck cassete, divisão vertical shoji e domo bioluminescente — todos 100% dirigidos por tokens Matugen (zero hex hardcoded)
+- fundo automático: segue `soberano_livewallpaper.state` (vídeo em loop via `ffmpeg` 1280x720@30 com fallback estático para itens de vídeo do Wallpaper Engine, ou frame real `palette_<id>.png` para cenas 3D/Web) → `soberano_wallpaper.txt` → wallpaper do tema da Loja → cor sólida
+- shader de fundo com **blur 32-tap em disco de Vogel**, `dim`, `grayscale`, `tint`, vinheta e 8 materiais procedurais WGSL (`clean`, `frost`, `scanlines`, `grid`, `hatch`, `washi`, `aurora`, `vignette`)
+- shader SDF instanciado (9 primitivas: retângulo, chanfro 45°, vidro fosco, faixa estrutural, moldura dupla gravada, scanlines/grade, anel/círculo tracejado, sublinhado minimalista e halo radial)
+- relógio/data localizados (`pt_BR`/`en_US`), alinhamento `left`/`center`/`right`, nome do usuário, máscara de senha, dica, status
 - autenticação PAM em thread dedicada (`pam 0.8`), senha zerada com `zeroize`
 - `Caps Lock` em tempo real, shake em senha errada, lockout opcional por tentativas
 - tema automático: `soberano_active_theme.txt` / `soberano_active_ext_theme.txt`,
-  `matugen-colors.json`, `soberano_wallpaper.txt`, `soberano_active_font.txt`
-- overrides por tema externo em `<tema>/lock.toml` (camada entre defaults e config do usuário)
+  `matugen-colors.json`, `soberano_livewallpaper.state`, `soberano_wallpaper.txt`, `soberano_active_font.txt`
+- overrides por tema externo em `<tema>/lock.toml` (camada entre preset do tema e config do usuário, sem permitir sobrescrever `[auth]` ou `[profile]`)
 
 Integrado ao repo: `tools/build.sh` (`ALL_CRATES` + pacotes `pam`/`pkgconf` + symlink
 `soberano-lock`), bind `Super+L` / `Ctrl+Alt+L` em `config/hypr/config/binds.lua`,

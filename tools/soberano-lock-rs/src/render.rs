@@ -1,6 +1,7 @@
 //! wgpu renderer: wallpaper/background shader, rounded-rectangle SDF shader
 //! and glyphon text. One device/queue is shared across every locked output.
 
+use crate::presets;
 use crate::theme::{Color, ResolvedTheme};
 use glyphon::cosmic_text::Align;
 use glyphon::{
@@ -30,8 +31,18 @@ use wgpu::{
     VertexAttribute, VertexBufferLayout, VertexState, VertexStepMode,
 };
 
-const MAX_RECTS: usize = 32;
+const MAX_RECTS: usize = 64;
 const RECT_STRIDE: usize = 64; // 16 floats
+
+const KIND_RECT: f32 = 0.0;
+const KIND_CHAMFER: f32 = 1.0;
+const KIND_GLASS: f32 = 2.0;
+const KIND_STRIPE: f32 = 3.0;
+const KIND_ENGRAVED: f32 = 4.0;
+const KIND_TECH: f32 = 5.0;
+const KIND_RING: f32 = 6.0;
+const KIND_UNDERLINE: f32 = 7.0;
+const KIND_GLOW: f32 = 8.0;
 
 pub enum UiTone {
     Accent,
@@ -77,6 +88,9 @@ struct BgUniform {
     overlay: [f32; 4],
     canvas: [f32; 4],
     viewport: [f32; 4],
+    accent: [f32; 4],
+    secondary: [f32; 4],
+    fx: [f32; 4],
 }
 
 #[repr(C)]
@@ -101,6 +115,9 @@ struct BgU {
     overlay: vec4<f32>,
     canvas: vec4<f32>,
     viewport: vec4<f32>,
+    accent: vec4<f32>,
+    secondary: vec4<f32>,
+    fx: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: BgU;
 @group(0) @binding(1) var bg_tex: texture_2d<f32>;
@@ -138,17 +155,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (u.cover.z > 0.5) {
         let r = u.params.x;
         if (r > 0.5) {
-            var acc = vec3<f32>(0.0);
-            var wsum = 0.0;
-            for (var i = -2; i <= 2; i = i + 1) {
-                for (var j = -2; j <= 2; j = j + 1) {
-                    let fi = f32(i);
-                    let fj = f32(j);
-                    let o = vec2<f32>(fi, fj) * (r * 0.5);
-                    let w = exp(-(fi * fi + fj * fj) * 0.35);
-                    acc = acc + sample_bg(in.uv + o * u.viewport.zw) * w;
-                    wsum = wsum + w;
-                }
+            // 32-tap Vogel spiral disk Gaussian blur: circular bokeh with zero 5x5 grid stippling
+            var acc = sample_bg(in.uv) * 1.15;
+            var wsum = 1.15;
+            let golden = 2.39996323;
+            for (var i = 0; i < 32; i = i + 1) {
+                let fi = f32(i) + 0.5;
+                let rn = sqrt(fi / 32.0);
+                let ang = fi * golden;
+                let dir = vec2<f32>(cos(ang), sin(ang));
+                let off = dir * (rn * r);
+                let w = exp(-rn * rn * 2.2);
+                acc = acc + sample_bg(in.uv + off * u.viewport.zw) * w;
+                wsum = wsum + w;
             }
             rgb = acc / wsum;
         } else {
@@ -161,6 +180,59 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     rgb = mix(rgb, vec3<f32>(lum, lum, lum), clamp(u.params.y, 0.0, 1.0));
     rgb = mix(rgb, u.overlay.rgb, clamp(u.params.z, 0.0, 1.0));
     rgb = mix(rgb, u.overlay.rgb, clamp(u.params.w, 0.0, 1.0));
+
+    // Edge vignette
+    let dist_center = length((in.uv - vec2<f32>(0.5, 0.5)) * vec2<f32>(1.15, 1.0));
+    let vig = smoothstep(0.32, 1.02, dist_center) * clamp(u.fx.z, 0.0, 1.0);
+    rgb = mix(rgb, u.overlay.rgb * 0.18, vig * 0.78);
+
+    // Procedural Matugen-tinted surface material overlays
+    let mat = u.fx.x;
+    let mstr = clamp(u.fx.y, 0.0, 1.0);
+    let px = in.uv * u.viewport.xy;
+    if (mstr > 0.01) {
+        if (mat > 0.5 && mat < 1.5) {
+            // 1: frost — subtle diagonal glass specular wash
+            let diag = 1.0 - abs((in.uv.x * 0.65 + in.uv.y * 0.75) - 0.55);
+            let sheen = pow(clamp(diag, 0.0, 1.0), 4.0) * 0.10 * mstr;
+            rgb = rgb + mix(vec3<f32>(1.0, 1.0, 1.0), u.accent.rgb, 0.35) * sheen;
+        } else if (mat >= 1.5 && mat < 2.5) {
+            // 2: scanlines — crisp CRT horizontal raster lines
+            let line = step(0.55, fract(px.y * 0.25));
+            rgb = rgb * (1.0 - line * 0.14 * mstr);
+            rgb = rgb + u.accent.rgb * (1.0 - line) * 0.018 * mstr;
+        } else if (mat >= 2.5 && mat < 3.5) {
+            // 3: grid — Blueprint / Sonar technical micro-grid + major grid
+            let gx = step(0.965, fract(px.x / 32.0));
+            let gy = step(0.965, fract(px.y / 32.0));
+            let minor = max(gx, gy);
+            let mx = step(0.990, fract(px.x / 128.0));
+            let my = step(0.990, fract(px.y / 128.0));
+            let major = max(mx, my);
+            rgb = mix(rgb, u.accent.rgb, (minor * 0.065 + major * 0.11) * mstr);
+        } else if (mat >= 3.5 && mat < 4.5) {
+            // 4: hatch — 45-degree tactical diagonal hatching
+            let h = step(0.935, fract((px.x + px.y) / 18.0));
+            rgb = mix(rgb, u.accent.rgb, h * 0.045 * mstr);
+        } else if (mat >= 4.5 && mat < 5.5) {
+            // 5: washi — subtle vertical architectural paper grain
+            let stripe = step(0.955, fract(px.x / 22.0));
+            rgb = mix(rgb, u.accent.rgb, stripe * 0.045 * mstr);
+        } else if (mat >= 5.5 && mat < 6.5) {
+            // 6: aurora — dual radial atmospheric glow using Matugen primary + tertiary
+            let p1 = in.uv - vec2<f32>(0.20, 0.18);
+            let p2 = in.uv - vec2<f32>(0.82, 0.80);
+            let g1 = exp(-dot(p1, p1) * 4.8);
+            let g2 = exp(-dot(p2, p2) * 4.6);
+            rgb = rgb + u.accent.rgb * g1 * 0.16 * mstr + u.secondary.rgb * g2 * 0.13 * mstr;
+        } else if (mat >= 6.5) {
+            // 7: vignette — dramatic ceremonial focal aura + deep perimeter
+            let pc = in.uv - vec2<f32>(0.50, 0.34);
+            let aura = exp(-dot(pc, pc) * 6.5) * 0.14 * mstr * max(u.fx.w, 0.25);
+            rgb = rgb + u.accent.rgb * aura;
+        }
+    }
+
     return vec4<f32>(rgb, 1.0);
 }
 "#;
@@ -209,21 +281,113 @@ fn vs_rect(
     return out;
 }
 
+fn sdf_round_box(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
+    let q = abs(p) - (half - vec2<f32>(r, r));
+    return length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
 @fragment
 fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
     let size = in.size;
+    let half = size * 0.5;
+    let p = in.local - half;
     let r = min(in.params.x, min(size.x, size.y) * 0.5);
     let bw = in.params.y;
-    let p = in.local - size * 0.5;
-    let q = abs(p) - (size * 0.5 - vec2<f32>(r, r));
-    let d = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+    let kind = in.params.z;
+    let extra = in.params.w;
     let aa = 0.75;
+
+    // 8: soft radial ambient glow halo
+    if (kind >= 7.5) {
+        let rnorm = length(p / max(half, vec2<f32>(1.0, 1.0)));
+        let g = pow(clamp(1.0 - rnorm, 0.0, 1.0), 2.35);
+        return vec4<f32>(in.fill.rgb, in.fill.a * g);
+    }
+
+    // 6: crisp circle / concentric orbital ring (optional dashed ticks via extra = tick count)
+    if (kind >= 5.5 && kind < 6.5) {
+        let rad = max(1.0, min(half.x, half.y) - bw * 0.5 - 1.0);
+        let d = abs(length(p) - rad) - bw * 0.5;
+        var cov = 1.0 - smoothstep(-aa, aa, d);
+        if (extra > 0.5) {
+            let ang = atan2(p.y, p.x);
+            let dash = smoothstep(-0.12, 0.12, sin(ang * extra));
+            cov = cov * (0.20 + 0.80 * dash);
+        }
+        return vec4<f32>(in.border.rgb, in.border.a * cov);
+    }
+
+    // 7: minimalist bottom-underline field
+    if (kind >= 6.5 && kind < 7.5) {
+        let d = sdf_round_box(p, half, r);
+        let cov = 1.0 - smoothstep(-aa, aa, d);
+        let uv_y = clamp(in.local.y / max(size.y, 1.0), 0.0, 1.0);
+        var col = vec4<f32>(in.fill.rgb, in.fill.a * (0.35 + 0.65 * uv_y));
+        let line_mix = smoothstep(size.y - bw - 0.6, size.y - bw + 0.4, in.local.y);
+        col = mix(col, in.border, line_mix);
+        return vec4<f32>(col.rgb, col.a * cov);
+    }
+
+    // 1: 45-degree chamfered cut-corner tactical panel
+    var d: f32;
+    if (kind >= 0.5 && kind < 1.5) {
+        let cut = min(in.params.x, min(size.x, size.y) * 0.42);
+        let q = abs(p) - half;
+        let d_box = max(q.x, q.y);
+        let d_cham = (abs(p.x) + abs(p.y) - (half.x + half.y - cut)) * 0.70710678;
+        d = max(d_box, d_cham);
+    } else {
+        d = sdf_round_box(p, half, r);
+    }
+
     let coverage = 1.0 - smoothstep(-aa, aa, d);
     var col = in.fill;
+
+    // 2: frosted glass sheen + specular top rim
+    if (kind >= 1.5 && kind < 2.5) {
+        let uv = in.local / max(size, vec2<f32>(1.0, 1.0));
+        let sheen = clamp(1.0 - (uv.x * 0.42 + uv.y * 0.85), 0.0, 1.0) * 0.075;
+        let top_rim = exp(-in.local.y * 0.42) * 0.14;
+        col = vec4<f32>(col.rgb + vec3<f32>(sheen + top_rim), col.a);
+    }
+
+    // 5: internal CRT scanlines (extra < 0.5) or CAD micro-grid (extra >= 0.5)
+    if (kind >= 4.5 && kind < 5.5) {
+        if (extra < 0.5) {
+            let sl = step(0.68, fract(in.local.y * 0.25));
+            col = vec4<f32>(mix(col.rgb, in.border.rgb, sl * 0.06), col.a);
+        } else {
+            let gx = step(0.955, fract(in.local.x / 24.0));
+            let gy = step(0.955, fract(in.local.y / 24.0));
+            col = vec4<f32>(mix(col.rgb, in.border.rgb, max(gx, gy) * 0.09), col.a);
+        }
+    }
+
     if (bw > 0.0) {
         let border_mix = smoothstep(-bw - 0.5, -bw + 0.5, d);
-        col = mix(in.fill, in.border, border_mix);
+        col = mix(col, in.border, border_mix);
     }
+
+    // 3: structural bold accent stripe (extra > 0 => left stripe; extra < 0 => top stripe)
+    if (kind >= 2.5 && kind < 3.5) {
+        if (extra > 0.5) {
+            let sm = 1.0 - smoothstep(extra - 0.5, extra + 0.5, in.local.x);
+            col = mix(col, in.border, sm);
+        } else if (extra < -0.5) {
+            let sm = 1.0 - smoothstep(-extra - 0.5, -extra + 0.5, in.local.y);
+            col = mix(col, in.border, sm);
+        }
+    }
+
+    // 4: double engraved bezel (inner hairline filigree border inset by `extra` px)
+    if (kind >= 3.5 && kind < 4.5) {
+        let gap = max(5.5, extra);
+        let inner_d = abs(d + bw + gap);
+        let inner_mix = 1.0 - smoothstep(0.4, 1.35, inner_d);
+        let inner_col = vec4<f32>(in.border.rgb, in.border.a * 0.55);
+        col = mix(col, inner_col, inner_mix * 0.72);
+    }
+
     return vec4<f32>(col.rgb, col.a * coverage);
 }
 "#;
@@ -518,7 +682,25 @@ impl GpuState {
         });
 
         // --- text ---
-        let font_system = FontSystem::new();
+        let mut font_system = FontSystem::new();
+        // Strip color-emoji bitmap fonts from the lockscreen's private font DB:
+        // on Arch/CachyOS, Noto Color Emoji claims ASCII digits 0-9 (for keycap
+        // sequences), which causes cosmic-text to render clock/date digits as
+        // oversized dark bitmaps whenever a requested font weight isn't exact.
+        let emoji_ids: Vec<_> = font_system
+            .db()
+            .faces()
+            .filter(|f| {
+                f.families.iter().any(|(name, _)| {
+                    let lower = name.to_ascii_lowercase();
+                    lower.contains("emoji") || lower.contains("twemoji")
+                })
+            })
+            .map(|f| f.id)
+            .collect();
+        for id in emoji_ids {
+            font_system.db_mut().remove_face(id);
+        }
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);
@@ -697,6 +879,14 @@ impl GpuState {
             overlay: pal.overlay.to_linear(),
             canvas: pal.canvas.to_linear(),
             viewport: [pw, ph, 1.0 / pw, 1.0 / ph],
+            accent: pal.accent.to_linear(),
+            secondary: pal.secondary.to_linear(),
+            fx: [
+                presets::material_id(&cfg.layout.material),
+                cfg.layout.material_strength,
+                cfg.layout.vignette,
+                cfg.layout.glow,
+            ],
         };
         self.queue
             .write_buffer(&self.bg_uniform, 0, bytemuck::bytes_of(&bg_uniform));
@@ -705,12 +895,12 @@ impl GpuState {
             .write_buffer(&self.rect_uniform, 0, bytemuck::bytes_of(&rect_uniform));
 
         let shake = ui.shake_ref_px * u;
-        let mut rects: Vec<RectInstance> = Vec::with_capacity(4);
+        let mut rects: Vec<RectInstance> = Vec::with_capacity(24);
+        let mut specs: Vec<TextSpec> = Vec::with_capacity(12);
 
-        // ---- password field ----
+        let clock_align = parse_align(&cfg.layout.clock_align);
+        let auth_align = parse_align(&cfg.layout.auth_align);
         let pcfg = &cfg.password;
-        let field_cx = pcfg.x * logical_w + shake;
-        let field_cy = pcfg.y * logical_h;
         let field_w = pcfg.width * u;
         let field_h = pcfg.height * u;
         let field_radius = if pcfg.radius >= 999.0 {
@@ -718,53 +908,105 @@ impl GpuState {
         } else {
             pcfg.radius * u
         };
+
+        // Compute anchor positions cleanly across all aspect ratios (16:9, 16:10, 21:9, 4:3)
+        let style = cfg.layout.style.as_str();
+        let (clock_x, clock_y, date_x, date_y, user_x, user_y, field_cx, field_cy, status_x, status_y, status_align, hint_x, hint_align) =
+            compute_layout_anchors(
+                style,
+                cfg,
+                logical_w,
+                logical_h,
+                u,
+                field_w,
+                shake,
+                auth_align,
+            );
+
+        // ---- structural theme chrome (cards, sidebars, rings, brackets, dividers, glows) ----
+        compose_layout_chrome(
+            style,
+            &self.theme,
+            logical_w,
+            logical_h,
+            u,
+            scale,
+            clock_x,
+            clock_y,
+            date_y,
+            user_x,
+            user_y,
+            field_cx,
+            field_cy,
+            field_w,
+            field_h,
+            &mut rects,
+            &mut specs,
+        );
+
+        // ---- password field ----
         let border_color = match &ui.status {
             Some((_, UiTone::Error)) => pal.error,
             Some((_, UiTone::Accent)) => pal.field_border_focus,
             _ if !ui.input_placeholder => pal.field_border_focus,
             _ => pal.field_border,
         };
-        rects.push(rect_instance(
+        let (input_kind, input_extra) = match cfg.layout.input_style.as_str() {
+            "glass" => (KIND_GLASS, 0.0),
+            "chamfer" => (KIND_CHAMFER, 0.0),
+            "underline" => (KIND_UNDERLINE, 0.0),
+            "engraved" => (KIND_ENGRAVED, 4.5 * u * scale),
+            "scanline" => (KIND_TECH, if cfg.layout.material == "grid" { 1.0 } else { 0.0 }),
+            _ => (KIND_RECT, 0.0),
+        };
+        push_rect(
+            &mut rects,
             (field_cx - field_w * 0.5) * scale,
             (field_cy - field_h * 0.5) * scale,
             field_w * scale,
             field_h * scale,
             field_radius * scale,
             (pcfg.border_width * u * scale).max(1.0),
+            input_kind,
+            input_extra,
             pal.field_bg.to_linear(),
             border_color.to_linear(),
-        ));
+        );
 
         // ---- caps lock pill ----
         let caps_text = "Caps Lock ativado";
         let caps_size = 13.0 * u;
         let caps_pill_w = 196.0 * u;
-        let caps_pill_h = 30.0 * u;
-        let caps_cy = field_cy + field_h * 0.5 + 27.0 * u;
+        let caps_pill_h = 28.0 * u;
+        let caps_cy = field_cy + field_h * 0.5 + 24.0 * u;
         if ui.caps {
             let mut fill = pal.warning.to_linear();
             fill[3] *= 0.16;
             let mut border = pal.warning.to_linear();
             border[3] *= 0.55;
-            rects.push(rect_instance(
+            let caps_r = if field_radius < 2.0 { 0.0 } else { caps_pill_h * 0.5 };
+            push_rect(
+                &mut rects,
                 (field_cx - caps_pill_w * 0.5) * scale,
                 (caps_cy - caps_pill_h * 0.5) * scale,
                 caps_pill_w * scale,
                 caps_pill_h * scale,
-                caps_pill_h * 0.5 * scale,
+                caps_r * scale,
                 (1.0 * u * scale).max(1.0),
+                KIND_RECT,
+                0.0,
                 fill,
                 border,
-            ));
+            );
         }
 
         if !rects.is_empty() {
-            let bytes: &[u8] = bytemuck::cast_slice(&rects);
+            let count = rects.len().min(MAX_RECTS);
+            let bytes: &[u8] = bytemuck::cast_slice(&rects[..count]);
             self.queue.write_buffer(&self.rect_instances, 0, bytes);
         }
 
-        // ---- text specs (logical px, centered) ----
-        let mut specs: Vec<TextSpec> = Vec::with_capacity(8);
+        // ---- text specs ----
         specs.push(TextSpec {
             text: ui.clock.clone(),
             font: self.theme.font_clock.clone(),
@@ -772,8 +1014,9 @@ impl GpuState {
             weight: cfg.typography.clock_weight,
             tracking: cfg.typography.clock_tracking,
             color: pal.clock,
-            cx: cfg.clock.x * logical_w,
-            cy: cfg.clock.y * logical_h,
+            x: clock_x,
+            cy: clock_y,
+            align: clock_align,
         });
         if !ui.date.is_empty() {
             let text = if cfg.date.uppercase {
@@ -788,25 +1031,32 @@ impl GpuState {
                 weight: cfg.typography.ui_weight,
                 tracking: cfg.typography.date_tracking,
                 color: pal.date,
-                cx: cfg.date.x * logical_w,
-                cy: cfg.date.y * logical_h,
+                x: date_x,
+                cy: date_y,
+                align: clock_align,
             });
         }
         if cfg.user.show && !ui.user.is_empty() {
+            let user_label = if style == "retro-tty" {
+                format!("{}@soberano:~$", ui.user)
+            } else {
+                ui.user.to_uppercase()
+            };
             specs.push(TextSpec {
-                text: ui.user.to_uppercase(),
+                text: user_label,
                 font: self.theme.font_ui.clone(),
                 size: cfg.user.size * u,
                 weight: cfg.typography.ui_weight,
                 tracking: cfg.typography.user_tracking,
                 color: pal.user,
-                cx: cfg.user.x * logical_w + shake,
-                cy: cfg.user.y * logical_h,
+                x: user_x,
+                cy: user_y,
+                align: auth_align,
             });
         }
         if !ui.input.is_empty() {
             let (color, size, tracking) = if ui.input_placeholder {
-                (pal.placeholder, pcfg.input_size * 0.62 * u, 0.02)
+                (pal.placeholder, pcfg.input_size * 0.62 * u, 0.04)
             } else {
                 (pal.input, pcfg.input_size * u, 0.24)
             };
@@ -817,8 +1067,9 @@ impl GpuState {
                 weight: cfg.typography.ui_weight,
                 tracking,
                 color,
-                cx: field_cx,
+                x: field_cx,
                 cy: field_cy,
+                align: Align::Center,
             });
         }
         if let Some((text, tone)) = &ui.status {
@@ -835,8 +1086,9 @@ impl GpuState {
                     weight: cfg.typography.ui_weight,
                     tracking: 0.05,
                     color,
-                    cx: cfg.status.x * logical_w + shake,
-                    cy: cfg.status.y * logical_h,
+                    x: status_x,
+                    cy: status_y,
+                    align: status_align,
                 });
             }
         }
@@ -848,8 +1100,9 @@ impl GpuState {
                 weight: cfg.typography.ui_weight,
                 tracking: 0.08,
                 color: pal.warning,
-                cx: field_cx,
+                x: field_cx,
                 cy: caps_cy,
+                align: Align::Center,
             });
         }
         if cfg.hint.show {
@@ -862,8 +1115,9 @@ impl GpuState {
                         weight: cfg.typography.ui_weight,
                         tracking: 0.04,
                         color: pal.hint,
-                        cx: cfg.hint.x * logical_w,
+                        x: hint_x,
                         cy: cfg.hint.y * logical_h,
+                        align: hint_align,
                     });
                 }
             }
@@ -950,10 +1204,11 @@ impl GpuState {
             pass.set_bind_group(0, &self.bg_bind, &[]);
             pass.draw(0..3, 0..1);
             if !rects.is_empty() {
+                let count = rects.len().min(MAX_RECTS) as u32;
                 pass.set_pipeline(&self.rect_pipeline);
                 pass.set_bind_group(0, &self.rect_bind, &[]);
                 pass.set_vertex_buffer(0, self.rect_instances.slice(..));
-                pass.draw(0..6, 0..rects.len() as u32);
+                pass.draw(0..6, 0..count);
             }
             self.text_renderer
                 .render(&self.atlas, &self.viewport, &mut pass)
@@ -981,25 +1236,38 @@ impl GpuState {
             let metrics = Metrics::new(px, line_h);
             let mut buffer = Buffer::new(&mut self.font_system, metrics);
             buffer.set_wrap(Wrap::None);
-            let center_x = spec.cx * scale;
-            let half = center_x.min(view_w - center_x).max(1.0).min(view_w * 0.5);
-            let width = (half * 2.0).max(8.0);
+            let anchor_x = spec.x * scale;
+            let (left, width) = match spec.align {
+                Align::Left => {
+                    let l = anchor_x.clamp(0.0, (view_w - 8.0).max(0.0));
+                    (l, (view_w - l).max(8.0))
+                }
+                Align::Right => {
+                    let r = anchor_x.clamp(8.0, view_w.max(8.0));
+                    (0.0, r)
+                }
+                _ => {
+                    let half = anchor_x.min(view_w - anchor_x).max(1.0).min(view_w * 0.5);
+                    ((anchor_x - half).clamp(0.0, view_w), (half * 2.0).max(8.0))
+                }
+            };
             buffer.set_size(Some(width), Some(line_h * 2.0));
+            let resolved_weight = resolve_family_weight(&self.font_system, &spec.font, spec.weight);
             let attrs = Attrs::new()
                 .family(Family::Name(&spec.font))
-                .weight(Weight(spec.weight.clamp(1, 1000)))
+                .weight(Weight(resolved_weight))
                 .letter_spacing(spec.tracking);
             buffer.set_text(
                 &spec.text,
                 &attrs,
                 Shaping::Advanced,
-                Some(Align::Center),
+                Some(spec.align),
             );
             buffer.shape_until_scroll(&mut self.font_system, false);
             let top = spec.cy * scale - line_h * 0.5;
             out.push(PreparedText {
                 buffer,
-                left: (center_x - half).clamp(0.0, view_w),
+                left,
                 top,
                 color: spec.color,
             });
@@ -1015,8 +1283,9 @@ struct TextSpec {
     weight: u16,
     tracking: f32,
     color: Color,
-    cx: f32,
+    x: f32,
     cy: f32,
+    align: Align,
 }
 
 struct PreparedText {
@@ -1026,22 +1295,586 @@ struct PreparedText {
     color: Color,
 }
 
+fn parse_align(s: &str) -> Align {
+    match s {
+        "left" => Align::Left,
+        "right" => Align::Right,
+        _ => Align::Center,
+    }
+}
+
+/// Snaps `desired` CSS weight (`1..=1000`) to the closest available face weight
+/// inside `family_name`, preventing cosmic-text from jumping to an unrelated
+/// fallback font when a family only provides Regular (400) and Bold (700).
+fn resolve_family_weight(font_system: &FontSystem, family_name: &str, desired: u16) -> u16 {
+    let target = desired.clamp(1, 1000);
+    let mut best: Option<(u16, u16)> = None;
+    for face in font_system.db().faces() {
+        let matches_family = face
+            .families
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case(family_name));
+        if !matches_family {
+            continue;
+        }
+        let w = face.weight.0;
+        let diff = w.abs_diff(target);
+        if best.is_none_or(|(bd, _)| diff < bd) {
+            best = Some((diff, w));
+        }
+    }
+    best.map(|(_, w)| w).unwrap_or(target)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn rect_instance(
+fn push_rect(
+    rects: &mut Vec<RectInstance>,
     x: f32,
     y: f32,
     w: f32,
     h: f32,
     radius: f32,
     border_width: f32,
+    kind: f32,
+    extra: f32,
     fill: [f32; 4],
     border: [f32; 4],
-) -> RectInstance {
-    RectInstance {
+) {
+    if rects.len() >= MAX_RECTS || w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    rects.push(RectInstance {
         rect: [x, y, w, h],
-        params: [radius, border_width, 0.0, 0.0],
+        params: [radius, border_width, kind, extra],
         fill,
         border,
+    });
+}
+
+fn with_alpha(mut rgba: [f32; 4], mult: f32) -> [f32; 4] {
+    rgba[3] = (rgba[3] * mult).clamp(0.0, 1.0);
+    rgba
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn compute_layout_anchors(
+    style: &str,
+    cfg: &crate::theme::Config,
+    lw: f32,
+    lh: f32,
+    u: f32,
+    field_w: f32,
+    shake: f32,
+    auth_align: Align,
+) -> (f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, Align, f32, Align) {
+    let mut clock_x = cfg.clock.x * lw;
+    let clock_y = cfg.clock.y * lh;
+    let mut date_x = cfg.date.x * lw;
+    let date_y = cfg.date.y * lh;
+    let mut user_x = cfg.user.x * lw + shake;
+    let user_y = cfg.user.y * lh;
+    let mut field_cx = match auth_align {
+        Align::Left => user_x + field_w * 0.5,
+        Align::Right => user_x - field_w * 0.5,
+        _ => cfg.password.x * lw + shake,
+    };
+    let field_cy = cfg.password.y * lh;
+    let mut status_x = match auth_align {
+        Align::Left => user_x,
+        Align::Right => user_x,
+        _ => cfg.status.x * lw + shake,
+    };
+    let status_y = cfg.status.y * lh;
+    let mut status_align = auth_align;
+    let mut hint_x = cfg.hint.x * lw;
+    let mut hint_align = Align::Center;
+
+    match style {
+        "zen-split" => {
+            let seam = lw * 0.50;
+            clock_x = seam - 46.0 * u;
+            date_x = seam - 46.0 * u;
+            user_x = seam + 46.0 * u + shake;
+            field_cx = user_x + field_w * 0.5;
+            status_x = user_x;
+        }
+        "tape-cassette" => {
+            let deck_w = (790.0 * u).min(lw * 0.88);
+            let left_cx = lw * 0.50 - deck_w * 0.255;
+            let right_cx = lw * 0.50 + deck_w * 0.245;
+            clock_x = left_cx;
+            date_x = left_cx;
+            user_x = right_cx + shake;
+            field_cx = right_cx + shake;
+            status_x = right_cx + shake;
+        }
+        "blueprint-cad" => {
+            let block_w = (field_w + 64.0 * u).min(lw * 0.44);
+            let block_right = lw - 44.0 * u;
+            let block_left = block_right - block_w;
+            user_x = block_left + 32.0 * u + shake;
+            field_cx = user_x + field_w * 0.5;
+            status_x = user_x;
+            hint_x = 46.0 * u;
+            hint_align = Align::Left;
+        }
+        "swiss-sidebar" => {
+            hint_x = cfg.clock.x * lw;
+            hint_align = Align::Left;
+        }
+        "stealth-strip" => {
+            status_x = lw * 0.93;
+            status_align = Align::Right;
+        }
+        _ => {}
+    }
+
+    (
+        clock_x,
+        clock_y,
+        date_x,
+        date_y,
+        user_x,
+        user_y,
+        field_cx,
+        field_cy,
+        status_x,
+        status_y,
+        status_align,
+        hint_x,
+        hint_align,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_corner_brackets(
+    rects: &mut Vec<RectInstance>,
+    lw: f32,
+    lh: f32,
+    margin: f32,
+    arm: f32,
+    thick: f32,
+    scale: f32,
+    color: [f32; 4],
+) {
+    let corners = [
+        (margin, margin, 1.0_f32, 1.0_f32),
+        (lw - margin, margin, -1.0, 1.0),
+        (margin, lh - margin, 1.0, -1.0),
+        (lw - margin, lh - margin, -1.0, -1.0),
+    ];
+    for (cx, cy, dx, dy) in corners {
+        let hx = if dx > 0.0 { cx } else { cx - arm };
+        let hy = if dy > 0.0 { cy } else { cy - thick };
+        let vx = if dx > 0.0 { cx } else { cx - thick };
+        let vy = if dy > 0.0 { cy } else { cy - arm };
+        push_rect(rects, hx * scale, hy * scale, arm * scale, thick * scale, 0.0, 0.0, KIND_RECT, 0.0, color, color);
+        push_rect(rects, vx * scale, vy * scale, thick * scale, arm * scale, 0.0, 0.0, KIND_RECT, 0.0, color, color);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_layout_chrome(
+    style: &str,
+    theme: &ResolvedTheme,
+    lw: f32,
+    lh: f32,
+    u: f32,
+    scale: f32,
+    clock_x: f32,
+    clock_y: f32,
+    date_y: f32,
+    user_x: f32,
+    user_y: f32,
+    field_cx: f32,
+    field_cy: f32,
+    field_w: f32,
+    field_h: f32,
+    rects: &mut Vec<RectInstance>,
+    specs: &mut Vec<TextSpec>,
+) {
+    let cfg = &theme.config;
+    let pal = &theme.palette;
+    let card_bg = pal.card_bg.to_linear();
+    let card_border = pal.card_border.to_linear();
+    let accent = pal.accent.to_linear();
+    let secondary = pal.secondary.to_linear();
+    let glow_col = with_alpha(pal.glow.to_linear(), cfg.layout.glow.max(0.25));
+    let badge = cfg.layout.badge.trim();
+
+    let push_badge = |specs: &mut Vec<TextSpec>, x: f32, y: f32, align: Align| {
+        if !badge.is_empty() {
+            specs.push(TextSpec {
+                text: badge.to_string(),
+                font: theme.font_ui.clone(),
+                size: 11.5 * u,
+                weight: 600,
+                tracking: 0.24,
+                color: pal.accent,
+                x,
+                cy: y,
+                align,
+            });
+        }
+    };
+
+    match style {
+        "classic" => {}
+
+        "nordic-card" => {
+            let cw = field_w + 88.0 * u;
+            let ch = 196.0 * u;
+            let cx = field_cx - cw * 0.5;
+            let cy = user_y - 44.0 * u;
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 16.0 * u * scale, (1.2 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            push_rect(rects, (field_cx - 32.0 * u) * scale, (cy + 14.0 * u) * scale, 64.0 * u * scale, (2.0 * u * scale).max(1.0), 2.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.72), accent);
+            push_badge(specs, field_cx, cy - 18.0 * u, Align::Center);
+        }
+
+        "cyber-hud" => {
+            push_corner_brackets(rects, lw, lh, 28.0 * u, 32.0 * u, 2.5 * u, scale, with_alpha(accent, 0.75));
+            // Vertical glowing spine beside clock
+            let spine_x = (clock_x - 22.0 * u).max(20.0 * u);
+            push_rect(rects, spine_x * scale, (clock_y - 78.0 * u) * scale, 4.0 * u * scale, 198.0 * u * scale, 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            push_badge(specs, clock_x, clock_y - 84.0 * u, Align::Left);
+
+            // Chamfered cut-corner HUD auth deck
+            let pad_x = 34.0 * u;
+            let cw = field_w + pad_x * 2.0;
+            let ch = 224.0 * u;
+            let cx = user_x - pad_x;
+            let cy = user_y - 42.0 * u;
+            push_rect(rects, (cx - 40.0 * u) * scale, (cy - 40.0 * u) * scale, (cw + 80.0 * u) * scale, (ch + 80.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 22.0 * u * scale, (2.0 * u * scale).max(1.5), KIND_CHAMFER, 0.0, card_bg, card_border);
+            push_rect(rects, cx * scale, (cy + 26.0 * u) * scale, 4.0 * u * scale, (ch - 52.0 * u) * scale, 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+        }
+
+        "velvet-card" => {
+            let cw = field_w + 132.0 * u;
+            let top = clock_y - 102.0 * u;
+            let bot = field_cy + field_h * 0.5 + 88.0 * u;
+            let ch = bot - top;
+            let cx = field_cx - cw * 0.5;
+            push_rect(rects, (field_cx - cw * 0.72) * scale, (top - 60.0 * u) * scale, (cw * 1.44) * scale, (ch + 120.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 24.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            let div_y = (date_y + user_y) * 0.5;
+            push_rect(rects, (field_cx - 90.0 * u) * scale, div_y * scale, 180.0 * u * scale, (1.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.38), accent);
+            push_badge(specs, field_cx, top + 24.0 * u, Align::Center);
+        }
+
+        "zen-split" => {
+            let seam_x = lw * 0.50;
+            let seam_h = 340.0 * u;
+            let seam_top = lh * 0.50 - seam_h * 0.5;
+            // Subtle translucent shoji band behind the split
+            let band_w = (900.0 * u).min(lw * 0.86);
+            push_rect(rects, (seam_x - band_w * 0.5) * scale, (seam_top - 22.0 * u) * scale, band_w * scale, (seam_h + 44.0 * u) * scale, 6.0 * u * scale, (1.0 * u * scale).max(1.0), KIND_ENGRAVED, 8.0 * u * scale, with_alpha(card_bg, 0.85), with_alpha(card_border, 0.55));
+            // Vertical shoji seam
+            push_rect(rects, seam_x * scale, seam_top * scale, (1.5 * u * scale).max(1.0), seam_h * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.55), accent);
+            // Hanko stamp accent square above the seam
+            let stamp = 14.0 * u;
+            push_rect(rects, (seam_x - stamp * 0.5) * scale, (seam_top - 6.0 * u) * scale, stamp * scale, stamp * scale, 2.0 * scale, 0.0, KIND_RECT, 0.0, accent, accent);
+            push_badge(specs, clock_x, clock_y - 84.0 * u, Align::Right);
+        }
+
+        "everforest-sanctuary" => {
+            let pad_x = 46.0 * u;
+            let cw = field_w + pad_x * 2.0;
+            let top = clock_y - 98.0 * u;
+            let bot = field_cy + field_h * 0.5 + 88.0 * u;
+            let ch = bot - top;
+            let cx = user_x - pad_x;
+            push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 18.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            push_rect(rects, (cx + 22.0 * u) * scale, (top + 28.0 * u) * scale, 36.0 * u * scale, (2.5 * u * scale).max(1.5), 2.0 * scale, 0.0, KIND_RECT, 0.0, accent, accent);
+            let div_y = (date_y + user_y) * 0.5;
+            push_rect(rects, user_x * scale, div_y * scale, field_w * scale, (1.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.34), accent);
+            push_badge(specs, user_x + 48.0 * u, top + 29.0 * u, Align::Left);
+        }
+
+        "crimson-eclipse" => {
+            let r_cy = clock_y + 12.0 * u;
+            let ring_d = 350.0 * u;
+            push_rect(rects, (clock_x - ring_d * 0.72) * scale, (r_cy - ring_d * 0.72) * scale, (ring_d * 1.44) * scale, (ring_d * 1.44) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, (clock_x - ring_d * 0.5) * scale, (r_cy - ring_d * 0.5) * scale, ring_d * scale, ring_d * scale, 0.0, (2.4 * u * scale).max(1.5), KIND_RING, 0.0, accent, with_alpha(accent, 0.78));
+            push_rect(rects, (clock_x - ring_d * 0.56) * scale, (r_cy - ring_d * 0.56) * scale, (ring_d * 1.12) * scale, (ring_d * 1.12) * scale, 0.0, (1.0 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, 0.30));
+
+            // Auth bay with bold crimson top & bottom stripes
+            let cw = field_w + 96.0 * u;
+            let ch = 198.0 * u;
+            let cx = field_cx - cw * 0.5;
+            let cy = user_y - 38.0 * u;
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 6.0 * u * scale, (1.6 * u * scale).max(1.0), KIND_STRIPE, -(3.5 * u * scale), card_bg, card_border);
+            push_rect(rects, cx * scale, (cy + ch - 2.5 * u) * scale, cw * scale, (2.5 * u * scale).max(1.5), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.75), accent);
+            push_badge(specs, field_cx, cy + 16.0 * u, Align::Center);
+        }
+
+        "aurora-dual" => {
+            // Top clock capsule
+            let top_w = 460.0 * u;
+            let top_h = 204.0 * u;
+            let top_x = clock_x - top_w * 0.5;
+            let top_y = clock_y - 84.0 * u;
+            push_rect(rects, (top_x - 60.0 * u) * scale, (top_y - 40.0 * u) * scale, (top_w + 120.0 * u) * scale, (top_h + 80.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, top_x * scale, top_y * scale, top_w * scale, top_h * scale, 26.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            push_badge(specs, clock_x, top_y + 20.0 * u, Align::Center);
+
+            // Bottom auth capsule
+            let bot_w = field_w + 88.0 * u;
+            let bot_h = 186.0 * u;
+            let bot_x = field_cx - bot_w * 0.5;
+            let bot_y = user_y - 36.0 * u;
+            push_rect(rects, (bot_x - 50.0 * u) * scale, (bot_y - 30.0 * u) * scale, (bot_w + 100.0 * u) * scale, (bot_h + 60.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, with_alpha(secondary, 0.24), secondary);
+            push_rect(rects, bot_x * scale, bot_y * scale, bot_w * scale, bot_h * scale, 26.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+        }
+
+        "sakura-corner" => {
+            // Floating bottom-left cherry-blossom glass pod
+            let cw = field_w + 86.0 * u;
+            let ch = 210.0 * u;
+            let cx = field_cx - cw * 0.5;
+            let cy = user_y - 46.0 * u;
+            push_rect(rects, (cx - 48.0 * u) * scale, (cy - 48.0 * u) * scale, (cw + 96.0 * u) * scale, (ch + 96.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 22.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            push_badge(specs, field_cx, cy + 20.0 * u, Align::Center);
+            // Soft accent hairline beneath top-right clock/date
+            push_rect(rects, (clock_x - 160.0 * u) * scale, (date_y + 22.0 * u) * scale, 160.0 * u * scale, (2.0 * u * scale).max(1.0), 2.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.72), accent);
+        }
+
+        "frost-glass" => {
+            let cw = field_w + 156.0 * u;
+            let top = clock_y - 104.0 * u;
+            let bot = field_cy + field_h * 0.5 + 94.0 * u;
+            let ch = bot - top;
+            let cx = field_cx - cw * 0.5;
+            push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 24.0 * u * scale, (1.5 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            let div_y = (date_y + user_y) * 0.5;
+            push_rect(rects, (cx + 42.0 * u) * scale, div_y * scale, (cw - 84.0 * u) * scale, (1.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(card_border, 0.65), card_border);
+            push_badge(specs, field_cx, top + 24.0 * u, Align::Center);
+        }
+
+        "rog-deck" => {
+            push_corner_brackets(rects, lw, lh, 24.0 * u, 36.0 * u, 3.0 * u, scale, with_alpha(accent, 0.85));
+            push_badge(specs, clock_x, clock_y - 82.0 * u, Align::Left);
+            push_rect(rects, clock_x * scale, (date_y + 22.0 * u) * scale, 220.0 * u * scale, (3.0 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+
+            // Heavy bottom-left chamfered cockpit bay
+            let pad_x = 36.0 * u;
+            let cw = field_w + pad_x * 2.0;
+            let ch = 220.0 * u;
+            let cx = user_x - pad_x;
+            let cy = user_y - 40.0 * u;
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 24.0 * u * scale, (2.2 * u * scale).max(1.5), KIND_CHAMFER, 0.0, card_bg, card_border);
+            push_rect(rects, (cx + 28.0 * u) * scale, cy * scale, (cw - 56.0 * u) * scale, (3.5 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            push_rect(rects, (cx + 28.0 * u) * scale, (cy + ch - 3.5 * u) * scale, (cw - 56.0 * u) * scale, (3.5 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.65), accent);
+        }
+
+        "swiss-sidebar" => {
+            // Iconic full-height Swiss editorial left column (open right stage)
+            let side_w = (lw * 0.37).max(user_x + field_w + 56.0 * u).min(lw * 0.52);
+            push_rect(rects, 0.0, 0.0, side_w * scale, lh * scale, 0.0, 0.0, KIND_RECT, 0.0, card_bg, card_bg);
+            // Bold 5px top Matugen accent bar across the sidebar
+            push_rect(rects, 0.0, 0.0, side_w * scale, (5.0 * u * scale).max(3.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            // Crisp 1px vertical separator on right edge of sidebar
+            push_rect(rects, side_w * scale, 0.0, (1.5 * u * scale).max(1.0), lh * scale, 0.0, 0.0, KIND_RECT, 0.0, card_border, card_border);
+            // Horizontal editorial rule separating clock block from auth block
+            let rule_y = (date_y + user_y) * 0.5;
+            push_rect(rects, clock_x * scale, rule_y * scale, (side_w - clock_x * 2.0).max(120.0 * u) * scale, (2.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.85), accent);
+            push_badge(specs, clock_x, 56.0 * u, Align::Left);
+        }
+
+        "retro-tty" => {
+            let cw = 600.0 * u;
+            let bar_h = 34.0 * u;
+            let top = clock_y - 116.0 * u;
+            let bot = field_cy + field_h * 0.5 + 90.0 * u;
+            let ch = bot - top;
+            let cx = field_cx - cw * 0.5;
+            push_rect(rects, (cx - 48.0 * u) * scale, (top - 48.0 * u) * scale, (cw + 96.0 * u) * scale, (ch + 96.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 0.0, (2.0 * u * scale).max(1.5), KIND_TECH, 0.0, card_bg, card_border);
+            // Terminal titlebar strip
+            push_rect(rects, cx * scale, top * scale, cw * scale, bar_h * scale, 0.0, (1.5 * u * scale).max(1.0), KIND_RECT, 0.0, with_alpha(accent, 0.18), card_border);
+            push_badge(specs, field_cx, top + bar_h * 0.5, Align::Center);
+        }
+
+        "archipelago-islands" => {
+            // Island 1: top-left time island
+            let iw1 = 380.0 * u;
+            let ih1 = 196.0 * u;
+            let ix1 = clock_x - iw1 * 0.5;
+            let iy1 = clock_y - 76.0 * u;
+            push_rect(rects, ix1 * scale, iy1 * scale, iw1 * scale, ih1 * scale, 24.0 * u * scale, (1.5 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            push_badge(specs, clock_x, iy1 + 20.0 * u, Align::Center);
+
+            // Island 2: bottom-right auth island
+            let iw2 = field_w + 84.0 * u;
+            let ih2 = 204.0 * u;
+            let ix2 = field_cx - iw2 * 0.5;
+            let iy2 = user_y - 42.0 * u;
+            push_rect(rects, (ix2 - 44.0 * u) * scale, (iy2 - 44.0 * u) * scale, (iw2 + 88.0 * u) * scale, (ih2 + 88.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, ix2 * scale, iy2 * scale, iw2 * scale, ih2 * scale, 24.0 * u * scale, (1.5 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+        }
+
+        "macos-dock" => {
+            // Compact floating bottom translucent dock capsule
+            let cw = field_w + 92.0 * u;
+            let ch = 164.0 * u;
+            let cx = field_cx - cw * 0.5;
+            let cy = user_y - 34.0 * u;
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 28.0 * u * scale, (1.2 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+        }
+
+        "stealth-strip" => {
+            // Monolithic full-width bottom bar
+            let strip_top = lh * 0.765;
+            let strip_h = lh - strip_top;
+            push_rect(rects, 0.0, strip_top * scale, lw * scale, strip_h * scale, 0.0, 0.0, KIND_RECT, 0.0, card_bg, card_bg);
+            push_rect(rects, 0.0, strip_top * scale, lw * scale, (1.2 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, card_border, card_border);
+            push_badge(specs, lw * 0.93, strip_top + 28.0 * u, Align::Right);
+        }
+
+        "blueprint-cad" => {
+            // Technical drafting sheet perimeter frame
+            let m = 24.0 * u;
+            push_rect(rects, m * scale, m * scale, (lw - m * 2.0) * scale, (lh - m * 2.0) * scale, 0.0, (1.5 * u * scale).max(1.0), KIND_RECT, 0.0, [0.0, 0.0, 0.0, 0.0], with_alpha(accent, 0.45));
+            push_corner_brackets(rects, lw, lh, m, 24.0 * u, 2.5 * u, scale, with_alpha(accent, 0.85));
+
+            // Bottom-right CAD title block housing auth + badge
+            let pad_x = 32.0 * u;
+            let bw = field_w + pad_x * 2.0;
+            let bh = 236.0 * u;
+            let bx = user_x - pad_x;
+            let by = user_y - 54.0 * u;
+            push_rect(rects, bx * scale, by * scale, bw * scale, bh * scale, 0.0, (1.8 * u * scale).max(1.2), KIND_TECH, 1.0, card_bg, card_border);
+            // Title block top compartment divider
+            push_rect(rects, bx * scale, (by + 34.0 * u) * scale, bw * scale, (1.2 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, card_border, card_border);
+            push_badge(specs, bx + 18.0 * u, by + 17.0 * u, Align::Left);
+        }
+
+        "portal-ring" => {
+            let r_cy = clock_y + 18.0 * u;
+            let d1 = 360.0 * u;
+            let d2 = 412.0 * u;
+            push_rect(rects, (clock_x - d2 * 0.72) * scale, (r_cy - d2 * 0.72) * scale, (d2 * 1.44) * scale, (d2 * 1.44) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, (clock_x - d1 * 0.5) * scale, (r_cy - d1 * 0.5) * scale, d1 * scale, d1 * scale, 0.0, (2.6 * u * scale).max(1.5), KIND_RING, 12.0, accent, with_alpha(accent, 0.85));
+            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (1.5 * u * scale).max(1.0), KIND_RING, 24.0, secondary, with_alpha(secondary, 0.52));
+
+            // Rounded lab pod for auth
+            let cw = field_w + 88.0 * u;
+            let ch = 200.0 * u;
+            let cx = field_cx - cw * 0.5;
+            let cy = user_y - 42.0 * u;
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 18.0 * u * scale, (1.8 * u * scale).max(1.2), KIND_TECH, 1.0, card_bg, card_border);
+            push_badge(specs, field_cx, cy + 18.0 * u, Align::Center);
+        }
+
+        "baphomet-altar" => {
+            // Double engraved ceremonial monolith card
+            let cw = field_w + 132.0 * u;
+            let top = clock_y - 108.0 * u;
+            let bot = field_cy + field_h * 0.5 + 94.0 * u;
+            let ch = bot - top;
+            let cx = field_cx - cw * 0.5;
+            push_rect(rects, (field_cx - cw * 0.72) * scale, (top - 50.0 * u) * scale, (cw * 1.44) * scale, (ch + 100.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 4.0 * u * scale, (2.2 * u * scale).max(1.5), KIND_ENGRAVED, 8.0 * u * scale, card_bg, card_border);
+            // Bold ceremonial top accent bar
+            push_rect(rects, cx * scale, top * scale, cw * scale, (4.0 * u * scale).max(2.5), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            let div_y = (date_y + user_y) * 0.5;
+            push_rect(rects, (field_cx - 120.0 * u) * scale, div_y * scale, 240.0 * u * scale, (1.2 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.60), accent);
+            push_badge(specs, field_cx, top + 28.0 * u, Align::Center);
+        }
+
+        "chronos-astrolabe" => {
+            let r_cy = clock_y + 18.0 * u;
+            let d1 = 330.0 * u;
+            let d2 = 396.0 * u;
+            let d3 = 440.0 * u;
+            push_rect(rects, (clock_x - d3 * 0.65) * scale, (r_cy - d3 * 0.65) * scale, (d3 * 1.30) * scale, (d3 * 1.30) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, (clock_x - d1 * 0.5) * scale, (r_cy - d1 * 0.5) * scale, d1 * scale, d1 * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, 0.62));
+            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (2.2 * u * scale).max(1.4), KIND_RING, 36.0, accent, with_alpha(accent, 0.52));
+            push_rect(rects, (clock_x - d3 * 0.5) * scale, (r_cy - d3 * 0.5) * scale, d3 * scale, d3 * scale, 0.0, (1.0 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.30));
+            // Cardinal N/S/E/W hairline ticks
+            let tick_l = 18.0 * u;
+            push_rect(rects, (clock_x - 1.0 * u) * scale, (r_cy - d3 * 0.5 - tick_l * 0.5) * scale, (2.0 * u * scale).max(1.0), tick_l * scale, 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            push_rect(rects, (clock_x - 1.0 * u) * scale, (r_cy + d3 * 0.5 - tick_l * 0.5) * scale, (2.0 * u * scale).max(1.0), tick_l * scale, 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            push_rect(rects, (clock_x - d3 * 0.5 - tick_l * 0.5) * scale, (r_cy - 1.0 * u) * scale, tick_l * scale, (2.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            push_rect(rects, (clock_x + d3 * 0.5 - tick_l * 0.5) * scale, (r_cy - 1.0 * u) * scale, tick_l * scale, (2.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+
+            // Engraved brass auth dock below dial
+            let cw = field_w + 96.0 * u;
+            let ch = 208.0 * u;
+            let cx = field_cx - cw * 0.5;
+            let cy = user_y - 52.0 * u;
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 8.0 * u * scale, (1.8 * u * scale).max(1.2), KIND_ENGRAVED, 6.0 * u * scale, card_bg, card_border);
+            push_badge(specs, field_cx, cy + 20.0 * u, Align::Center);
+        }
+
+        "sonar-radar" => {
+            let r_cy = clock_y + 14.0 * u;
+            for (diam, alpha, dashes) in [(260.0 * u, 0.48, 0.0), (380.0 * u, 0.36, 24.0), (500.0 * u, 0.24, 0.0)] {
+                push_rect(rects, (clock_x - diam * 0.5) * scale, (r_cy - diam * 0.5) * scale, diam * scale, diam * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, dashes, accent, with_alpha(accent, alpha));
+            }
+            // Crosshair range axes
+            let axis = 540.0 * u;
+            push_rect(rects, (clock_x - axis * 0.5) * scale, r_cy * scale, axis * scale, (1.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.22), accent);
+            push_rect(rects, clock_x * scale, (r_cy - axis * 0.5) * scale, (1.0 * u * scale).max(1.0), axis * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.22), accent);
+
+            // Bottom sharp sonar telemetry dock
+            let cw = field_w + 92.0 * u;
+            let ch = 190.0 * u;
+            let cx = field_cx - cw * 0.5;
+            let cy = user_y - 40.0 * u;
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 0.0, (1.8 * u * scale).max(1.2), KIND_TECH, 1.0, card_bg, card_border);
+            push_badge(specs, field_cx, cy + 16.0 * u, Align::Center);
+        }
+
+        "origami-fold" => {
+            let pad_x = 38.0 * u;
+            let cw = field_w + pad_x * 2.0;
+            let ch = 220.0 * u;
+            let cx = user_x - pad_x;
+            let cy = user_y - 44.0 * u;
+            // Hard-edge offset origami paper shadow
+            push_rect(rects, (cx + 10.0 * u) * scale, (cy + 10.0 * u) * scale, cw * scale, ch * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.28), accent);
+            // Sharp folded card with bold 5px left fold bar
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 0.0, (2.0 * u * scale).max(1.5), KIND_STRIPE, 5.0 * u * scale, card_bg, card_border);
+            push_badge(specs, user_x, cy + 18.0 * u, Align::Left);
+            // Architectural accent bar under top-right clock
+            push_rect(rects, (clock_x - 180.0 * u) * scale, (date_y + 22.0 * u) * scale, 180.0 * u * scale, (3.5 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+        }
+
+        "tape-cassette" => {
+            let deck_w = (790.0 * u).min(lw * 0.88);
+            let deck_h = 266.0 * u;
+            let dx = lw * 0.50 - deck_w * 0.5;
+            let dy = lh * 0.525 - deck_h * 0.5;
+            push_rect(rects, (dx - 50.0 * u) * scale, (dy - 40.0 * u) * scale, (deck_w + 100.0 * u) * scale, (deck_h + 80.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, dx * scale, dy * scale, deck_w * scale, deck_h * scale, 8.0 * u * scale, (2.0 * u * scale).max(1.5), KIND_TECH, 0.0, card_bg, card_border);
+            // Thick neon cassette top & bottom stripes
+            push_rect(rects, dx * scale, dy * scale, deck_w * scale, (4.0 * u * scale).max(2.5), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            push_rect(rects, dx * scale, (dy + deck_h - 4.0 * u) * scale, deck_w * scale, (4.0 * u * scale).max(2.5), 0.0, 0.0, KIND_RECT, 0.0, secondary, secondary);
+            // Center vertical divider splitting clock deck and auth bay
+            push_rect(rects, (lw * 0.50) * scale, (dy + 38.0 * u) * scale, (1.5 * u * scale).max(1.0), (deck_h - 62.0 * u) * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.45), accent);
+            push_badge(specs, lw * 0.50, dy + 22.0 * u, Align::Center);
+        }
+
+        "biolum-dome" => {
+            let cw = field_w + 184.0 * u;
+            let top = clock_y - 108.0 * u;
+            let bot = field_cy + field_h * 0.5 + 94.0 * u;
+            let ch = bot - top;
+            let cx = field_cx - cw * 0.5;
+            // Deep-sea bioluminescent glow halo + organic floating bubble rings
+            push_rect(rects, (field_cx - cw * 0.85) * scale, (top - 70.0 * u) * scale, (cw * 1.70) * scale, (ch + 140.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, (cx - 42.0 * u) * scale, (top + 28.0 * u) * scale, 96.0 * u * scale, 96.0 * u * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.34));
+            push_rect(rects, (cx + cw - 34.0 * u) * scale, (bot - 110.0 * u) * scale, 68.0 * u * scale, 68.0 * u * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, 0.40));
+            // Frosted organic reef dome
+            push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 30.0 * u * scale, (1.6 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            let div_y = (date_y + user_y) * 0.5;
+            push_rect(rects, (field_cx - 88.0 * u) * scale, div_y * scale, 176.0 * u * scale, (1.4 * u * scale).max(1.0), 2.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.45), accent);
+            push_badge(specs, field_cx, top + 24.0 * u, Align::Center);
+        }
+
+        _ => {}
     }
 }
 
