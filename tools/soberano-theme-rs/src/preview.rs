@@ -884,6 +884,574 @@ pub fn draw_preset_preview(cr: &Context, w: f64, h: f64, p: &PresetSpec, pal: Pr
     draw_companion_hud(cr, w, h, &m, pal);
 }
 
+fn draw_lock_clock_bars(cr: &Context, cx: f64, cy: f64, width: f64, height: f64, pal: PreviewPalette) {
+    let half = width * 0.44;
+    let gap = width * 0.12;
+    let r = (height * 0.24).min(2.6);
+    rounded_rect(cr, cx - width * 0.5, cy - height * 0.5, half, height, r);
+    pal.window_fg.set_rgba(cr, 0.92);
+    let _ = cr.fill();
+    rounded_rect(cr, cx + gap * 0.5, cy - height * 0.5, half, height, r);
+    pal.window_fg.set_rgba(cr, 0.92);
+    let _ = cr.fill();
+    // Colon dots in accent color
+    pal.accent.set_rgba(cr, 0.95);
+    cr.arc(cx, cy - height * 0.22, 1.3, 0.0, 2.0 * std::f64::consts::PI);
+    let _ = cr.fill();
+    cr.arc(cx, cy + height * 0.22, 1.3, 0.0, 2.0 * std::f64::consts::PI);
+    let _ = cr.fill();
+}
+
+fn draw_lock_input(
+    cr: &Context,
+    rect: Rect,
+    r: f64,
+    underline_only: bool,
+    pal: PreviewPalette,
+) {
+    let Rect { x, y, w, h } = rect;
+    if underline_only {
+        pal.accent.set_rgba(cr, 0.90);
+        cr.set_line_width(1.3);
+        cr.move_to(x, y + h);
+        cr.line_to(x + w, y + h);
+        let _ = cr.stroke();
+    } else {
+        rounded_rect(cr, x, y, w, h, r);
+        pal.card_bg.set_rgba(cr, 0.86);
+        let _ = cr.fill_preserve();
+        pal.accent.set_rgba(cr, 0.78);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    }
+    // Masked password dots + live charge underline hint
+    for i in 0..5 {
+        cr.arc(
+            x + 11.0 + i as f64 * 7.5,
+            y + h * 0.5,
+            1.6,
+            0.0,
+            2.0 * std::f64::consts::PI,
+        );
+        pal.window_fg.set_rgba(cr, if i < 4 { 0.82 } else { 0.32 });
+        let _ = cr.fill();
+    }
+}
+
+fn draw_chamfer_box(cr: &Context, x: f64, y: f64, w: f64, h: f64, cut: f64) {
+    cr.new_sub_path();
+    cr.move_to(x + cut, y);
+    cr.line_to(x + w, y);
+    cr.line_to(x + w, y + h - cut);
+    cr.line_to(x + w - cut, y + h);
+    cr.line_to(x, y + h);
+    cr.line_to(x, y + cut);
+    cr.close_path();
+}
+
+/// Live Cairo miniature architectural preview for every `soberano-lock-rs` style,
+/// colored 100% from live Matugen `PreviewPalette` (zero hardcoded hex).
+pub fn draw_lock_preview(cr: &Context, w: f64, h: f64, style: &str, pal: PreviewPalette) {
+    draw_backdrop(cr, w, h, pal);
+
+    match style {
+        "auto" => {
+            // Split composition: desktop bars on left syncing with living lock card on right
+            rounded_rect(cr, 14.0, 14.0, w * 0.40, h - 28.0, 7.0);
+            pal.card_bg.set_rgba(cr, 0.82);
+            let _ = cr.fill_preserve();
+            pal.window_fg.set_rgba(cr, 0.22);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            rounded_rect(cr, 20.0, 20.0, w * 0.40 - 12.0, 9.0, 4.0);
+            pal.accent.set_rgba(cr, 0.72);
+            let _ = cr.fill();
+            for row in 0..3 {
+                rounded_rect(cr, 22.0, 38.0 + row as f64 * 16.0, 42.0 + (row % 2) as f64 * 18.0, 8.0, 3.0);
+                pal.window_fg.set_rgba(cr, 0.22);
+                let _ = cr.fill();
+            }
+
+            // Sync link beam in center
+            pal.accent.set_rgba(cr, 0.92);
+            cr.set_line_width(1.6);
+            cr.move_to(14.0 + w * 0.40 + 4.0, h * 0.5);
+            cr.line_to(w * 0.56 - 4.0, h * 0.5);
+            let _ = cr.stroke();
+            cr.arc(w * 0.50, h * 0.5, 4.2, 0.0, 2.0 * std::f64::consts::PI);
+            let _ = cr.fill();
+
+            // Right live lockscreen mini-card
+            let rx = w * 0.56;
+            let rw = w - rx - 14.0;
+            rounded_rect(cr, rx, 14.0, rw, h - 28.0, 8.0);
+            pal.card_bg.set_rgba(cr, 0.92);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.86);
+            cr.set_line_width(1.3);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, rx + rw * 0.5, 46.0, 42.0, 14.0, pal);
+            draw_lock_input(cr, Rect::new(rx + 14.0, 74.0, rw - 28.0, 14.0), 7.0, false, pal);
+        }
+        "cyber-hud" => {
+            // Falling neon rain streaks on right
+            for i in 0..7 {
+                let rx = w * 0.58 + i as f64 * 14.0;
+                let ry = 10.0 + ((i * 19) % 44) as f64;
+                pal.accent.set_rgba(cr, if i % 2 == 0 { 0.46 } else { 0.24 });
+                cr.rectangle(rx, ry, 1.5, 34.0);
+                let _ = cr.fill();
+            }
+            // Left chamfered HUD block + vertical neon spine
+            draw_chamfer_box(cr, 18.0, 18.0, 128.0, h - 36.0, 10.0);
+            pal.card_bg.set_rgba(cr, 0.88);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.90);
+            cr.set_line_width(1.2);
+            let _ = cr.stroke();
+            pal.accent.set_rgba(cr, 0.95);
+            cr.rectangle(18.0, 28.0, 3.0, h - 56.0);
+            let _ = cr.fill();
+            draw_lock_clock_bars(cr, 78.0, 48.0, 56.0, 16.0, pal);
+            draw_lock_input(cr, Rect::new(30.0, 80.0, 104.0, 15.0), 0.0, false, pal);
+        }
+        "velvet-card" => {
+            // Warm floating bokeh orbs
+            for (bx, by, br, a) in [(42.0, 30.0, 12.0, 0.16), (222.0, 42.0, 16.0, 0.18), (206.0, 102.0, 10.0, 0.14)] {
+                cr.arc(bx, by, br, 0.0, 2.0 * std::f64::consts::PI);
+                pal.accent.set_rgba(cr, a);
+                let _ = cr.fill();
+            }
+            rounded_rect(cr, w * 0.5 - 66.0, 18.0, 132.0, h - 36.0, 16.0);
+            pal.card_bg.set_rgba(cr, 0.90);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.52);
+            cr.set_line_width(1.1);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, w * 0.5, 48.0, 54.0, 16.0, pal);
+            draw_lock_input(cr, Rect::new(w * 0.5 - 48.0, 80.0, 96.0, 15.0), 7.5, false, pal);
+        }
+        "zen-split" => {
+            // Vertical shoji divider + expanding zen ripple ring
+            pal.accent.set_rgba(cr, 0.85);
+            cr.set_line_width(1.4);
+            cr.move_to(w * 0.50, 14.0);
+            cr.line_to(w * 0.50, h - 14.0);
+            let _ = cr.stroke();
+            cr.arc(w * 0.25, h * 0.52, 26.0, 0.0, 2.0 * std::f64::consts::PI);
+            pal.accent.set_rgba(cr, 0.30);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, w * 0.25, h * 0.52, 54.0, 16.0, pal);
+            draw_lock_input(cr, Rect::new(w * 0.58, h * 0.52 - 7.0, 88.0, 14.0), 0.0, true, pal);
+        }
+        "everforest-sanctuary" => {
+            for (fx, fy) in [(32.0, 24.0), (52.0, 94.0), (222.0, 28.0), (236.0, 86.0), (192.0, 22.0)] {
+                cr.arc(fx, fy, 2.3, 0.0, 2.0 * std::f64::consts::PI);
+                pal.accent.set_rgba(cr, 0.78);
+                let _ = cr.fill();
+            }
+            rounded_rect(cr, w * 0.5 - 70.0, 20.0, 140.0, h - 40.0, 14.0);
+            pal.card_bg.set_rgba(cr, 0.86);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.66);
+            cr.set_line_width(1.1);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, w * 0.5, 48.0, 56.0, 16.0, pal);
+            draw_lock_input(cr, Rect::new(w * 0.5 - 48.0, 80.0, 96.0, 14.0), 7.0, false, pal);
+        }
+        "crimson-eclipse" => {
+            // Solar corona eclipse disc + glowing arc
+            cr.arc(w * 0.5, 50.0, 32.0, 0.0, 2.0 * std::f64::consts::PI);
+            pal.accent.set_rgba(cr, 0.24);
+            let _ = cr.fill();
+            cr.arc(w * 0.5, 50.0, 26.0, -2.5, -0.5);
+            pal.accent.set_rgba(cr, 0.96);
+            cr.set_line_width(2.4);
+            let _ = cr.stroke();
+            cr.arc(w * 0.5, 50.0, 24.0, 0.0, 2.0 * std::f64::consts::PI);
+            pal.window_bg.set_rgba(cr, 0.92);
+            let _ = cr.fill();
+            draw_lock_clock_bars(cr, w * 0.5, 50.0, 44.0, 13.0, pal);
+            draw_lock_input(cr, Rect::new(w * 0.5 - 52.0, 92.0, 104.0, 14.0), 0.0, false, pal);
+        }
+        "aurora-dual" => {
+            // Flowing vertical Aurora curtains at top
+            for i in 0..8 {
+                let ax = 20.0 + i as f64 * 30.0;
+                pal.accent.set_rgba(cr, if i % 2 == 0 { 0.22 } else { 0.13 });
+                rounded_rect(cr, ax, 6.0, 18.0, 46.0 + (i % 3) as f64 * 12.0, 9.0);
+                let _ = cr.fill();
+            }
+            // Dual split cards + 9-bar dancing EQ
+            rounded_rect(cr, 18.0, 26.0, 106.0, 62.0, 9.0);
+            pal.card_bg.set_rgba(cr, 0.86);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.65);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, 71.0, 56.0, 52.0, 15.0, pal);
+
+            rounded_rect(cr, 140.0, 26.0, 106.0, 62.0, 9.0);
+            pal.card_bg.set_rgba(cr, 0.86);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.65);
+            let _ = cr.stroke();
+            draw_lock_input(cr, Rect::new(150.0, 50.0, 86.0, 14.0), 7.0, false, pal);
+            draw_cava_bars(cr, w * 0.5 - 12.0, 106.0, pal);
+        }
+        "sakura-corner" => {
+            // Drifting blossom petals across left expanse
+            for (px, py) in [(36.0, 26.0), (74.0, 48.0), (50.0, 88.0), (104.0, 30.0), (96.0, 74.0), (24.0, 62.0)] {
+                cr.save().ok();
+                cr.translate(px, py);
+                cr.rotate(-0.45);
+                rounded_rect(cr, -4.0, -2.0, 8.0, 4.0, 2.0);
+                pal.accent.set_rgba(cr, 0.72);
+                let _ = cr.fill();
+                cr.restore().ok();
+            }
+            // Asymmetric bottom-right floating glass pod
+            rounded_rect(cr, w - 134.0, 28.0, 118.0, h - 42.0, 13.0);
+            pal.card_bg.set_rgba(cr, 0.88);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.74);
+            cr.set_line_width(1.1);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, w - 75.0, 58.0, 48.0, 14.0, pal);
+            draw_lock_input(cr, Rect::new(w - 122.0, 86.0, 94.0, 14.0), 7.0, false, pal);
+        }
+        "frost-glass" => {
+            // Frosted crystalline glass pane + specular diagonal glint
+            rounded_rect(cr, w * 0.5 - 74.0, 18.0, 148.0, h - 36.0, 14.0);
+            pal.card_bg.set_rgba(cr, 0.72);
+            let _ = cr.fill_preserve();
+            pal.window_fg.set_rgba(cr, 0.45);
+            cr.set_line_width(1.2);
+            let _ = cr.stroke();
+            // Specular highlight stripe
+            pal.window_fg.set_rgba(cr, 0.16);
+            cr.new_sub_path();
+            cr.move_to(w * 0.5 - 48.0, 18.0);
+            cr.line_to(w * 0.5 - 18.0, 18.0);
+            cr.line_to(w * 0.5 - 62.0, h - 18.0);
+            cr.line_to(w * 0.5 - 74.0, h - 18.0);
+            cr.close_path();
+            let _ = cr.fill();
+            draw_lock_clock_bars(cr, w * 0.5, 48.0, 56.0, 16.0, pal);
+            draw_lock_input(cr, Rect::new(w * 0.5 - 50.0, 80.0, 100.0, 14.0), 7.0, false, pal);
+        }
+        "rog-deck" => {
+            // Sharp angled tactical ROG deck + corner brackets
+            draw_chamfer_box(cr, 32.0, 18.0, w - 64.0, h - 36.0, 14.0);
+            pal.card_bg.set_rgba(cr, 0.90);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.94);
+            cr.set_line_width(1.4);
+            let _ = cr.stroke();
+            // Top scanner stripe
+            pal.accent.set_rgba(cr, 0.85);
+            cr.rectangle(54.0, 22.0, w - 108.0, 2.5);
+            let _ = cr.fill();
+            draw_lock_clock_bars(cr, w * 0.5, 52.0, 62.0, 16.0, pal);
+            draw_lock_input(cr, Rect::new(w * 0.5 - 56.0, 82.0, 112.0, 14.0), 0.0, false, pal);
+        }
+        "swiss-sidebar" => {
+            // Full-height left architectural Bauhaus sidebar
+            let sw = 112.0;
+            pal.card_bg.set_rgba(cr, 0.96);
+            cr.rectangle(0.0, 0.0, sw, h);
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.96);
+            cr.rectangle(sw, 0.0, 2.5, h);
+            let _ = cr.fill();
+            // Bold accent index square
+            cr.rectangle(14.0, 14.0, 12.0, 12.0);
+            let _ = cr.fill();
+            draw_lock_clock_bars(cr, 56.0, 52.0, 58.0, 16.0, pal);
+            draw_lock_input(cr, Rect::new(14.0, 88.0, 84.0, 13.0), 0.0, true, pal);
+        }
+        "retro-tty" => {
+            // CRT phosphor scanlines + double-frame terminal box
+            pal.accent.set_rgba(cr, 0.14);
+            let mut y = 6.0;
+            while y < h {
+                cr.rectangle(0.0, y, w, 1.0);
+                y += 5.0;
+            }
+            let _ = cr.fill();
+            cr.rectangle(28.0, 16.0, w - 56.0, h - 32.0);
+            pal.card_bg.set_rgba(cr, 0.90);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.92);
+            cr.set_line_width(1.2);
+            let _ = cr.stroke();
+            cr.rectangle(32.0, 20.0, w - 64.0, h - 40.0);
+            pal.accent.set_rgba(cr, 0.45);
+            cr.set_line_width(0.7);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, w * 0.5, 48.0, 56.0, 15.0, pal);
+            draw_lock_input(cr, Rect::new(50.0, 82.0, w - 100.0, 13.0), 0.0, false, pal);
+        }
+        "archipelago-islands" => {
+            // Detached floating rounded islands (top clock island + bottom auth island)
+            rounded_rect(cr, w * 0.5 - 52.0, 18.0, 104.0, 42.0, 14.0);
+            pal.card_bg.set_rgba(cr, 0.90);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.68);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, w * 0.5, 39.0, 50.0, 14.0, pal);
+
+            rounded_rect(cr, w * 0.5 - 64.0, 74.0, 128.0, 34.0, 14.0);
+            pal.card_bg.set_rgba(cr, 0.90);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.68);
+            let _ = cr.stroke();
+            draw_lock_input(cr, Rect::new(w * 0.5 - 48.0, 84.0, 96.0, 14.0), 7.0, false, pal);
+        }
+        "macos-dock" => {
+            // Airy top clock + bottom floating frosted glass dock capsule
+            draw_lock_clock_bars(cr, w * 0.5, 38.0, 62.0, 18.0, pal);
+            rounded_rect(cr, w * 0.5 - 68.0, h - 38.0, 136.0, 26.0, 13.0);
+            pal.card_bg.set_rgba(cr, 0.86);
+            let _ = cr.fill_preserve();
+            pal.window_fg.set_rgba(cr, 0.34);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            draw_lock_input(cr, Rect::new(w * 0.5 - 52.0, h - 31.0, 104.0, 12.0), 6.0, false, pal);
+        }
+        "stealth-strip" => {
+            // Full-width bottom noir strip + gliding laser horizon line + breathing dot
+            draw_lock_clock_bars(cr, 56.0, 42.0, 56.0, 16.0, pal);
+            let sy = h - 34.0;
+            pal.card_bg.set_rgba(cr, 0.95);
+            cr.rectangle(0.0, sy, w, 34.0);
+            let _ = cr.fill();
+            // Gliding laser horizon hairline
+            pal.accent.set_rgba(cr, 0.95);
+            cr.set_line_width(1.5);
+            cr.move_to(0.0, sy);
+            cr.line_to(w, sy);
+            let _ = cr.stroke();
+            // Breathing status dot
+            cr.arc(18.0, sy + 17.0, 3.2, 0.0, 2.0 * std::f64::consts::PI);
+            pal.accent.set_rgba(cr, 0.95);
+            let _ = cr.fill();
+            draw_lock_input(cr, Rect::new(w - 122.0, sy + 9.0, 106.0, 15.0), 2.0, false, pal);
+        }
+        "blueprint-cad" => {
+            // CAD grid + technical sheet border + bottom-right title block
+            pal.accent.set_rgba(cr, 0.14);
+            cr.set_line_width(0.6);
+            let mut gx = 16.0;
+            while gx < w {
+                cr.move_to(gx, 0.0);
+                cr.line_to(gx, h);
+                gx += 16.0;
+            }
+            let mut gy = 16.0;
+            while gy < h {
+                cr.move_to(0.0, gy);
+                cr.line_to(w, gy);
+                gy += 16.0;
+            }
+            let _ = cr.stroke();
+            cr.rectangle(10.0, 10.0, w - 20.0, h - 20.0);
+            pal.accent.set_rgba(cr, 0.80);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, 64.0, 44.0, 54.0, 15.0, pal);
+            // Title block bottom-right
+            cr.rectangle(w - 118.0, h - 42.0, 108.0, 32.0);
+            pal.card_bg.set_rgba(cr, 0.88);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.88);
+            let _ = cr.stroke();
+            draw_lock_input(cr, Rect::new(w - 110.0, h - 32.0, 92.0, 13.0), 0.0, false, pal);
+        }
+        "portal-ring" => {
+            // Concentric glowing dimensional portal rings + spiral vortex arcs
+            let cx = w * 0.5;
+            let cy = 50.0;
+            for (r, a) in [(36.0, 0.30), (28.0, 0.65), (21.0, 0.92)] {
+                cr.arc(cx, cy, r, 0.0, 2.0 * std::f64::consts::PI);
+                pal.accent.set_rgba(cr, a);
+                cr.set_line_width(1.6);
+                let _ = cr.stroke();
+            }
+            draw_lock_clock_bars(cr, cx, cy, 38.0, 12.0, pal);
+            draw_lock_input(cr, Rect::new(cx - 50.0, 96.0, 100.0, 14.0), 7.0, false, pal);
+        }
+        "baphomet-altar" => {
+            // Rising embers + ceremonial altar frame + rotating occult ring
+            for (ex, ey) in [(36.0, 96.0), (54.0, 62.0), (226.0, 88.0), (208.0, 46.0)] {
+                cr.arc(ex, ey, 2.0, 0.0, 2.0 * std::f64::consts::PI);
+                pal.accent.set_rgba(cr, 0.82);
+                let _ = cr.fill();
+            }
+            let cx = w * 0.5;
+            cr.arc(cx, 50.0, 28.0, 0.0, 2.0 * std::f64::consts::PI);
+            pal.accent.set_rgba(cr, 0.82);
+            cr.set_line_width(1.2);
+            let _ = cr.stroke();
+            // Inner inverted triangle motif
+            cr.move_to(cx - 18.0, 38.0);
+            cr.line_to(cx + 18.0, 38.0);
+            cr.line_to(cx, 72.0);
+            cr.close_path();
+            pal.accent.set_rgba(cr, 0.52);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, cx, 48.0, 40.0, 12.0, pal);
+            draw_lock_input(cr, Rect::new(cx - 50.0, 92.0, 100.0, 14.0), 2.0, false, pal);
+        }
+        "chronos-astrolabe" => {
+            // Concentric horological astrolabe rings + orbiting planet dot
+            let cx = w * 0.5;
+            let cy = 50.0;
+            for (r, a) in [(34.0, 0.78), (24.0, 0.44)] {
+                cr.arc(cx, cy, r, 0.0, 2.0 * std::f64::consts::PI);
+                pal.accent.set_rgba(cr, a);
+                cr.set_line_width(1.1);
+                let _ = cr.stroke();
+            }
+            // Orbiting celestial marker dot
+            cr.arc(cx + 26.0, cy - 22.0, 3.2, 0.0, 2.0 * std::f64::consts::PI);
+            pal.accent.set_rgba(cr, 0.98);
+            let _ = cr.fill();
+            draw_lock_clock_bars(cr, cx, cy, 42.0, 13.0, pal);
+            draw_lock_input(cr, Rect::new(cx - 50.0, 94.0, 100.0, 14.0), 7.0, false, pal);
+        }
+        "sonar-radar" => {
+            // Concentric PPI sonar rings + sweeping beam + 3 glowing radar blips
+            let cx = w * 0.5;
+            let cy = 52.0;
+            for r in [16.0, 28.0, 40.0] {
+                cr.arc(cx, cy, r, 0.0, 2.0 * std::f64::consts::PI);
+                pal.accent.set_rgba(cr, 0.42);
+                cr.set_line_width(0.9);
+                let _ = cr.stroke();
+            }
+            // Sweep wedge
+            cr.move_to(cx, cy);
+            cr.arc(cx, cy, 40.0, -1.1, -0.4);
+            cr.close_path();
+            pal.accent.set_rgba(cr, 0.28);
+            let _ = cr.fill();
+            // 3 radar blips
+            for (bx, by) in [(cx + 18.0, cy - 18.0), (cx - 24.0, cy + 8.0), (cx + 26.0, cy + 16.0)] {
+                cr.arc(bx, by, 2.4, 0.0, 2.0 * std::f64::consts::PI);
+                pal.accent.set_rgba(cr, 0.96);
+                let _ = cr.fill();
+            }
+            draw_lock_clock_bars(cr, cx, cy, 42.0, 12.0, pal);
+            draw_lock_input(cr, Rect::new(cx - 52.0, 98.0, 104.0, 13.0), 2.0, false, pal);
+        }
+        "origami-fold" => {
+            // Crisp geometric card with folded paper corner crease
+            let x = w * 0.5 - 66.0;
+            let y = 18.0;
+            let cw = 132.0;
+            let ch = h - 36.0;
+            cr.move_to(x, y);
+            cr.line_to(x + cw - 18.0, y);
+            cr.line_to(x + cw, y + 18.0);
+            cr.line_to(x + cw, y + ch);
+            cr.line_to(x, y + ch);
+            cr.close_path();
+            pal.card_bg.set_rgba(cr, 0.92);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.78);
+            cr.set_line_width(1.1);
+            let _ = cr.stroke();
+            // Folded flap triangle
+            cr.move_to(x + cw - 18.0, y);
+            cr.line_to(x + cw - 18.0, y + 18.0);
+            cr.line_to(x + cw, y + 18.0);
+            cr.close_path();
+            pal.accent.set_rgba(cr, 0.34);
+            let _ = cr.fill();
+            draw_lock_clock_bars(cr, w * 0.5 - 6.0, 48.0, 52.0, 15.0, pal);
+            draw_lock_input(cr, Rect::new(x + 16.0, 80.0, cw - 32.0, 14.0), 0.0, true, pal);
+        }
+        "tape-cassette" => {
+            // Hi-Fi cassette deck window with two spinning tape reels + stereo VU bars
+            rounded_rect(cr, 28.0, 16.0, w - 56.0, h - 32.0, 7.0);
+            pal.card_bg.set_rgba(cr, 0.90);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.84);
+            cr.set_line_width(1.2);
+            let _ = cr.stroke();
+            // Two tape reels
+            for rx in [72.0, w - 72.0] {
+                cr.arc(rx, 46.0, 12.0, 0.0, 2.0 * std::f64::consts::PI);
+                pal.accent.set_rgba(cr, 0.80);
+                cr.set_line_width(1.3);
+                let _ = cr.stroke();
+                cr.arc(rx, 46.0, 4.0, 0.0, 2.0 * std::f64::consts::PI);
+                pal.window_fg.set_rgba(cr, 0.70);
+                let _ = cr.fill();
+            }
+            draw_lock_clock_bars(cr, w * 0.5, 46.0, 40.0, 13.0, pal);
+            // Stereo VU meter strip
+            for i in 0..10 {
+                pal.accent.set_rgba(cr, if i < 7 { 0.85 } else { 0.35 });
+                cr.rectangle(54.0 + i as f64 * 15.5, 70.0, 11.0, 4.5);
+                let _ = cr.fill();
+            }
+            draw_lock_input(cr, Rect::new(52.0, 84.0, w - 104.0, 13.0), 3.0, false, pal);
+        }
+        "biolum-dome" => {
+            // Rounded deep-sea sanctuary dome + rising bioluminescent spores
+            for (sx, sy, sr) in [(32.0, 92.0, 2.5), (48.0, 40.0, 3.2), (222.0, 82.0, 2.8), (234.0, 32.0, 2.2), (206.0, 24.0, 3.0)] {
+                cr.arc(sx, sy, sr, 0.0, 2.0 * std::f64::consts::PI);
+                pal.accent.set_rgba(cr, 0.82);
+                let _ = cr.fill();
+            }
+            rounded_rect(cr, w * 0.5 - 66.0, 14.0, 132.0, h - 28.0, 26.0);
+            pal.card_bg.set_rgba(cr, 0.84);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.82);
+            cr.set_line_width(1.3);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, w * 0.5, 48.0, 52.0, 15.0, pal);
+            draw_lock_input(cr, Rect::new(w * 0.5 - 48.0, 80.0, 96.0, 15.0), 7.5, false, pal);
+        }
+        "store" => {
+            // Custom Store lockscreen architecture preview
+            rounded_rect(cr, w * 0.5 - 68.0, 18.0, 136.0, h - 36.0, 10.0);
+            pal.card_bg.set_rgba(cr, 0.88);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.88);
+            cr.set_line_width(1.3);
+            let _ = cr.stroke();
+            // Diamond emblem
+            let cx = w * 0.5;
+            cr.move_to(cx, 25.0);
+            cr.line_to(cx + 7.0, 32.0);
+            cr.line_to(cx, 39.0);
+            cr.line_to(cx - 7.0, 32.0);
+            cr.close_path();
+            pal.accent.set_rgba(cr, 0.92);
+            let _ = cr.fill();
+            draw_lock_clock_bars(cr, cx, 58.0, 50.0, 14.0, pal);
+            draw_lock_input(cr, Rect::new(cx - 48.0, 82.0, 96.0, 14.0), 7.0, false, pal);
+        }
+        _ => {
+            // nordic-card / classic default
+            rounded_rect(cr, w * 0.5 - 66.0, 18.0, 132.0, h - 36.0, 9.0);
+            pal.card_bg.set_rgba(cr, 0.86);
+            let _ = cr.fill_preserve();
+            pal.accent.set_rgba(cr, 0.58);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            draw_lock_clock_bars(cr, w * 0.5, 48.0, 54.0, 16.0, pal);
+            draw_lock_input(cr, Rect::new(w * 0.5 - 48.0, 80.0, 96.0, 14.0), 7.0, false, pal);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -934,5 +1502,23 @@ mod tests {
             "Expected rich structural variety across 26 presets, got {}",
             signatures.len()
         );
+    }
+
+    #[test]
+    fn all_23_lock_previews_plus_auto_and_store_render_non_blank() {
+        let pal = PreviewPalette::default();
+        let mut styles = vec!["auto", "store"];
+        for p in crate::lock_cfg::LOCK_PROFILES {
+            styles.push(p.style);
+        }
+        for style in styles {
+            let surface = ImageSurface::create(Format::ARgb32, 264, 132).expect("surface");
+            {
+                let cr = Context::new(&surface).expect("context");
+                draw_lock_preview(&cr, 264.0, 132.0, style, pal);
+            }
+            let bytes = surface.take_data().expect("surface bytes");
+            assert!(bytes.iter().any(|&b| b != 0), "Lock preview {style} produced blank image");
+        }
     }
 }

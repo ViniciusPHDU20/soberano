@@ -352,8 +352,8 @@ impl Default for MotionCfg {
             shake_amp: 12.0,
             shake_ms: 420,
             ambient: true,
-            entrance_ms: 380,
-            fps: 30,
+            entrance_ms: 520,
+            fps: 60,
         }
     }
 }

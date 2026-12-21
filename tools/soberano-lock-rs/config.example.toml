@@ -40,7 +40,7 @@ source = "auto"
 mode = "auto"
 # cover | stretch
 fit = "cover"
-# Desfoque gaussiano (25 taps no shader de fundo), em px lógicos (0..=64).
+# Desfoque gaussiano (32 taps em disco de Vogel no shader de fundo), em px lógicos (0..=64).
 blur = 0.0
 # Escurecimento 0.0..=1.0 misturando com palette.overlay.
 dim = 0.35
@@ -136,6 +136,6 @@ max_length = 256
 shake = true
 shake_amp = 12.0                   # px lógicos de referência
 shake_ms = 420
-ambient = true                     # animações procedurais na GPU por tema (anéis, sonar, partículas, aurora)
-entrance_ms = 380                  # transição suave ao travar (0 desliga)
-fps = 30                           # teto de FPS para animações ambientes (1..=60)
+ambient = true                     # animações procedurais na GPU por tema (12 camadas WGSL, paralaxe 3D + cursor + tecla)
+entrance_ms = 520                  # transição suave ao travar (0 desliga)
+fps = 60                           # teto de FPS para animações ambientes (1..=60)

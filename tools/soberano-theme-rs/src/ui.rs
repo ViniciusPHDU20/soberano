@@ -30,7 +30,11 @@ use crate::engine::{
     cache_dir, dotfiles_dir, home_dir, read_active_preset_id, read_active_theme_id, runtime_dir,
     spawn_self_detached,
 };
-use crate::preview::{draw_preset_preview, PreviewPalette};
+use crate::lock_cfg::{
+    describe_lock_selection, load_lock_settings, lock_profile_meta, save_lock_settings,
+    spawn_lock_test_detached, LockScreenSettings,
+};
+use crate::preview::{draw_lock_preview, draw_preset_preview, PreviewPalette};
 use crate::specs::{resolve_preset, PRESETS, THEMES};
 use crate::store::{
     cache_symbolic_svg, download_store_emblem, download_store_preview, fetch_registry,
@@ -47,6 +51,7 @@ const THUMB_H: i32 = 132;
 pub enum PickerTab {
     Themes,
     Presets,
+    Lock,
     Store,
 }
 
@@ -565,8 +570,8 @@ fn build_css(theme_id: u8) -> String {
             background-color: transparent;
             border: 1px solid alpha(@window_fg_color, 0.16);
             border-radius: {tab_radius}px;
-            padding: 6px 14px;
-            font-size: 12px;
+            padding: 6px 11px;
+            font-size: 11.5px;
             font-weight: 700;
             color: alpha(@window_fg_color, 0.86);
             box-shadow: none;
@@ -1003,7 +1008,9 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     tab_themes.add_css_class("ts-tab-btn");
     let tab_presets = Button::with_label("Barras · 26");
     tab_presets.add_css_class("ts-tab-btn");
-    let tab_store = Button::with_label("Loja · GitHub");
+    let tab_lock = Button::with_label("Bloqueio · 23");
+    tab_lock.add_css_class("ts-tab-btn");
+    let tab_store = Button::with_label("Loja");
     tab_store.add_css_class("ts-tab-btn");
 
     let btn_close = Button::with_label("✕");
@@ -1013,6 +1020,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     hdr.append(&title_col);
     hdr.append(&tab_themes);
     hdr.append(&tab_presets);
+    hdr.append(&tab_lock);
     hdr.append(&tab_store);
     hdr.append(&btn_close);
     shell.append(&hdr);
@@ -1021,7 +1029,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     let search = SearchEntry::new();
     search.add_css_class("ts-search");
     search.set_placeholder_text(Some(
-        "Buscar tema, barra, shader, loja ou estilo (ex: dual-edge, chronos, sonar, vertical, hud)...",
+        "Buscar tema, barra, bloqueio, shader ou loja (ex: sonar, chronos, biolum, stealth, aurora)...",
     ));
     shell.append(&search);
 
@@ -1296,6 +1304,295 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     preset_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
     preset_scroll.set_child(Some(&preset_flow));
     stack.add_named(&preset_scroll, Some("presets"));
+
+    // --- Tab 3: Lockscreen Architecture Picker (Independent or Follow Desktop) ---
+    let lock_state: Rc<RefCell<LockScreenSettings>> = Rc::new(RefCell::new(load_lock_settings()));
+    let lock_page = GtkBox::new(Orientation::Vertical, 10);
+    lock_page.set_vexpand(true);
+    lock_page.set_hexpand(true);
+
+    let lock_bar = GtkBox::new(Orientation::Horizontal, 6);
+    lock_bar.add_css_class("ts-store-bar");
+
+    let lock_status_lbl = Label::new(Some(&describe_lock_selection(
+        &lock_state.borrow(),
+        active_theme,
+        active_ext,
+        &installed_ext,
+    )));
+    lock_status_lbl.add_css_class("ts-store-status");
+    lock_status_lbl.set_halign(gtk4::Align::Start);
+    lock_status_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    lock_status_lbl.set_hexpand(true);
+
+    let btn_lock_anim = Button::with_label(if lock_state.borrow().ambient {
+        "GPU: ON"
+    } else {
+        "GPU: OFF"
+    });
+    btn_lock_anim.add_css_class("ts-action-secondary");
+
+    let btn_lock_fps = Button::with_label(&format!("{} FPS", lock_state.borrow().fps));
+    btn_lock_fps.add_css_class("ts-action-secondary");
+
+    let lock_mode_label = |m: &str| -> &'static str {
+        match m {
+            "image" => "Fundo: Imagem",
+            "color" => "Fundo: Cor",
+            "video" => "Fundo: Vídeo",
+            _ => "Fundo: Auto",
+        }
+    };
+    let btn_lock_mode = Button::with_label(lock_mode_label(&lock_state.borrow().bg_mode));
+    btn_lock_mode.add_css_class("ts-action-secondary");
+
+    let btn_lock_test = Button::with_label("Testar agora");
+    btn_lock_test.add_css_class("ts-action-primary");
+
+    lock_bar.append(&lock_status_lbl);
+    lock_bar.append(&btn_lock_anim);
+    lock_bar.append(&btn_lock_fps);
+    lock_bar.append(&btn_lock_mode);
+    lock_bar.append(&btn_lock_test);
+    lock_page.append(&lock_bar);
+
+    let lock_flow = FlowBox::new();
+    lock_flow.set_valign(gtk4::Align::Start);
+    lock_flow.set_max_children_per_line(3);
+    lock_flow.set_min_children_per_line(3);
+    lock_flow.set_homogeneous(true);
+    lock_flow.set_column_spacing(10);
+    lock_flow.set_row_spacing(10);
+    lock_flow.set_selection_mode(gtk4::SelectionMode::None);
+
+    let lock_card_handles: Rc<RefCell<Vec<(String, Button, Label)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let mut lock_cards: Vec<(String, gtk4::FlowBoxChild)> =
+        Vec::with_capacity(THEMES.len() + installed_ext.len() + 1);
+
+    let installed_ext_for_lock = installed_ext.clone();
+    let active_ext_slug_for_lock = active_ext_slug.clone();
+    let persist_and_refresh_lock = {
+        let state = Rc::clone(&lock_state);
+        let handles = Rc::clone(&lock_card_handles);
+        let status_lbl = lock_status_lbl.clone();
+        let b_anim = btn_lock_anim.clone();
+        let b_fps = btn_lock_fps.clone();
+        let b_mode = btn_lock_mode.clone();
+        Rc::new(move || {
+            let cfg = state.borrow().clone();
+            let active_ext_ref = active_ext_slug_for_lock
+                .as_deref()
+                .and_then(|s| installed_ext_for_lock.iter().find(|e| e.slug == s));
+            let desc = describe_lock_selection(
+                &cfg,
+                active_theme,
+                active_ext_ref,
+                &installed_ext_for_lock,
+            );
+            match save_lock_settings(&cfg) {
+                Ok(_) => status_lbl.set_text(&format!("✓ {desc}")),
+                Err(err) => status_lbl.set_text(&format!("✗ {err}")),
+            }
+            b_anim.set_label(if cfg.ambient { "GPU: ON" } else { "GPU: OFF" });
+            b_fps.set_label(&format!("{} FPS", cfg.fps));
+            b_mode.set_label(match cfg.bg_mode.as_str() {
+                "image" => "Fundo: Imagem",
+                "color" => "Fundo: Cor",
+                "video" => "Fundo: Vídeo",
+                _ => "Fundo: Auto",
+            });
+            for (key, btn, badge) in handles.borrow().iter() {
+                let selected = *key == cfg.theme;
+                if selected {
+                    btn.add_css_class("ts-preset-active");
+                } else {
+                    btn.remove_css_class("ts-preset-active");
+                }
+                badge.set_visible(selected);
+            }
+        })
+    };
+
+    {
+        let state = Rc::clone(&lock_state);
+        let refresh = Rc::clone(&persist_and_refresh_lock);
+        btn_lock_anim.connect_clicked(move |_| {
+            {
+                let mut st = state.borrow_mut();
+                st.ambient = !st.ambient;
+            }
+            refresh();
+        });
+    }
+    {
+        let state = Rc::clone(&lock_state);
+        let refresh = Rc::clone(&persist_and_refresh_lock);
+        btn_lock_fps.connect_clicked(move |_| {
+            {
+                let mut st = state.borrow_mut();
+                st.fps = if st.fps >= 60 { 30 } else { 60 };
+            }
+            refresh();
+        });
+    }
+    {
+        let state = Rc::clone(&lock_state);
+        let refresh = Rc::clone(&persist_and_refresh_lock);
+        btn_lock_mode.connect_clicked(move |_| {
+            {
+                let mut st = state.borrow_mut();
+                st.bg_mode = match st.bg_mode.as_str() {
+                    "auto" => "image".to_string(),
+                    "image" => "color".to_string(),
+                    _ => "auto".to_string(),
+                };
+            }
+            refresh();
+        });
+    }
+    {
+        let closer = Rc::clone(&close_window);
+        btn_lock_test.connect_clicked(move |_| {
+            closer();
+            spawn_lock_test_detached();
+        });
+    }
+
+    let mut add_lock_card = |key: String,
+                             preview_style: &'static str,
+                             title_text: String,
+                             subtitle_text: String,
+                             chip1: String,
+                             chip2: String,
+                             chip3: String,
+                             haystack: String| {
+        let is_selected = lock_state.borrow().theme == key;
+        let btn = Button::new();
+        btn.add_css_class("ts-preset-card");
+        if is_selected {
+            btn.add_css_class("ts-preset-active");
+        }
+
+        let col = GtkBox::new(Orientation::Vertical, 5);
+        let thumb_wrap = GtkBox::new(Orientation::Vertical, 0);
+        thumb_wrap.add_css_class("ts-thumb-wrap");
+        thumb_wrap.set_overflow(gtk4::Overflow::Hidden);
+        let canvas = gtk4::DrawingArea::new();
+        canvas.set_content_width(THUMB_W);
+        canvas.set_content_height(THUMB_H);
+        canvas.set_hexpand(true);
+        canvas.set_draw_func(move |_area, cr, w, h| {
+            draw_lock_preview(cr, w as f64, h as f64, preview_style, preview_palette);
+        });
+        thumb_wrap.append(&canvas);
+        col.append(&thumb_wrap);
+
+        let row1 = GtkBox::new(Orientation::Horizontal, 6);
+        let lbl = Label::new(Some(&title_text));
+        lbl.add_css_class("ts-card-name");
+        lbl.set_halign(gtk4::Align::Start);
+        lbl.set_hexpand(true);
+        lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        row1.append(&lbl);
+        let active_badge = make_chip("ATIVO", true);
+        active_badge.set_visible(is_selected);
+        row1.append(&active_badge);
+        col.append(&row1);
+
+        let desc = Label::new(Some(&subtitle_text));
+        desc.add_css_class("ts-card-sub");
+        desc.set_halign(gtk4::Align::Start);
+        desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        col.append(&desc);
+
+        let chips = GtkBox::new(Orientation::Horizontal, 3);
+        chips.append(&make_chip(&chip1, true));
+        chips.append(&make_chip(&chip2, false));
+        chips.append(&make_chip(&chip3, false));
+        col.append(&chips);
+
+        btn.set_child(Some(&col));
+        let key_click = key.clone();
+        let state_click = Rc::clone(&lock_state);
+        let refresh_click = Rc::clone(&persist_and_refresh_lock);
+        btn.connect_clicked(move |_| {
+            state_click.borrow_mut().theme = key_click.clone();
+            refresh_click();
+        });
+
+        lock_card_handles
+            .borrow_mut()
+            .push((key, btn.clone(), active_badge));
+
+        let child = gtk4::FlowBoxChild::new();
+        child.set_child(Some(&btn));
+        lock_flow.insert(&child, -1);
+        lock_cards.push((haystack.to_ascii_lowercase(), child));
+    };
+
+    // Card 0: Follow active desktop theme automatically
+    add_lock_card(
+        "auto".to_string(),
+        "auto",
+        "Auto · Seguir Desktop".to_string(),
+        "Sincroniza automaticamente com o tema e Wallpaper Engine ativos".to_string(),
+        "Sincronizado".to_string(),
+        "Matugen".to_string(),
+        "Live WP".to_string(),
+        "auto automatico seguir desktop sincronizado padrao default wallpaper engine".to_string(),
+    );
+
+    // Installed Store external themes available exclusively for Lockscreen too
+    for ext in &installed_ext {
+        let subtitle = if ext.dir.join("lock.toml").is_file() {
+            format!("Arquitetura customizada da Loja • v{}", ext.version)
+        } else {
+            format!("Material exclusivo da Loja • {}", ext.author)
+        };
+        add_lock_card(
+            ext.slug.clone(),
+            "store",
+            format!("Loja · {}", ext.name),
+            subtitle,
+            "LOJA".to_string(),
+            ext.matugen_scheme.clone(),
+            "WGSL".to_string(),
+            format!("loja store {} {} {}", ext.slug, ext.name, ext.author),
+        );
+    }
+
+    // All 23 built-in living lockscreen architectures
+    for t in THEMES {
+        let lp = lock_profile_meta(t.id);
+        add_lock_card(
+            t.id.to_string(),
+            lp.style,
+            format!("#{:02} · {}", t.id, t.name),
+            lp.architecture.to_string(),
+            lp.fx_badge.to_string(),
+            lp.material_badge.to_string(),
+            "Matugen".to_string(),
+            format!(
+                "{:02} {} {} {} {} {} {}",
+                t.id,
+                t.name,
+                t.aliases.join(" "),
+                lp.style,
+                lp.architecture,
+                lp.fx_badge,
+                lp.material_badge
+            ),
+        );
+    }
+
+    let lock_scroll = ScrolledWindow::new();
+    lock_scroll.set_vexpand(true);
+    lock_scroll.set_hexpand(true);
+    lock_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    lock_scroll.set_child(Some(&lock_flow));
+    lock_page.append(&lock_scroll);
+    stack.add_named(&lock_page, Some("lock"));
 
     // --- Tab 3: GitHub Theme Store (Sob demanda, SHA-256 verificado) ---
     enum StoreMsg {
@@ -1816,18 +2113,20 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
 
     shell.append(&stack);
 
-    // Tab switching state (3 tabs: Temas / Barras / Loja)
+    // Tab switching state (4 tabs: Temas / Barras / Bloqueio / Loja)
     let set_tab = {
         let st = stack.clone();
         let b1 = tab_themes.clone();
         let b2 = tab_presets.clone();
-        let b3 = tab_store.clone();
+        let b3 = tab_lock.clone();
+        let b4 = tab_store.clone();
         let loaded_flag = Rc::clone(&store_loaded);
         let fetcher = Rc::clone(&trigger_store_fetch);
         Rc::new(move |tab: PickerTab| {
             b1.remove_css_class("ts-tab-active");
             b2.remove_css_class("ts-tab-active");
             b3.remove_css_class("ts-tab-active");
+            b4.remove_css_class("ts-tab-active");
             match tab {
                 PickerTab::Themes => {
                     st.set_visible_child_name("themes");
@@ -1837,9 +2136,13 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                     st.set_visible_child_name("presets");
                     b2.add_css_class("ts-tab-active");
                 }
+                PickerTab::Lock => {
+                    st.set_visible_child_name("lock");
+                    b3.add_css_class("ts-tab-active");
+                }
                 PickerTab::Store => {
                     st.set_visible_child_name("store");
-                    b3.add_css_class("ts-tab-active");
+                    b4.add_css_class("ts-tab-active");
                     if !loaded_flag.get() {
                         fetcher(false);
                     }
@@ -1858,6 +2161,10 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     }
     {
         let f = Rc::clone(&set_tab);
+        tab_lock.connect_clicked(move |_| f(PickerTab::Lock));
+    }
+    {
+        let f = Rc::clone(&set_tab);
         tab_store.connect_clicked(move |_| f(PickerTab::Store));
     }
     {
@@ -1865,10 +2172,11 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         btn_close.connect_clicked(move |_| closer());
     }
 
-    // Live Search Filter (covers Temas + Barras + Loja simultaneously)
+    // Live Search Filter (covers Temas + Barras + Bloqueio + Loja simultaneously)
     {
         let tc = Rc::new(theme_cards);
         let pc = Rc::new(preset_cards);
+        let lc = Rc::new(lock_cards);
         let sc = Rc::clone(&store_cards_rc);
         search.connect_search_changed(move |entry| {
             let q = entry.text().trim().to_ascii_lowercase();
@@ -1876,6 +2184,9 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 child.set_visible(q.is_empty() || hay.contains(&q));
             }
             for (hay, child) in pc.iter() {
+                child.set_visible(q.is_empty() || hay.contains(&q));
+            }
+            for (hay, child) in lc.iter() {
                 child.set_visible(q.is_empty() || hay.contains(&q));
             }
             for (hay, child) in sc.borrow().iter() {

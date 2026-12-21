@@ -31,7 +31,7 @@ use wgpu::{
     VertexAttribute, VertexBufferLayout, VertexState, VertexStepMode,
 };
 
-const MAX_RECTS: usize = 64;
+const MAX_RECTS: usize = 96;
 const RECT_STRIDE: usize = 64; // 16 floats
 
 const KIND_RECT: f32 = 0.0;
@@ -44,6 +44,7 @@ const KIND_RING: f32 = 6.0;
 const KIND_UNDERLINE: f32 = 7.0;
 const KIND_GLOW: f32 = 8.0;
 const KIND_RADAR_SWEEP: f32 = 9.0;
+const KIND_ECLIPSE_ARC: f32 = 10.0;
 
 pub enum UiTone {
     Accent,
@@ -70,6 +71,16 @@ pub struct UiModel {
     pub entrance: f32,
     /// Brief tactile pulse (`0.0..=1.0`) triggered on keystroke.
     pub key_pulse: f32,
+    /// Decaying kinetic energy (`0.0..=1.0`) accumulated while actively typing.
+    pub typing_energy: f32,
+    /// Crimson shockwave flash (`0.0..=1.0`) on denied password.
+    pub error_flash: f32,
+    /// True while PAM authentication worker is running.
+    pub checking: bool,
+    /// Current password character count (drives bottom charge bar, never reveals content).
+    pub pw_len: u32,
+    /// Smoothly damped normalized pointer coordinates (`0.0..=1.0`).
+    pub mouse_uv: [f32; 2],
 }
 
 #[derive(Debug)]
@@ -99,6 +110,7 @@ struct BgUniform {
     secondary: [f32; 4],
     fx: [f32; 4],
     anim: [f32; 4],
+    interact: [f32; 4],
 }
 
 #[repr(C)]
@@ -114,6 +126,7 @@ struct RectInstance {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct RectUniform {
     viewport: [f32; 4],
+    interact: [f32; 4],
 }
 
 const BG_WGSL: &str = r#"
@@ -127,6 +140,7 @@ struct BgU {
     secondary: vec4<f32>,
     fx: vec4<f32>,
     anim: vec4<f32>,
+    interact: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: BgU;
 @group(0) @binding(1) var bg_tex: texture_2d<f32>;
@@ -159,8 +173,9 @@ fn hash21(p: vec2<f32>) -> f32 {
 
 fn sample_bg(uv: vec2<f32>) -> vec3<f32> {
     let ease = clamp(u.anim.y, 0.0, 1.0);
-    let zoom = 1.0 / (1.0 + (1.0 - ease) * 0.032);
-    let centered = (uv - vec2<f32>(0.5, 0.5)) * zoom;
+    let par = (u.interact.xy - vec2<f32>(0.5, 0.5)) * 0.022;
+    let zoom = 1.0 / (1.036 + (1.0 - ease) * 0.045);
+    let centered = (uv - vec2<f32>(0.5, 0.5)) * zoom + par;
     let tuv = vec2<f32>(0.5, 0.5) + centered * u.cover.xy;
     let clamped = clamp(tuv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
     return textureSampleLevel(bg_tex, bg_samp, clamped, 0.0).rgb;
@@ -255,68 +270,188 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // Per-theme living ambient GPU shader layer (u.anim.z = ambient_fx_id)
+    // Per-theme living ambient GPU shader layer (u.anim.z = ambient_fx_id 1..=12)
     let afx = u.anim.z;
     let t = u.anim.x;
+    let energy = clamp(u.anim.w, 0.0, 1.0);
+    let aspect = u.viewport.x / max(u.viewport.y, 1.0);
+    let mouse_d = length((in.uv - u.interact.xy) * vec2<f32>(aspect, 1.0));
     if (afx > 0.5) {
-        let aspect = u.viewport.x / max(u.viewport.y, 1.0);
+        let boost = 1.0 + energy * 0.45;
         if (afx < 1.5) {
-            // 1: biolum-dome — 2-layer rising deep-sea bioluminescent spores & bubbles
+            // 1: biolum-dome — underwater flowing light caustics + rising deep-sea bioluminescent spores
+            let c1 = sin(in.uv.x * 9.0 + t * 0.8 + sin(in.uv.y * 5.0 - t * 0.5));
+            let c2 = cos(in.uv.y * 8.0 - t * 0.65 + cos(in.uv.x * 6.0 + t * 0.4));
+            let caustic = pow(max(0.0, c1 * c2), 3.0) * 0.09 * boost;
+            rgb = rgb + mix(u.accent.rgb, u.secondary.rgb, in.uv.y) * caustic;
             for (var layer = 0; layer < 2; layer = layer + 1) {
                 let fl = f32(layer);
                 let cols = 7.0 + fl * 5.0;
-                let speed = 0.035 + fl * 0.025;
+                let speed = 0.045 + fl * 0.032;
                 let p = vec2<f32>(in.uv.x * aspect, in.uv.y + t * speed) * cols;
                 let cell = floor(p);
                 let f = fract(p) - vec2<f32>(0.5, 0.5);
                 let rnd = hash21(cell + vec2<f32>(fl * 17.3, fl * 9.1));
-                if (rnd > 0.68) {
+                if (rnd > 0.64) {
                     let phase = rnd * 6.2831853;
-                    let sway = vec2<f32>(sin(t * (0.6 + rnd * 0.5) + phase) * 0.24, (rnd - 0.5) * 0.3);
+                    let sway = vec2<f32>(sin(t * (0.75 + rnd * 0.5) + phase) * 0.26, (rnd - 0.5) * 0.3);
                     let d = length(f - sway);
-                    let rad = 0.048 + fract(rnd * 13.7) * 0.048;
-                    let pulse = 0.55 + 0.45 * sin(t * (1.2 + rnd) + phase);
-                    let halo = smoothstep(rad * 2.4, 0.0, d) * 0.14 * pulse;
-                    let core = smoothstep(rad * 0.65, 0.0, d) * 0.20 * pulse;
+                    let rad = 0.052 + fract(rnd * 13.7) * 0.052;
+                    let pulse = 0.55 + 0.45 * sin(t * (1.4 + rnd) + phase);
+                    let halo = smoothstep(rad * 2.5, 0.0, d) * 0.16 * pulse * boost;
+                    let core = smoothstep(rad * 0.65, 0.0, d) * 0.24 * pulse * boost;
                     let tint_c = mix(u.accent.rgb, u.secondary.rgb, fract(rnd * 7.3));
                     rgb = rgb + tint_c * (halo + core);
                 }
             }
         } else if (afx < 2.5) {
-            // 2: sakura-corner — delicate diagonal drifting sakura bokeh petals
-            for (var layer = 0; layer < 2; layer = layer + 1) {
+            // 2: sakura-corner — 3-layer tumbling cherry-blossom petals with wind gusts
+            let gust = sin(t * 0.45) * 0.03;
+            for (var layer = 0; layer < 3; layer = layer + 1) {
                 let fl = f32(layer);
-                let cols = 6.0 + fl * 4.0;
+                let cols = 5.0 + fl * 3.5;
                 let p = vec2<f32>(
-                    in.uv.x * aspect + t * (0.045 + fl * 0.015),
-                    in.uv.y - t * (0.055 + fl * 0.02),
+                    in.uv.x * aspect + t * (0.065 + fl * 0.022) + gust,
+                    in.uv.y - t * (0.075 + fl * 0.026),
                 ) * cols;
                 let cell = floor(p);
                 let f = fract(p) - vec2<f32>(0.5, 0.5);
                 let rnd = hash21(cell + vec2<f32>(fl * 31.7, fl * 11.4));
-                if (rnd > 0.58) {
-                    let ang = t * (0.7 + rnd * 0.8) + rnd * 6.2831853;
+                if (rnd > 0.56) {
+                    let ang = t * (1.1 + rnd * 1.1) + rnd * 6.2831853;
                     let ca = cos(ang);
                     let sa = sin(ang);
-                    let off = f - vec2<f32>(sin(t * 0.9 + rnd * 6.28) * 0.18, (fract(rnd * 9.3) - 0.5) * 0.26);
+                    let off = f - vec2<f32>(sin(t * 1.1 + rnd * 6.28) * 0.22, (fract(rnd * 9.3) - 0.5) * 0.28);
                     let rot = vec2<f32>(off.x * ca - off.y * sa, off.x * sa + off.y * ca);
-                    let petal_d = length(rot * vec2<f32>(1.0, 2.2));
-                    let soft = smoothstep(0.11, 0.02, petal_d) * (0.20 - fl * 0.05);
+                    let petal_d = length(rot * vec2<f32>(1.0, 2.25));
+                    let soft = smoothstep(0.12, 0.015, petal_d) * (0.28 - fl * 0.055) * boost;
                     let col = mix(u.accent.rgb, u.secondary.rgb, fract(rnd * 5.1));
                     rgb = rgb + col * soft;
                 }
             }
         } else if (afx < 3.5) {
-            // 3: aurora/velvet/frost/archipelago — soft breathing light caustic sheen
-            let wave = sin(in.uv.x * 3.2 + t * 0.35) * cos(in.uv.y * 2.4 - t * 0.28);
-            rgb = rgb + mix(u.accent.rgb, u.secondary.rgb, 0.5) * max(wave, 0.0) * 0.032;
+            // 3: aurora-dual — flowing multi-curtain vertical Aurora Borealis waves
+            let x = in.uv.x * 4.5;
+            let wave1 = sin(x + t * 0.55 + sin(x * 1.7 - t * 0.35));
+            let wave2 = cos(x * 1.35 - t * 0.42 + sin(x * 0.9 + t * 0.28));
+            let band1 = exp(-abs(in.uv.y - (0.30 + wave1 * 0.14)) * 7.5);
+            let band2 = exp(-abs(in.uv.y - (0.52 + wave2 * 0.16)) * 6.5);
+            let rays = 0.65 + 0.35 * sin(in.uv.x * 48.0 + t * 1.6 + wave1 * 3.0);
+            rgb = rgb + (u.accent.rgb * band1 * 0.26 + u.secondary.rgb * band2 * 0.22) * rays * boost;
         } else if (afx < 4.5) {
-            // 4: cyber/rog/retro/tape — calm periodic vertical phosphor/neon scan bar
-            let sweep = fract(t * 0.14);
-            let dist_y = abs(in.uv.y - sweep);
-            let beam = exp(-dist_y * 46.0) * 0.085;
+            // 4: cyber-hud / rog-deck — falling neon data streaks + tactical scanner sweep
+            let cols = 38.0;
+            let gx = floor(in.uv.x * cols);
+            let fx_c = fract(in.uv.x * cols) - 0.5;
+            let rnd = hash21(vec2<f32>(gx, 13.7));
+            if (rnd > 0.38) {
+                let sp = 0.22 + rnd * 0.38;
+                let y_head = fract(in.uv.y - t * sp + rnd * 7.1);
+                let tail = smoothstep(0.76, 1.0, y_head) * smoothstep(0.24, 0.0, abs(fx_c));
+                let col = mix(u.accent.rgb, u.secondary.rgb, step(0.75, rnd));
+                rgb = rgb + col * tail * 0.16 * boost;
+            }
+            let sweep = fract(t * 0.22);
+            let beam = exp(-abs(in.uv.y - sweep) * 44.0) * 0.14 * boost;
             rgb = rgb + u.accent.rgb * beam;
+        } else if (afx < 5.5) {
+            // 5: retro-tty / tape-cassette — rolling CRT phosphor refresh wave + subtle analog horizon glow
+            let sweep = fract(t * 0.26);
+            let beam = exp(-abs(in.uv.y - sweep) * 32.0) * 0.14 * boost;
+            let sub_beam = exp(-abs(in.uv.y - fract(sweep + 0.5)) * 75.0) * 0.06;
+            let horiz = exp(-abs(in.uv.y - 0.52) * 9.0) * (0.05 + 0.04 * sin(t * 1.3));
+            rgb = rgb + u.accent.rgb * (beam + sub_beam) + u.secondary.rgb * horiz * boost;
+        } else if (afx < 6.5) {
+            // 6: portal-ring — swirling dimensional spiral vortex centered at (0.5, 0.32)
+            let dp = (in.uv - vec2<f32>(0.50, 0.32)) * vec2<f32>(aspect, 1.0);
+            let r = length(dp);
+            let ang = atan2(dp.y, dp.x);
+            let swirl = sin(ang * 5.0 - r * 26.0 + t * 2.8) * 0.5 + 0.5;
+            let swirl2 = cos(ang * 3.0 + r * 18.0 - t * 1.9) * 0.5 + 0.5;
+            let ring_mask = exp(-r * r * 14.0) * smoothstep(0.02, 0.10, r);
+            let v_col = mix(u.accent.rgb, u.secondary.rgb, swirl2);
+            rgb = rgb + v_col * (swirl * 0.28 + swirl2 * 0.16) * ring_mask * boost;
+        } else if (afx < 7.5) {
+            // 7: baphomet-altar — rising glowing ember sparks + ceremonial heat shimmer
+            for (var layer = 0; layer < 2; layer = layer + 1) {
+                let fl = f32(layer);
+                let cols = 10.0 + fl * 8.0;
+                let p = vec2<f32>(in.uv.x * aspect, in.uv.y + t * (0.09 + fl * 0.05)) * cols;
+                let cell = floor(p);
+                let f = fract(p) - vec2<f32>(0.5, 0.5);
+                let rnd = hash21(cell + vec2<f32>(fl * 23.1, 4.7));
+                if (rnd > 0.62) {
+                    let drift = vec2<f32>(sin(t * (2.2 + rnd) + rnd * 9.0) * 0.28, (fract(rnd * 5.7) - 0.5) * 0.32);
+                    let d = length(f - drift);
+                    let spark = smoothstep(0.07, 0.0, d) * (0.55 + 0.45 * sin(t * 4.0 + rnd * 12.0));
+                    let col = mix(u.accent.rgb, u.secondary.rgb, fract(rnd * 3.9));
+                    rgb = rgb + col * spark * 0.42 * boost;
+                }
+            }
+        } else if (afx < 8.5) {
+            // 8: crimson-eclipse — pulsing solar eclipse corona tendrils
+            let dp = (in.uv - vec2<f32>(0.50, 0.30)) * vec2<f32>(aspect, 1.0);
+            let r = length(dp);
+            let ang = atan2(dp.y, dp.x);
+            let rays = 0.5 + 0.5 * sin(ang * 7.0 + t * 0.9) * cos(ang * 4.0 - t * 0.65);
+            let corona = exp(-abs(r - 0.165) * 22.0) * (0.20 + 0.16 * rays) * boost;
+            rgb = rgb + mix(u.accent.rgb, u.secondary.rgb, rays) * corona;
+        } else if (afx < 9.5) {
+            // 9: frost-glass / macos-dock — liquid-glass light caustics + crystalline frost motes
+            let w1 = sin(in.uv.x * 5.0 + t * 0.55 + u.interact.x * 2.0);
+            let w2 = cos(in.uv.y * 4.5 - t * 0.48 + u.interact.y * 2.0);
+            let sheen = pow(max(0.0, w1 * w2), 2.0) * 0.10 * boost;
+            rgb = rgb + mix(vec3<f32>(1.0, 1.0, 1.0), u.accent.rgb, 0.55) * sheen;
+            let p = vec2<f32>(in.uv.x * aspect + t * 0.02, in.uv.y - t * 0.03) * 11.0;
+            let rnd = hash21(floor(p));
+            if (rnd > 0.72) {
+                let d = length(fract(p) - vec2<f32>(0.5, 0.5));
+                let tw = 0.5 + 0.5 * sin(t * 2.6 + rnd * 15.0);
+                rgb = rgb + mix(vec3<f32>(1.0, 1.0, 1.0), u.accent.rgb, 0.4) * smoothstep(0.055, 0.0, d) * 0.26 * tw;
+            }
+        } else if (afx < 10.5) {
+            // 10: everforest / velvet / archipelago — warm floating fireflies & luminous bokeh orbs
+            for (var layer = 0; layer < 2; layer = layer + 1) {
+                let fl = f32(layer);
+                let cols = 6.0 + fl * 4.0;
+                let p = vec2<f32>(in.uv.x * aspect + sin(t * 0.08 + fl) * 0.4, in.uv.y + t * (0.022 + fl * 0.015)) * cols;
+                let cell = floor(p);
+                let f = fract(p) - vec2<f32>(0.5, 0.5);
+                let rnd = hash21(cell + vec2<f32>(fl * 19.7, 7.3));
+                if (rnd > 0.62) {
+                    let pos_f = vec2<f32>(sin(t * 0.9 + rnd * 9.0) * 0.28, cos(t * 0.7 + rnd * 11.0) * 0.26);
+                    let d = length(f - pos_f);
+                    let tw = 0.55 + 0.45 * sin(t * (1.8 + rnd) + rnd * 10.0);
+                    let glow_orb = smoothstep(0.16, 0.0, d) * 0.14 + smoothstep(0.045, 0.0, d) * 0.24;
+                    let col = mix(u.accent.rgb, u.secondary.rgb, fract(rnd * 6.3));
+                    rgb = rgb + col * glow_orb * tw * boost;
+                }
+            }
+        } else if (afx < 11.5) {
+            // 11: zen / nordic / origami — serene flowing twilight silk mist ribbons
+            let ribbon1 = sin(in.uv.x * 3.4 - t * 0.42 + sin(in.uv.y * 2.5 + t * 0.25));
+            let ribbon2 = cos(in.uv.x * 2.2 + t * 0.30 - in.uv.y * 3.0);
+            let mist = exp(-abs(in.uv.y - (0.50 + ribbon1 * 0.16)) * 5.5) * 0.11
+                     + exp(-abs(in.uv.y - (0.32 + ribbon2 * 0.12)) * 6.5) * 0.08;
+            rgb = rgb + mix(u.accent.rgb, u.secondary.rgb, in.uv.x) * mist * boost;
+        } else {
+            // 12: stealth / swiss / blueprint / chronos / sonar — sweeping architectural horizon glint
+            let sweep_x = fract(t * 0.16);
+            let glint = exp(-abs(in.uv.x - sweep_x) * 24.0) * 0.075 * boost;
+            let pulse = (0.5 + 0.5 * sin(t * 1.2)) * 0.04;
+            rgb = rgb + u.accent.rgb * (glint + pulse * (1.0 - dist_center));
         }
+
+        // Interactive cursor spotlight across all living themes (tracks real wl_pointer!)
+        let cursor_glow = exp(-mouse_d * mouse_d * 10.5) * (0.095 + energy * 0.06);
+        rgb = rgb + mix(u.accent.rgb, u.secondary.rgb, 0.25) * cursor_glow;
+    }
+
+    // Crimson perimeter shockwave on wrong password (u.interact.w = error_flash)
+    let err = clamp(u.interact.w, 0.0, 1.0);
+    if (err > 0.005) {
+        let rim = smoothstep(0.28, 0.96, dist_center);
+        rgb = mix(rgb, vec3<f32>(0.85, 0.08, 0.12), rim * err * 0.52);
     }
 
     // Smooth windup entrance fade from dark canvas
@@ -330,6 +465,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 const RECT_WGSL: &str = r#"
 struct RectU {
     viewport: vec4<f32>,
+    interact: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> ru: RectU;
 
@@ -386,27 +522,60 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
     let kind = in.params.z;
     let extra = in.params.w;
     let aa = 0.75;
+    let t = ru.viewport.z;
+    let ease = ru.viewport.w;
+    let cursor_dist = length(in.pos.xy - ru.interact.xy);
+    let cursor_glint = exp(-cursor_dist * cursor_dist / 42000.0) * 0.24;
 
-    // 9: live rotating GPU radar sonar sweep cone inside circle
+    // 10: rotating eclipse solar highlight arc gliding around rim
+    if (kind >= 9.5) {
+        let rad = max(1.0, min(half.x, half.y) - bw * 0.5 - 1.0);
+        let d = abs(length(p) - rad) - bw * 0.5;
+        let cov = 1.0 - smoothstep(-aa, aa, d);
+        let ang = atan2(p.y, p.x);
+        let flare = pow(0.5 + 0.5 * cos(ang - t * 1.15), 6.0);
+        return vec4<f32>(in.border.rgb, in.border.a * cov * flare * ease);
+    }
+
+    // 9: live rotating GPU radar sonar sweep cone + blinking radar blips hit by beam!
     if (kind >= 8.5) {
         let rad = max(1.0, min(half.x, half.y) - 1.0);
         let rdist = length(p);
         let inside = 1.0 - smoothstep(rad - aa, rad + aa, rdist);
-        let sweep_ang = ru.viewport.z * 0.85;
-        let rel = fract((atan2(p.y, p.x) - sweep_ang) / 6.2831853);
-        let trail = pow(rel, 5.2) * smoothstep(1.0, 0.96, rel);
-        let needle = smoothstep(0.988, 0.998, rel) * 0.85;
+        let sweep_ang = t * 1.15;
+        let ang = atan2(p.y, p.x);
+        let rel = fract((ang - sweep_ang) / 6.2831853);
+        let trail = pow(rel, 4.6) * smoothstep(1.0, 0.96, rel);
+        let needle = smoothstep(0.986, 0.998, rel) * 0.92;
         let radial_fade = 0.35 + 0.65 * clamp(rdist / rad, 0.0, 1.0);
-        let alpha = (trail * 0.32 + needle * 0.55) * radial_fade * inside * in.border.a * ru.viewport.w;
+        var intensity = (trail * 0.36 + needle * 0.62) * radial_fade;
+
+        // 3 tactical blips inside the radar disc that flare brightly right after the sweep passes!
+        var blips = array<vec2<f32>, 3>(
+            vec2<f32>(0.42, -0.34),
+            vec2<f32>(-0.52, 0.26),
+            vec2<f32>(0.24, 0.58),
+        );
+        for (var bi = 0; bi < 3; bi = bi + 1) {
+            let bp = blips[bi] * rad;
+            let bd = length(p - bp);
+            let bang = atan2(bp.y, bp.x);
+            let age = fract((sweep_ang - bang) / 6.2831853);
+            let fade = exp(-age * 4.2);
+            let dot_g = smoothstep(7.5, 0.0, bd) * fade * 0.95;
+            intensity = intensity + dot_g;
+        }
+
+        let alpha = clamp(intensity, 0.0, 1.0) * inside * in.border.a * ease;
         return vec4<f32>(in.border.rgb, alpha);
     }
 
-    // 8: soft radial ambient glow halo (extra > 0.5 enables gentle breathing)
+    // 8: soft radial ambient glow halo (extra > 0.5 enables gentle breathing + typing boost)
     if (kind >= 7.5) {
         let rnorm = length(p / max(half, vec2<f32>(1.0, 1.0)));
-        let g = pow(clamp(1.0 - rnorm, 0.0, 1.0), 2.35);
-        let breath = select(1.0, 0.84 + 0.16 * sin(ru.viewport.z * 1.35), extra > 0.5);
-        return vec4<f32>(in.fill.rgb, in.fill.a * g * breath * ru.viewport.w);
+        let g = pow(clamp(1.0 - rnorm, 0.0, 1.0), 2.25);
+        let breath = select(1.0, 0.80 + 0.20 * sin(t * 1.65) + ru.interact.w * 0.28, extra > 0.5);
+        return vec4<f32>(in.fill.rgb, in.fill.a * g * breath * ease);
     }
 
     // 6: crisp circle / concentric orbital ring
@@ -417,12 +586,12 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
         var cov = 1.0 - smoothstep(-aa, aa, d);
         let ticks = abs(extra);
         if (ticks > 0.5) {
-            let speed = select(-0.16, 0.24, extra > 0.0);
-            let ang = atan2(p.y, p.x) + ru.viewport.z * speed;
+            let speed = select(-0.28, 0.42, extra > 0.0) * (1.0 + ru.interact.w * 0.85);
+            let ang = atan2(p.y, p.x) + t * speed;
             let dash = smoothstep(-0.12, 0.12, sin(ang * ticks));
             cov = cov * (0.20 + 0.80 * dash);
         }
-        return vec4<f32>(in.border.rgb, in.border.a * cov * ru.viewport.w);
+        return vec4<f32>(in.border.rgb, in.border.a * cov * ease);
     }
 
     // 7: minimalist bottom-underline field
@@ -433,7 +602,8 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
         var col = vec4<f32>(in.fill.rgb, in.fill.a * (0.35 + 0.65 * uv_y));
         let line_mix = smoothstep(size.y - bw - 0.6, size.y - bw + 0.4, in.local.y);
         col = mix(col, in.border, line_mix);
-        return vec4<f32>(col.rgb, col.a * cov * ru.viewport.w);
+        col = vec4<f32>(col.rgb + in.border.rgb * cursor_glint * 0.45, col.a);
+        return vec4<f32>(col.rgb, col.a * cov * ease);
     }
 
     // 1: 45-degree chamfered cut-corner tactical panel
@@ -451,12 +621,12 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
     let coverage = 1.0 - smoothstep(-aa, aa, d);
     var col = in.fill;
 
-    // 2: frosted glass sheen + specular top rim
+    // 2: frosted glass sheen + specular top rim + dynamic cursor highlight
     if (kind >= 1.5 && kind < 2.5) {
         let uv = in.local / max(size, vec2<f32>(1.0, 1.0));
         let sheen = clamp(1.0 - (uv.x * 0.42 + uv.y * 0.85), 0.0, 1.0) * 0.075;
         let top_rim = exp(-in.local.y * 0.42) * 0.14;
-        col = vec4<f32>(col.rgb + vec3<f32>(sheen + top_rim), col.a);
+        col = vec4<f32>(col.rgb + vec3<f32>(sheen + top_rim) + in.border.rgb * cursor_glint * 0.35, col.a);
     }
 
     // 5: internal CRT scanlines (extra < 0.5) or CAD micro-grid (extra >= 0.5)
@@ -473,7 +643,8 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
 
     if (bw > 0.0) {
         let border_mix = smoothstep(-bw - 0.5, -bw + 0.5, d);
-        col = mix(col, in.border, border_mix);
+        let lit_border = vec4<f32>(in.border.rgb + in.border.rgb * cursor_glint * 0.65, in.border.a);
+        col = mix(col, lit_border, border_mix);
     }
 
     // 3: structural bold accent stripe (extra > 0 => left stripe; extra < 0 => top stripe)
@@ -492,11 +663,11 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
         let gap = max(5.5, extra);
         let inner_d = abs(d + bw + gap);
         let inner_mix = 1.0 - smoothstep(0.4, 1.35, inner_d);
-        let inner_col = vec4<f32>(in.border.rgb, in.border.a * 0.55);
+        let inner_col = vec4<f32>(in.border.rgb, in.border.a * (0.55 + cursor_glint));
         col = mix(col, inner_col, inner_mix * 0.72);
     }
 
-    return vec4<f32>(col.rgb, col.a * coverage * ru.viewport.w);
+    return vec4<f32>(col.rgb, col.a * coverage * ease);
 }
 "#;
 
@@ -1002,19 +1173,36 @@ impl GpuState {
                 cfg.layout.vignette,
                 cfg.layout.glow,
             ],
-            anim: [anim_time, ui.entrance, ambient_fx, ui.key_pulse],
+            anim: [anim_time, ui.entrance, ambient_fx, ui.typing_energy],
+            interact: [ui.mouse_uv[0], ui.mouse_uv[1], ui.key_pulse, ui.error_flash],
         };
         self.queue
             .write_buffer(&self.bg_uniform, 0, bytemuck::bytes_of(&bg_uniform));
         let rect_uniform = RectUniform {
             viewport: [pw, ph, anim_time, ui.entrance],
+            interact: [
+                ui.mouse_uv[0] * pw,
+                ui.mouse_uv[1] * ph,
+                ui.key_pulse,
+                ui.typing_energy,
+            ],
         };
         self.queue
             .write_buffer(&self.rect_uniform, 0, bytemuck::bytes_of(&rect_uniform));
 
         let shake = ui.shake_ref_px * u;
-        let lift_y = (1.0 - ui.entrance) * 14.0 * u;
-        let mut rects: Vec<RectInstance> = Vec::with_capacity(28);
+        let par_x = if ambient_on {
+            -(ui.mouse_uv[0] - 0.5) * 14.0 * u
+        } else {
+            0.0
+        };
+        let par_y = if ambient_on {
+            -(ui.mouse_uv[1] - 0.5) * 10.0 * u
+        } else {
+            0.0
+        };
+        let lift_y = (1.0 - ui.entrance) * 20.0 * u + par_y;
+        let mut rects: Vec<RectInstance> = Vec::with_capacity(36);
         let mut specs: Vec<TextSpec> = Vec::with_capacity(12);
 
         let clock_align = parse_align(&cfg.layout.clock_align);
@@ -1043,6 +1231,15 @@ impl GpuState {
             );
 
         // ---- structural theme chrome (cards, sidebars, rings, brackets, dividers, glows) ----
+        let no_par_x = matches!(style, "swiss-sidebar" | "stealth-strip" | "blueprint-cad");
+        let fx_x = if no_par_x { 0.0 } else { par_x };
+        let fx_y = if no_par_x { (1.0 - ui.entrance) * 18.0 * u } else { lift_y };
+        let clock_x = clock_x + fx_x;
+        let date_x = date_x + fx_x;
+        let user_x = user_x + fx_x;
+        let field_cx = field_cx + fx_x;
+        let status_x = status_x + fx_x;
+
         compose_layout_chrome(
             style,
             &self.theme,
@@ -1052,26 +1249,44 @@ impl GpuState {
             scale,
             anim_time,
             ui.entrance,
+            ui.typing_energy,
             clock_x,
-            clock_y + lift_y,
-            date_y + lift_y,
+            clock_y + fx_y,
+            date_y + fx_y,
             user_x,
-            user_y + lift_y,
+            user_y + fx_y,
             field_cx,
-            field_cy + lift_y,
+            field_cy + fx_y,
             field_w,
             field_h,
             &mut rects,
             &mut specs,
         );
 
-        // ---- password field ----
+        // ---- password field + tactile keystroke halo + live charge / PAM wave ----
         let border_color = match &ui.status {
             Some((_, UiTone::Error)) => pal.error,
             Some((_, UiTone::Accent)) => pal.field_border_focus,
             _ if !ui.input_placeholder || ui.key_pulse > 0.01 => pal.field_border_focus,
             _ => pal.field_border,
         };
+        if ui.key_pulse > 0.01 || ui.typing_energy > 0.02 {
+            let halo_a = (ui.key_pulse * 0.42 + ui.typing_energy * 0.22).min(0.65);
+            let pad = (16.0 + ui.key_pulse * 14.0) * u;
+            push_rect(
+                &mut rects,
+                (field_cx - field_w * 0.5 - pad) * scale,
+                (field_cy + fx_y - field_h * 0.5 - pad) * scale,
+                (field_w + pad * 2.0) * scale,
+                (field_h + pad * 2.0) * scale,
+                0.0,
+                0.0,
+                KIND_GLOW,
+                0.0,
+                with_alpha(border_color.to_linear(), halo_a),
+                border_color.to_linear(),
+            );
+        }
         let (input_kind, input_extra) = match cfg.layout.input_style.as_str() {
             "glass" => (KIND_GLASS, 0.0),
             "chamfer" => (KIND_CHAMFER, 0.0),
@@ -1080,11 +1295,11 @@ impl GpuState {
             "scanline" => (KIND_TECH, if cfg.layout.material == "grid" { 1.0 } else { 0.0 }),
             _ => (KIND_RECT, 0.0),
         };
-        let pw_bw = ((pcfg.border_width + ui.key_pulse * 0.85) * u * scale).max(1.0);
+        let pw_bw = ((pcfg.border_width + ui.key_pulse * 1.15) * u * scale).max(1.0);
         push_rect(
             &mut rects,
             (field_cx - field_w * 0.5) * scale,
-            (field_cy + lift_y - field_h * 0.5) * scale,
+            (field_cy + fx_y - field_h * 0.5) * scale,
             field_w * scale,
             field_h * scale,
             field_radius * scale,
@@ -1094,13 +1309,52 @@ impl GpuState {
             pal.field_bg.to_linear(),
             border_color.to_linear(),
         );
+        // Sleek bottom activity/charge bar inside password box (grows as you type, scans while checking PAM)
+        let bar_y = field_cy + fx_y + field_h * 0.5 - 3.5 * u;
+        let bar_inset = (field_radius * 0.65).min(field_w * 0.20).max(8.0 * u);
+        let bar_span = (field_w - bar_inset * 2.0).max(20.0 * u);
+        if ui.checking {
+            let scan_w = bar_span * 0.34;
+            let osc = 0.5 + 0.5 * (anim_time * 5.2).sin();
+            let sx = (field_cx - bar_span * 0.5) + osc * (bar_span - scan_w);
+            push_rect(
+                &mut rects,
+                sx * scale,
+                bar_y * scale,
+                scan_w * scale,
+                (2.6 * u * scale).max(1.5),
+                2.0 * scale,
+                0.0,
+                KIND_RECT,
+                0.0,
+                pal.accent.to_linear(),
+                pal.accent.to_linear(),
+            );
+        } else if ui.pw_len > 0 {
+            let frac = (ui.pw_len as f32 / 14.0).clamp(0.08, 1.0);
+            let cw = bar_span * frac;
+            let ca = (0.58 + ui.key_pulse * 0.42).min(1.0);
+            push_rect(
+                &mut rects,
+                (field_cx - cw * 0.5) * scale,
+                bar_y * scale,
+                cw * scale,
+                (2.4 * u * scale).max(1.5),
+                2.0 * scale,
+                0.0,
+                KIND_RECT,
+                0.0,
+                with_alpha(pal.accent.to_linear(), ca),
+                pal.accent.to_linear(),
+            );
+        }
 
         // ---- caps lock pill ----
         let caps_text = "Caps Lock ativado";
         let caps_size = 13.0 * u;
         let caps_pill_w = 196.0 * u;
         let caps_pill_h = 28.0 * u;
-        let caps_cy = field_cy + lift_y + field_h * 0.5 + 24.0 * u;
+        let caps_cy = field_cy + fx_y + field_h * 0.5 + 24.0 * u;
         if ui.caps {
             let mut fill = pal.warning.to_linear();
             fill[3] *= 0.16;
@@ -1141,7 +1395,7 @@ impl GpuState {
             tracking: cfg.typography.clock_tracking,
             color: fade_color(pal.clock),
             x: clock_x,
-            cy: clock_y + lift_y,
+            cy: clock_y + fx_y,
             align: clock_align,
         });
         if !ui.date.is_empty() {
@@ -1158,7 +1412,7 @@ impl GpuState {
                 tracking: cfg.typography.date_tracking,
                 color: fade_color(pal.date),
                 x: date_x,
-                cy: date_y + lift_y,
+                cy: date_y + fx_y,
                 align: clock_align,
             });
         }
@@ -1176,7 +1430,7 @@ impl GpuState {
                 tracking: cfg.typography.user_tracking,
                 color: fade_color(pal.user),
                 x: user_x,
-                cy: user_y + lift_y,
+                cy: user_y + fx_y,
                 align: auth_align,
             });
         }
@@ -1194,7 +1448,7 @@ impl GpuState {
                 tracking,
                 color: fade_color(color),
                 x: field_cx,
-                cy: field_cy + lift_y,
+                cy: field_cy + fx_y,
                 align: Align::Center,
             });
         }
@@ -1213,7 +1467,7 @@ impl GpuState {
                     tracking: 0.05,
                     color: fade_color(color),
                     x: status_x,
-                    cy: status_y + lift_y,
+                    cy: status_y + fx_y,
                     align: status_align,
                 });
             }
@@ -1609,6 +1863,7 @@ fn compose_layout_chrome(
     scale: f32,
     time_sec: f32,
     entrance: f32,
+    typing_energy: f32,
     clock_x: f32,
     clock_y: f32,
     date_y: f32,
@@ -1666,10 +1921,15 @@ fn compose_layout_chrome(
         }
 
         "cyber-hud" => {
-            push_corner_brackets(rects, lw, lh, 28.0 * u, 32.0 * u, 2.5 * u, scale, with_alpha(accent, 0.75));
-            // Vertical glowing spine beside clock
+            let br_pulse = 0.65 + 0.35 * (time_sec * 2.2).sin().abs() + typing_energy * 0.25;
+            push_corner_brackets(rects, lw, lh, 28.0 * u, 32.0 * u, 2.5 * u, scale, with_alpha(accent, br_pulse.min(1.0)));
+            // Vertical glowing spine beside clock + traveling neon pulse bead
             let spine_x = (clock_x - 22.0 * u).max(20.0 * u);
-            push_rect(rects, spine_x * scale, (clock_y - 78.0 * u) * scale, 4.0 * u * scale, 198.0 * u * scale, 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            let spine_top = clock_y - 78.0 * u;
+            let spine_h = 198.0 * u;
+            push_rect(rects, spine_x * scale, spine_top * scale, 4.0 * u * scale, spine_h * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.65), accent);
+            let bead_y = spine_top + (time_sec * 0.45).fract() * (spine_h - 34.0 * u);
+            push_rect(rects, (spine_x - 1.5 * u) * scale, bead_y * scale, 7.0 * u * scale, 34.0 * u * scale, 2.0 * scale, 0.0, KIND_RECT, 0.0, secondary, secondary);
             push_badge(specs, clock_x, clock_y - 84.0 * u, Align::Left);
 
             // Chamfered cut-corner HUD auth deck
@@ -1678,7 +1938,7 @@ fn compose_layout_chrome(
             let ch = 224.0 * u;
             let cx = user_x - pad_x;
             let cy = user_y - 42.0 * u;
-            push_rect(rects, (cx - 40.0 * u) * scale, (cy - 40.0 * u) * scale, (cw + 80.0 * u) * scale, (ch + 80.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, (cx - 40.0 * u) * scale, (cy - 40.0 * u) * scale, (cw + 80.0 * u) * scale, (ch + 80.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
             push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 22.0 * u * scale, (2.0 * u * scale).max(1.5), KIND_CHAMFER, 0.0, card_bg, card_border);
             push_rect(rects, cx * scale, (cy + 26.0 * u) * scale, 4.0 * u * scale, (ch - 52.0 * u) * scale, 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
         }
@@ -1700,13 +1960,20 @@ fn compose_layout_chrome(
             let seam_x = lw * 0.50;
             let seam_h = 340.0 * u;
             let seam_top = lh * 0.50 - seam_h * 0.5;
+            // Slow expanding zen water ripple behind the shoji divider
+            let rp = (time_sec * 0.16).fract();
+            let rd = (80.0 + rp * 420.0) * u;
+            let ra = (1.0 - rp).powi(2) * 0.34;
+            if ra > 0.01 {
+                push_rect(rects, (seam_x - rd * 0.5) * scale, (lh * 0.50 - rd * 0.5) * scale, rd * scale, rd * scale, 0.0, (1.2 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, ra));
+            }
             // Subtle translucent shoji band behind the split
             let band_w = (900.0 * u).min(lw * 0.86);
             push_rect(rects, (seam_x - band_w * 0.5) * scale, (seam_top - 22.0 * u) * scale, band_w * scale, (seam_h + 44.0 * u) * scale, 6.0 * u * scale, (1.0 * u * scale).max(1.0), KIND_ENGRAVED, 8.0 * u * scale, with_alpha(card_bg, 0.85), with_alpha(card_border, 0.55));
             // Vertical shoji seam
             push_rect(rects, seam_x * scale, seam_top * scale, (1.5 * u * scale).max(1.0), seam_h * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.55), accent);
-            // Hanko stamp accent square above the seam
-            let stamp = 14.0 * u;
+            // Breathing hanko stamp accent square above the seam
+            let stamp = (14.0 + (time_sec * 1.4).sin() * 1.2) * u;
             push_rect(rects, (seam_x - stamp * 0.5) * scale, (seam_top - 6.0 * u) * scale, stamp * scale, stamp * scale, 2.0 * scale, 0.0, KIND_RECT, 0.0, accent, accent);
             push_badge(specs, clock_x, clock_y - 84.0 * u, Align::Right);
         }
@@ -1728,9 +1995,11 @@ fn compose_layout_chrome(
         "crimson-eclipse" => {
             let r_cy = clock_y + 12.0 * u;
             let ring_d = 350.0 * u;
-            push_rect(rects, (clock_x - ring_d * 0.72) * scale, (r_cy - ring_d * 0.72) * scale, (ring_d * 1.44) * scale, (ring_d * 1.44) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
-            push_rect(rects, (clock_x - ring_d * 0.5) * scale, (r_cy - ring_d * 0.5) * scale, ring_d * scale, ring_d * scale, 0.0, (2.4 * u * scale).max(1.5), KIND_RING, 0.0, accent, with_alpha(accent, 0.78));
-            push_rect(rects, (clock_x - ring_d * 0.56) * scale, (r_cy - ring_d * 0.56) * scale, (ring_d * 1.12) * scale, (ring_d * 1.12) * scale, 0.0, (1.0 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, 0.30));
+            push_rect(rects, (clock_x - ring_d * 0.72) * scale, (r_cy - ring_d * 0.72) * scale, (ring_d * 1.44) * scale, (ring_d * 1.44) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
+            push_rect(rects, (clock_x - ring_d * 0.5) * scale, (r_cy - ring_d * 0.5) * scale, ring_d * scale, ring_d * scale, 0.0, (2.4 * u * scale).max(1.5), KIND_RING, 0.0, accent, with_alpha(accent, 0.60));
+            // Rotating solar corona flare traveling smoothly around the eclipse rim
+            push_rect(rects, (clock_x - ring_d * 0.5) * scale, (r_cy - ring_d * 0.5) * scale, ring_d * scale, ring_d * scale, 0.0, (4.5 * u * scale).max(2.5), KIND_ECLIPSE_ARC, 0.0, secondary, with_alpha(secondary, 0.95));
+            push_rect(rects, (clock_x - ring_d * 0.56) * scale, (r_cy - ring_d * 0.56) * scale, (ring_d * 1.12) * scale, (ring_d * 1.12) * scale, 0.0, (1.2 * u * scale).max(1.0), KIND_RING, -18.0, accent, with_alpha(accent, 0.36));
 
             // Auth bay with bold crimson top & bottom stripes
             let cw = field_w + 96.0 * u;
@@ -1752,13 +2021,21 @@ fn compose_layout_chrome(
             push_rect(rects, top_x * scale, top_y * scale, top_w * scale, top_h * scale, 26.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
             push_badge(specs, clock_x, top_y + 20.0 * u, Align::Center);
 
-            // Bottom auth capsule
+            // Bottom auth capsule + reactive 7-bar live soundstage EQ equalizer
             let bot_w = field_w + 88.0 * u;
             let bot_h = 186.0 * u;
             let bot_x = field_cx - bot_w * 0.5;
             let bot_y = user_y - 36.0 * u;
-            push_rect(rects, (bot_x - 50.0 * u) * scale, (bot_y - 30.0 * u) * scale, (bot_w + 100.0 * u) * scale, (bot_h + 60.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, with_alpha(secondary, 0.24), secondary);
+            push_rect(rects, (bot_x - 50.0 * u) * scale, (bot_y - 30.0 * u) * scale, (bot_w + 100.0 * u) * scale, (bot_h + 60.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, with_alpha(secondary, 0.28), secondary);
             push_rect(rects, bot_x * scale, bot_y * scale, bot_w * scale, bot_h * scale, 26.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            let eq_y = bot_y + bot_h - 14.0 * u;
+            for i in 0..9 {
+                let fi = i as f32;
+                let h_eq = (5.0 + ((time_sec * (2.6 + fi * 0.35) + fi * 1.1).sin().abs()) * (12.0 + typing_energy * 16.0)) * u;
+                let ex = field_cx + (fi - 4.0) * 14.0 * u;
+                let ecol = if i % 2 == 0 { accent } else { secondary };
+                push_rect(rects, (ex - 2.2 * u) * scale, (eq_y - h_eq) * scale, 4.4 * u * scale, h_eq * scale, 2.2 * scale, 0.0, KIND_RECT, 0.0, with_alpha(ecol, 0.72), ecol);
+            }
         }
 
         "sakura-corner" => {
@@ -1810,9 +2087,16 @@ fn compose_layout_chrome(
             push_rect(rects, 0.0, 0.0, side_w * scale, (5.0 * u * scale).max(3.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
             // Crisp 1px vertical separator on right edge of sidebar
             push_rect(rects, side_w * scale, 0.0, (1.5 * u * scale).max(1.0), lh * scale, 0.0, 0.0, KIND_RECT, 0.0, card_border, card_border);
-            // Horizontal editorial rule separating clock block from auth block
+            // Horizontal editorial rule + kinetic Bauhaus registration slider gliding calmly across it
             let rule_y = (date_y + user_y) * 0.5;
-            push_rect(rects, clock_x * scale, rule_y * scale, (side_w - clock_x * 2.0).max(120.0 * u) * scale, (2.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.85), accent);
+            let rule_w = (side_w - clock_x * 2.0).max(120.0 * u);
+            push_rect(rects, clock_x * scale, rule_y * scale, rule_w * scale, (2.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.45), accent);
+            let tick_w = 54.0 * u;
+            let tick_x = clock_x + (0.5 + 0.5 * (time_sec * 0.65).sin()) * (rule_w - tick_w);
+            push_rect(rects, tick_x * scale, (rule_y - 1.5 * u) * scale, tick_w * scale, (5.0 * u * scale).max(3.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            // Rhythmic Bauhaus pulse square on right edge of sidebar top
+            let pulse_a = 0.35 + 0.65 * (time_sec * std::f32::consts::PI).sin().abs();
+            push_rect(rects, (side_w - 36.0 * u) * scale, 50.0 * u * scale, 10.0 * u * scale, 10.0 * u * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, pulse_a), accent);
             push_badge(specs, clock_x, 56.0 * u, Align::Left);
         }
 
@@ -1831,20 +2115,22 @@ fn compose_layout_chrome(
         }
 
         "archipelago-islands" => {
-            // Island 1: top-left time island
+            let bob1 = (time_sec * 0.72).sin() * 7.0 * u;
+            let bob2 = (time_sec * 0.64 + 2.1).cos() * 7.0 * u;
+            // Island 1: gently levitating top-left time island
             let iw1 = 380.0 * u;
             let ih1 = 196.0 * u;
             let ix1 = clock_x - iw1 * 0.5;
-            let iy1 = clock_y - 76.0 * u;
+            let iy1 = clock_y - 76.0 * u + bob1;
             push_rect(rects, ix1 * scale, iy1 * scale, iw1 * scale, ih1 * scale, 24.0 * u * scale, (1.5 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
             push_badge(specs, clock_x, iy1 + 20.0 * u, Align::Center);
 
-            // Island 2: bottom-right auth island
+            // Island 2: gently levitating bottom-right auth island
             let iw2 = field_w + 84.0 * u;
             let ih2 = 204.0 * u;
             let ix2 = field_cx - iw2 * 0.5;
-            let iy2 = user_y - 42.0 * u;
-            push_rect(rects, (ix2 - 44.0 * u) * scale, (iy2 - 44.0 * u) * scale, (iw2 + 88.0 * u) * scale, (ih2 + 88.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            let iy2 = user_y - 42.0 * u + bob2;
+            push_rect(rects, (ix2 - 44.0 * u) * scale, (iy2 - 44.0 * u) * scale, (iw2 + 88.0 * u) * scale, (ih2 + 88.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
             push_rect(rects, ix2 * scale, iy2 * scale, iw2 * scale, ih2 * scale, 24.0 * u * scale, (1.5 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
         }
 
@@ -1858,19 +2144,32 @@ fn compose_layout_chrome(
         }
 
         "stealth-strip" => {
-            // Monolithic full-width bottom bar
+            // Monolithic full-width bottom bar + live gliding tactical laser horizon pulse
             let strip_top = lh * 0.765;
             let strip_h = lh - strip_top;
             push_rect(rects, 0.0, strip_top * scale, lw * scale, strip_h * scale, 0.0, 0.0, KIND_RECT, 0.0, card_bg, card_bg);
             push_rect(rects, 0.0, strip_top * scale, lw * scale, (1.2 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, card_border, card_border);
+            // Traveling laser glint gliding smoothly along the monolith horizon edge
+            let laser_w = (220.0 + typing_energy * 140.0) * u;
+            let laser_x = (time_sec * 0.24).fract() * (lw + laser_w) - laser_w;
+            push_rect(rects, laser_x * scale, (strip_top - 1.0 * u) * scale, laser_w * scale, (3.0 * u * scale).max(2.0), 2.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.85), accent);
+            // Subtle tactical status indicator dot breathing next to badge
+            let dot_a = 0.35 + 0.65 * (time_sec * 2.2).sin().abs();
+            push_rect(rects, (lw * 0.93 + 12.0 * u) * scale, (strip_top + 24.0 * u) * scale, 7.0 * u * scale, 7.0 * u * scale, 4.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(accent, dot_a), accent);
             push_badge(specs, lw * 0.93, strip_top + 28.0 * u, Align::Right);
         }
 
         "blueprint-cad" => {
-            // Technical drafting sheet perimeter frame
+            // Technical drafting sheet perimeter frame + animated CAD registration scanner
             let m = 24.0 * u;
             push_rect(rects, m * scale, m * scale, (lw - m * 2.0) * scale, (lh - m * 2.0) * scale, 0.0, (1.5 * u * scale).max(1.0), KIND_RECT, 0.0, [0.0, 0.0, 0.0, 0.0], with_alpha(accent, 0.45));
             push_corner_brackets(rects, lw, lh, m, 24.0 * u, 2.5 * u, scale, with_alpha(accent, 0.85));
+            // Animated hairline CAD registration marker gliding along top sheet border
+            let scan_x = m + (0.5 + 0.5 * (time_sec * 0.35).sin()) * (lw - m * 2.0 - 80.0 * u);
+            push_rect(rects, scan_x * scale, (m - 2.0 * u) * scale, 80.0 * u * scale, (4.0 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            // Vertical CAD scan hairline sweeping gently across the drawing
+            let vx = m + (time_sec * 0.08).fract() * (lw - m * 2.0);
+            push_rect(rects, vx * scale, m * scale, (1.0 * u * scale).max(1.0), (lh - m * 2.0) * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.16), accent);
 
             // Bottom-right CAD title block housing auth + badge
             let pad_x = 32.0 * u;
@@ -1902,13 +2201,15 @@ fn compose_layout_chrome(
         }
 
         "baphomet-altar" => {
-            // Double engraved ceremonial monolith card
+            // Slow rotating occult seal ring behind the engraved ceremonial monolith
             let cw = field_w + 132.0 * u;
             let top = clock_y - 108.0 * u;
             let bot = field_cy + field_h * 0.5 + 94.0 * u;
             let ch = bot - top;
             let cx = field_cx - cw * 0.5;
-            push_rect(rects, (field_cx - cw * 0.72) * scale, (top - 50.0 * u) * scale, (cw * 1.44) * scale, (ch + 100.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            let seal_d = (ch + 110.0 * u).min(lw * 0.78);
+            push_rect(rects, (field_cx - seal_d * 0.5) * scale, ((top + bot) * 0.5 - seal_d * 0.5) * scale, seal_d * scale, seal_d * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, -15.0, accent, with_alpha(accent, 0.36));
+            push_rect(rects, (field_cx - cw * 0.72) * scale, (top - 50.0 * u) * scale, (cw * 1.44) * scale, (ch + 100.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
             push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 4.0 * u * scale, (2.2 * u * scale).max(1.5), KIND_ENGRAVED, 8.0 * u * scale, card_bg, card_border);
             // Bold ceremonial top accent bar
             push_rect(rects, cx * scale, top * scale, cw * scale, (4.0 * u * scale).max(2.5), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
@@ -1924,8 +2225,16 @@ fn compose_layout_chrome(
             let d3 = 440.0 * u;
             push_rect(rects, (clock_x - d3 * 0.65) * scale, (r_cy - d3 * 0.65) * scale, (d3 * 1.30) * scale, (d3 * 1.30) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
             push_rect(rects, (clock_x - d1 * 0.5) * scale, (r_cy - d1 * 0.5) * scale, d1 * scale, d1 * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, -12.0, accent, with_alpha(accent, 0.62));
-            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (2.2 * u * scale).max(1.4), KIND_RING, 36.0, accent, with_alpha(accent, 0.55));
-            push_rect(rects, (clock_x - d3 * 0.5) * scale, (r_cy - d3 * 0.5) * scale, d3 * scale, d3 * scale, 0.0, (1.0 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.34));
+            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (2.2 * u * scale).max(1.4), KIND_RING, 36.0, accent, with_alpha(accent, 0.58));
+            push_rect(rects, (clock_x - d3 * 0.5) * scale, (r_cy - d3 * 0.5) * scale, d3 * scale, d3 * scale, 0.0, (1.0 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.36));
+            // Orbiting celestial planet dot gliding smoothly along the outer astrolabe dial
+            let orb_ang = time_sec * 0.45;
+            let orb_r = d3 * 0.5;
+            let ox = clock_x + orb_ang.cos() * orb_r;
+            let oy = r_cy + orb_ang.sin() * orb_r;
+            let od = 11.0 * u;
+            push_rect(rects, (ox - od * 1.6) * scale, (oy - od * 1.6) * scale, (od * 3.2) * scale, (od * 3.2) * scale, 0.0, 0.0, KIND_GLOW, 0.0, with_alpha(accent, 0.72), accent);
+            push_rect(rects, (ox - od * 0.5) * scale, (oy - od * 0.5) * scale, od * scale, od * scale, (od * 0.5) * scale, 0.0, KIND_RECT, 0.0, accent, accent);
             // Cardinal N/S/E/W hairline ticks
             let tick_l = 18.0 * u;
             push_rect(rects, (clock_x - 1.0 * u) * scale, (r_cy - d3 * 0.5 - tick_l * 0.5) * scale, (2.0 * u * scale).max(1.0), tick_l * scale, 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
@@ -1998,10 +2307,12 @@ fn compose_layout_chrome(
             push_rect(rects, dx * scale, (dy + deck_h - 4.0 * u) * scale, deck_w * scale, (4.0 * u * scale).max(2.5), 0.0, 0.0, KIND_RECT, 0.0, secondary, secondary);
             // Center vertical divider splitting clock deck and auth bay
             push_rect(rects, (lw * 0.50) * scale, (dy + 38.0 * u) * scale, (1.5 * u * scale).max(1.0), (deck_h - 62.0 * u) * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.45), accent);
-            // Subtle rotating cassette spool rings tucked neatly in bottom corners
+            // Subtle rotating cassette spool rings + reactive stereo VU meter on center divider
             let spool_d = 28.0 * u;
-            push_rect(rects, (dx + 16.0 * u) * scale, (dy + deck_h - 40.0 * u) * scale, spool_d * scale, spool_d * scale, 0.0, (1.3 * u * scale).max(1.0), KIND_RING, 6.0, accent, with_alpha(accent, 0.42));
-            push_rect(rects, (dx + deck_w - 44.0 * u) * scale, (dy + deck_h - 40.0 * u) * scale, spool_d * scale, spool_d * scale, 0.0, (1.3 * u * scale).max(1.0), KIND_RING, 6.0, secondary, with_alpha(secondary, 0.42));
+            push_rect(rects, (dx + 16.0 * u) * scale, (dy + deck_h - 40.0 * u) * scale, spool_d * scale, spool_d * scale, 0.0, (1.3 * u * scale).max(1.0), KIND_RING, 6.0, accent, with_alpha(accent, 0.52));
+            push_rect(rects, (dx + deck_w - 44.0 * u) * scale, (dy + deck_h - 40.0 * u) * scale, spool_d * scale, spool_d * scale, 0.0, (1.3 * u * scale).max(1.0), KIND_RING, 6.0, secondary, with_alpha(secondary, 0.52));
+            let vu_h = (28.0 + ((time_sec * 4.5).sin().abs() * 34.0 + typing_energy * 80.0)).min(deck_h - 80.0 * u) * u;
+            push_rect(rects, (lw * 0.50 - 3.0 * u) * scale, (dy + deck_h - 28.0 * u - vu_h) * scale, 6.0 * u * scale, vu_h * scale, 2.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.78), accent);
             push_badge(specs, lw * 0.50, dy + 22.0 * u, Align::Center);
         }
 

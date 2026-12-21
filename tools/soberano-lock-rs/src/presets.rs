@@ -69,41 +69,43 @@ pub fn material_id(name: &str) -> f32 {
     }
 }
 
-/// Returns true when the given layout style uses continuous ambient GPU motion
-/// (minimalist styles stay 0-wakeup event-driven once entrance finishes).
+/// Returns true when the given layout style uses continuous ambient GPU motion.
+/// All 23 themed architectures ship with signature living shaders (`motion.ambient = false`
+/// disables continuous redraws cleanly for battery/minimal setups).
 pub fn has_ambient_motion(style: &str) -> bool {
-    matches!(
-        style,
-        "cyber-hud"
-            | "rog-deck"
-            | "velvet-card"
-            | "crimson-eclipse"
-            | "aurora-dual"
-            | "sakura-corner"
-            | "frost-glass"
-            | "retro-tty"
-            | "archipelago-islands"
-            | "portal-ring"
-            | "baphomet-altar"
-            | "chronos-astrolabe"
-            | "sonar-radar"
-            | "tape-cassette"
-            | "biolum-dome"
-    )
+    style != "classic"
 }
 
-/// Maps layout style to its dedicated fullscreen WGSL ambient effect layer:
-/// 0 = none (minimalist), 1 = biolum bubbles/spores, 2 = sakura drifting petals,
-/// 3 = drifting aurora/glass caustics, 4 = cyber/CRT scan sweep,
-/// 5 = portal/eclipse/ceremonial focal pulse.
+/// Maps each of the 23 layout styles to its signature fullscreen WGSL ambient shader layer:
+/// 0  = none (classic fallback)
+/// 1  = biolum-dome: deep-sea rising bioluminescent spores + flowing underwater caustics
+/// 2  = sakura-corner: 3-layer tumbling cherry-blossom petals with wind gusts
+/// 3  = aurora-dual: multi-curtain flowing vertical Aurora Borealis waves
+/// 4  = cyber-hud / rog-deck: neon data rain streaks + periodic tactical scanner sweep
+/// 5  = retro-tty / tape-cassette: living CRT phosphor sweep + horizon pulse
+/// 6  = portal-ring: swirling dimensional spiral vortex centered behind the portal
+/// 7  = baphomet-altar: rising glowing ceremonial ember sparks + heat turbulence
+/// 8  = crimson-eclipse: dramatic solar eclipse corona tendrils + pulsing halo
+/// 9  = frost-glass / macos-dock: liquid-glass caustics + crystalline frost motes
+/// 10 = everforest-sanctuary / velvet-card / archipelago-islands: drifting fireflies & warm bokeh orbs
+/// 11 = zen-split / nordic-card / origami-fold: serene flowing silk mist / twilight ribbon waves
+/// 12 = stealth-strip / swiss-sidebar / blueprint-cad / chronos-astrolabe / sonar-radar:
+///      precision architectural/tactical sheen + crisp cursor-reactive aura
 pub fn ambient_fx_id(style: &str) -> f32 {
     match style {
         "biolum-dome" => 1.0,
         "sakura-corner" => 2.0,
-        "aurora-dual" | "velvet-card" | "archipelago-islands" | "frost-glass" => 3.0,
-        "cyber-hud" | "rog-deck" | "retro-tty" | "tape-cassette" => 4.0,
-        "portal-ring" | "crimson-eclipse" | "baphomet-altar" | "chronos-astrolabe"
-        | "sonar-radar" => 5.0,
+        "aurora-dual" => 3.0,
+        "cyber-hud" | "rog-deck" => 4.0,
+        "retro-tty" | "tape-cassette" => 5.0,
+        "portal-ring" => 6.0,
+        "baphomet-altar" => 7.0,
+        "crimson-eclipse" => 8.0,
+        "frost-glass" | "macos-dock" => 9.0,
+        "everforest-sanctuary" | "velvet-card" | "archipelago-islands" => 10.0,
+        "zen-split" | "nordic-card" | "origami-fold" => 11.0,
+        "stealth-strip" | "swiss-sidebar" | "blueprint-cad" | "chronos-astrolabe"
+        | "sonar-radar" => 12.0,
         _ => 0.0,
     }
 }

@@ -18,8 +18,9 @@ MVP funcional (monitor único ou múltiplos, saída lógica):
 - **23 layouts estruturais + 9 presets de material da Loja (`24..=32`)**: vidro fosco, chanfro 45°, sidebar editorial, folha CAD, anéis concêntricos/tracejados, janela CRT, deck cassete, divisão vertical shoji e domo bioluminescente — todos 100% dirigidos por tokens Matugen (zero hex hardcoded)
 - fundo automático: segue `soberano_livewallpaper.state` (vídeo em loop via `ffmpeg` 1280x720@30 com fallback estático para itens de vídeo do Wallpaper Engine, ou frame real `palette_<id>.png` para cenas 3D/Web) → `soberano_wallpaper.txt` → wallpaper do tema da Loja → cor sólida
 - shader de fundo com **blur 32-tap em disco de Vogel**, `dim`, `grayscale`, `tint`, vinheta e 8 materiais procedurais WGSL (`clean`, `frost`, `scanlines`, `grid`, `hatch`, `washi`, `aurora`, `vignette`)
-- shader SDF instanciado (10 primitivas: retângulo, chanfro 45°, vidro fosco, faixa estrutural, moldura dupla gravada, scanlines/grade, anel/círculo giratório tracejado, sublinhado minimalista, halo radial pulsante e feixe giratório de sonar)
-- animações procedurais na GPU por tema (`motion.ambient`, `motion.entrance_ms`, `motion.fps`): entrada suave de 380ms, pulso na borda ao digitar, varredura de sonar, anéis giratórios, esporos bioluminescentes, pétalas sakura, aurora viva e varredura CRT (temas minimalistas ficam em 0 wakeups após a entrada)
+- shader SDF instanciado (11 primitivas: retângulo, chanfro 45°, vidro fosco com brilho ao cursor, faixa estrutural, moldura dupla gravada, scanlines/grade, anel/círculo giratório tracejado, sublinhado minimalista, halo radial pulsante, feixe giratório de sonar e arco de eclipse solar)
+- **animações reativas na GPU a 60 FPS em todos os 23 temas** (`motion.ambient`, `motion.entrance_ms = 520`, `motion.fps = 60`): **12 camadas WGSL dedicadas** (esporos + cáusticas abissais, pétalas sakura em 3 camadas, cortinas de aurora boreal + EQ 9 bandas, chuva neon + scanner tático, fósforo CRT + VU/carretéis, vórtice espiral dimensional, brasas + selo rotativo, corona solar, vidro líquido reativo, vagalumes/bokeh, névoa seda e glint arquitetural/laser), **paralaxe 3D + spotlight ao cursor via `wl_pointer`**, halo expansivo + barra de carga ao digitar, onda de scanner PAM e choque carmim em erro
+- seletor independente no **Soberano Studio** (`soberano-theme-rs lock` → aba `Bloqueio · 23`), permitindo escolher um tema de bloqueio separado do desktop (ou `auto`), alternar GPU/FPS/fundo e testar em 1 clique sem alterar `[auth]`
 - relógio/data localizados (`pt_BR`/`en_US`), alinhamento `left`/`center`/`right`, nome do usuário, máscara de senha, dica, status
 - autenticação PAM em thread dedicada (`pam 0.8`), senha zerada com `zeroize`
 - `Caps Lock` em tempo real, shake em senha errada, lockout opcional por tentativas
@@ -61,7 +62,8 @@ Wayland (ext-session-lock-v1)          teclado (wl_seat)             PAM thread
   crash/panic (`panic = "abort"`) encerra o cliente sem desbloquear e o compositor mantém
   a sessão travada. `finished` inesperado do compositor encerra com código 2.
 - **Input grab**: garantido pelo protocolo — enquanto a sessão está bloqueada o compositor
-  só entrega teclado às lock surfaces. Não há mouse/pointer no MVP.
+  só entrega teclado e ponteiro (`wl_pointer`) às lock surfaces (ponteiro usado apenas para
+  paralaxe 3D suave e foco de luz reativo nos shaders, sem jamais enfraquecer o bloqueio).
 - **Foco de teclado**: as lock surfaces recebem foco automaticamente; `Enter`/`KP_Enter`
   envia, `Esc` limpa, `Backspace` apaga (com repeat via calloop), `Ctrl+U` limpa.
   `Ctrl`/`Alt` seguram caracteres imprimíveis; caracteres de controle são filtrados.
@@ -157,7 +159,7 @@ tema externo) → **`config.toml` do usuário**. A config do usuário sempre ven
 | `[status]` | `x`, `y`, `size` | linha de status (Verificando/Senha incorreta/lockout/PAM) |
 | `[hint]` | `show`, `x`, `y`, `size`, `text` | dica inferior |
 | `[auth]` | `service`, `lockout_after`, `lockout_ms`, `max_length` | PAM e política de tentativas |
-| `[motion]` | `shake`, `shake_amp`, `shake_ms` | shake em senha errada |
+| `[motion]` | `shake`, `shake_amp`, `shake_ms`, `ambient`, `entrance_ms`, `fps` | shake em senha errada + animações procedurais WGSL a 60 FPS e transição de entrada |
 
 Posições são normalizadas `0.0..=1.0` (o `x,y` é o **centro** do elemento). Tamanhos
 são px lógicos na referência 1080p lógica: em 2560×1440 lógico tudo escala por

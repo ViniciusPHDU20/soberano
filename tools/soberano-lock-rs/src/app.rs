@@ -17,6 +17,7 @@ use smithay_client_toolkit::registry_handlers;
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
 };
+use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::session_lock::{
     SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
@@ -27,7 +28,7 @@ use std::ptr::NonNull;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 use wayland_client::globals::{GlobalList, registry_queue_init};
-use wayland_client::protocol::{wl_keyboard, wl_output, wl_seat, wl_surface};
+use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface};
 use wayland_client::{Connection, QueueHandle};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -57,6 +58,7 @@ pub struct LockApp {
     session_lock_state: SessionLockState,
     session_lock: Option<SessionLock>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
     outputs: Vec<OutputEntry>,
 
     theme: ResolvedTheme,
@@ -86,6 +88,12 @@ pub struct LockApp {
     was_entrance: bool,
     last_key_time: Option<Instant>,
     was_key_pulse: bool,
+    error_flash_start: Option<Instant>,
+    was_error_flash: bool,
+    typing_energy: f32,
+    mouse_uv: [f32; 2],
+    target_mouse_uv: [f32; 2],
+    last_tick: Instant,
     last_anim_frame: Instant,
 
     clock_str: String,
@@ -187,6 +195,7 @@ impl LockApp {
             session_lock_state,
             session_lock: None,
             keyboard: None,
+            pointer: None,
             outputs: Vec::new(),
             theme,
             gpu: None,
@@ -213,6 +222,12 @@ impl LockApp {
             was_entrance: has_entrance,
             last_key_time: None,
             was_key_pulse: false,
+            error_flash_start: None,
+            was_error_flash: false,
+            typing_energy: 0.0,
+            mouse_uv: [0.5, 0.5],
+            target_mouse_uv: [0.5, 0.5],
+            last_tick: Instant::now(),
             last_anim_frame: Instant::now(),
             clock_str: String::new(),
             date_str: String::new(),
@@ -303,8 +318,19 @@ impl LockApp {
 
     fn key_pulse_active(&self) -> bool {
         self.last_key_time
-            .map(|t| (t.elapsed().as_millis() as u64) < 220)
+            .map(|t| (t.elapsed().as_millis() as u64) < 320)
             .unwrap_or(false)
+    }
+
+    fn error_flash_active(&self) -> bool {
+        self.error_flash_start
+            .map(|t| (t.elapsed().as_millis() as u64) < 550)
+            .unwrap_or(false)
+    }
+
+    fn mouse_settling(&self) -> bool {
+        (self.target_mouse_uv[0] - self.mouse_uv[0]).abs() > 0.0008
+            || (self.target_mouse_uv[1] - self.mouse_uv[1]).abs() > 0.0008
     }
 
     fn ambient_running(&self) -> bool {
@@ -315,11 +341,18 @@ impl LockApp {
     fn next_timeout_ms(&self) -> u64 {
         if self.exit || self.needs_roundtrip_exit {
             1
-        } else if self.shake_active() || self.entrance_active() || self.key_pulse_active() {
+        } else if self.shake_active()
+            || self.entrance_active()
+            || self.key_pulse_active()
+            || self.error_flash_active()
+            || self.mouse_settling()
+            || self.typing_energy > 0.01
+            || self.checking
+        {
             16
         } else if self.ambient_running() {
             (1000 / self.theme.config.motion.fps.clamp(1, 60)) as u64
-        } else if self.checking || (self.video.is_some() && !self.video_failed) {
+        } else if self.video.is_some() && !self.video_failed {
             33
         } else {
             100
@@ -423,6 +456,39 @@ impl LockApp {
             self.dirty = true;
         }
 
+        // frame-rate-independent damping for pointer parallax & typing energy
+        let dt = self.last_tick.elapsed().as_secs_f32().clamp(0.0, 0.1);
+        self.last_tick = Instant::now();
+        if self.mouse_settling() {
+            let k = (1.0 - (-dt * 12.0).exp()).clamp(0.05, 1.0);
+            self.mouse_uv[0] += (self.target_mouse_uv[0] - self.mouse_uv[0]) * k;
+            self.mouse_uv[1] += (self.target_mouse_uv[1] - self.mouse_uv[1]) * k;
+            self.dirty = true;
+        }
+        if self.typing_energy > 0.005 {
+            self.typing_energy = (self.typing_energy * (-dt * 1.65).exp()).max(0.0);
+            if self.typing_energy <= 0.005 {
+                self.typing_energy = 0.0;
+            }
+            self.dirty = true;
+        }
+
+        // error shockwave flash
+        let err_flashing = self.error_flash_active();
+        if err_flashing {
+            self.dirty = true;
+            self.was_error_flash = true;
+        } else if self.was_error_flash {
+            self.was_error_flash = false;
+            self.error_flash_start = None;
+            self.dirty = true;
+        }
+
+        // PAM checking spinner wave
+        if self.checking {
+            self.dirty = true;
+        }
+
         // per-theme ambient GPU shader animation (capped to motion.fps)
         if self.ambient_running() {
             let interval = Duration::from_millis((1000 / self.theme.config.motion.fps.clamp(1, 60)) as u64);
@@ -453,6 +519,7 @@ impl LockApp {
                 log::warn!("PAM negou a tentativa ({reason})");
                 self.fail_count = self.fail_count.saturating_add(1);
                 self.failure = Failure::Denied;
+                self.error_flash_start = Some(Instant::now());
                 if self.theme.config.motion.shake {
                     self.shake_start = Some(Instant::now());
                 }
@@ -552,6 +619,7 @@ impl LockApp {
                 self.failure = Failure::None;
             }
             self.last_key_time = Some(Instant::now());
+            self.typing_energy = (self.typing_energy + 0.30).min(1.0);
             self.dirty = true;
         }
     }
@@ -602,6 +670,7 @@ impl LockApp {
                 self.failure = Failure::None;
             }
             self.last_key_time = Some(Instant::now());
+            self.typing_energy = (self.typing_energy + 0.42).min(1.0);
             self.dirty = true;
         }
     }
@@ -640,8 +709,15 @@ impl LockApp {
         let key_pulse = self
             .last_key_time
             .map(|t| {
-                let p = (t.elapsed().as_secs_f32() * 1000.0 / 220.0).clamp(0.0, 1.0);
-                1.0 - p
+                let p = (t.elapsed().as_secs_f32() * 1000.0 / 320.0).clamp(0.0, 1.0);
+                (1.0 - p).powi(2)
+            })
+            .unwrap_or(0.0);
+        let error_flash = self
+            .error_flash_start
+            .map(|t| {
+                let p = (t.elapsed().as_secs_f32() * 1000.0 / 550.0).clamp(0.0, 1.0);
+                (1.0 - p).powi(2)
             })
             .unwrap_or(0.0);
 
@@ -711,6 +787,11 @@ impl LockApp {
             time_sec,
             entrance,
             key_pulse,
+            typing_energy: self.typing_energy,
+            error_flash,
+            checking: self.checking,
+            pw_len: self.password.chars().count() as u32,
+            mouse_uv: self.mouse_uv,
         }
     }
 
@@ -978,6 +1059,15 @@ impl SeatHandler for LockApp {
                 Err(e) => log::error!("falha ao obter teclado: {e}"),
             }
         }
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            match self.seat_state.get_pointer(qh, &seat) {
+                Ok(ptr) => {
+                    log::info!("ponteiro vinculado (parallax + luz reativa)");
+                    self.pointer = Some(ptr);
+                }
+                Err(e) => log::warn!("falha ao obter ponteiro: {e}"),
+            }
+        }
     }
 
     fn remove_capability(
@@ -990,6 +1080,11 @@ impl SeatHandler for LockApp {
         if capability == Capability::Keyboard {
             if let Some(kb) = self.keyboard.take() {
                 kb.release();
+            }
+        }
+        if capability == Capability::Pointer {
+            if let Some(ptr) = self.pointer.take() {
+                ptr.release();
             }
         }
     }
@@ -1080,6 +1175,34 @@ impl KeyboardHandler for LockApp {
         if modifiers.caps_lock != self.caps_lock {
             self.caps_lock = modifiers.caps_lock;
             self.dirty = true;
+        }
+    }
+}
+
+impl PointerHandler for LockApp {
+    fn pointer_frame(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _pointer: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for ev in events {
+            if matches!(ev.kind, PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. }) {
+                if let Some((lw, lh)) = self
+                    .outputs
+                    .iter()
+                    .find(|o| o.lock_surface.wl_surface() == &ev.surface)
+                    .and_then(|o| o.logical_size)
+                {
+                    if lw > 0 && lh > 0 {
+                        let nx = (ev.position.0 as f32 / lw as f32).clamp(0.0, 1.0);
+                        let ny = (ev.position.1 as f32 / lh as f32).clamp(0.0, 1.0);
+                        self.target_mouse_uv = [nx, ny];
+                        self.dirty = true;
+                    }
+                }
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 # soberano-theme-rs
 
-Motor nativo em Rust (zero Python residente) responsável por aplicar os **23 bundles de temas oficiais**, os **26 presets de barra Wayle**, os **shaders GLSL 300 es adaptativos**, pacotes **externos declarativos (`theme.toml`)** e a **Loja GitHub** com verificação obrigatória de SHA-256 — além do estúdio visual GTK4 **Soberano Studio** (3 abas: `Temas`, `Barras`, `Loja · GitHub`), que adapta sua própria geometria, texturas e emblema ao tema ativo.
+Motor nativo em Rust (zero Python residente) responsável por aplicar os **23 bundles de temas oficiais**, os **26 presets de barra Wayle**, os **shaders GLSL 300 es adaptativos**, pacotes **externos declarativos (`theme.toml`)**, a **Loja GitHub** com verificação obrigatória de SHA-256 e a configuração cirúrgica do **Lockscreen Nativo (`~/.config/soberano-lock/config.toml`)** — além do estúdio visual GTK4 **Soberano Studio** (4 abas: `Temas`, `Barras`, `Bloqueio · 23`, `Loja`), que adapta sua própria geometria, texturas e emblema ao tema ativo.
 
 ## Comandos CLI
 
@@ -9,6 +9,8 @@ soberano-theme-rs                        # Abre o Soberano Studio (aba Temas)
 soberano-theme-rs <1..23 | nome>         # Aplica um dos 23 temas oficiais
 soberano-theme-rs ext:<slug>             # Aplica tema externo instalado da Loja
 soberano-theme-rs preset [1..26 | nome]  # Abre aba Barras ou aplica preset Wayle
+soberano-theme-rs lock                   # Abre o Soberano Studio na aba Bloqueio · 23
+soberano-theme-rs lock <auto|1..23|slug> # Define tema exclusivo do lockscreen (preserva [auth])
 soberano-theme-rs store                  # Abre o Soberano Studio na aba Loja · GitHub
 soberano-theme-rs store list             # Lista temas do catálogo remoto
 soberano-theme-rs store install <slug> [--apply]  # Baixa, valida SHA-256 e instala

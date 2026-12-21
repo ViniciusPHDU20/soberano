@@ -1,4 +1,5 @@
 mod engine;
+mod lock_cfg;
 mod preview;
 mod specs;
 mod store;
@@ -11,6 +12,9 @@ use std::process;
 use crate::engine::{
     apply_external_theme, apply_preset, apply_theme, dotfiles_dir, handle_animations_command,
     handle_scheme_command, handle_shader_command, restore_hud_companion,
+};
+use crate::lock_cfg::{
+    load_lock_settings, normalize_lock_theme_value, save_lock_settings, LOCK_PROFILES,
 };
 use crate::specs::{resolve_preset, resolve_theme, PRESETS, THEMES};
 use crate::store::{
@@ -29,6 +33,8 @@ fn print_help() {
            soberano-theme-rs <1..23 | nome | ext:slug> Aplica um tema oficial ou instalado da Loja\n\
            soberano-theme-rs preset                Abre o Soberano Studio (aba Barras Wayle)\n\
            soberano-theme-rs preset <1..26 | nome> Aplica um dos 26 presets de barra Wayle\n\
+           soberano-theme-rs lock                  Abre o Soberano Studio (aba Bloqueio · 23)\n\
+           soberano-theme-rs lock <auto|1..23|slug> Define o tema exclusivo da tela de bloqueio\n\
            soberano-theme-rs store                 Abre o Soberano Studio (aba Loja GitHub)\n\
            soberano-theme-rs store list            Lista os temas disponíveis no catálogo remoto\n\
            soberano-theme-rs store install <slug> [--apply] Baixa, valida SHA-256 e instala tema\n\
@@ -296,6 +302,46 @@ fn main() {
                     process::exit(code.into());
                 } else {
                     print_presets_list();
+                }
+                return;
+            }
+            "lock" | "--lock" | "bloqueio" => {
+                if let Some(sel) = args.get(1) {
+                    let mut cfg = load_lock_settings();
+                    cfg.theme = normalize_lock_theme_value(sel);
+                    match save_lock_settings(&cfg) {
+                        Ok(path) => {
+                            println!(
+                                "✓ Tela de bloqueio configurada para '{}' em {}",
+                                cfg.theme,
+                                path.display()
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("Erro ao salvar config da tela de bloqueio: {e}");
+                            process::exit(1);
+                        }
+                    }
+                } else if has_wayland() {
+                    let code = launch_picker(PickerTab::Lock);
+                    process::exit(code.into());
+                } else {
+                    let cfg = load_lock_settings();
+                    println!(
+                        "Tela de bloqueio atual: theme='{}' ambient={} fps={} mode='{}'",
+                        cfg.theme, cfg.ambient, cfg.fps, cfg.bg_mode
+                    );
+                    for lp in LOCK_PROFILES {
+                        let name = THEMES
+                            .iter()
+                            .find(|t| t.id == lp.id)
+                            .map(|t| t.name)
+                            .unwrap_or(lp.style);
+                        println!(
+                            "{:2} — {:20} [{:<19}] {} ({})",
+                            lp.id, name, lp.style, lp.architecture, lp.fx_badge
+                        );
+                    }
                 }
                 return;
             }
