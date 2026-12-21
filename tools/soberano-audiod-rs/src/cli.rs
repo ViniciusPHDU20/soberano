@@ -677,12 +677,14 @@ pub fn print_status_human(v: &Value) {
     } else {
         ""
     };
-    println!(
-        "Cena ativa: {} ({}){}",
-        s(v, "/active_scene"),
-        s(v, "/scene_name"),
-        dirty
-    );
+    let active_id = s(v, "/active_scene");
+    let scene_name = s(v, "/scene_name");
+    let scene_display = if scene_name.is_empty() {
+        active_id
+    } else {
+        scene_name
+    };
+    println!("Cena ativa: {scene_display}{dirty}");
     let sink = v.get("default_sink");
     let sink_str = match sink {
         Some(x) if !x.is_null() => format!(
@@ -734,7 +736,7 @@ pub fn print_status_human(v: &Value) {
             }
         );
     }
-    println!("Apps:");
+    println!("Aplicativos:");
     let apps = v
         .get("apps")
         .and_then(|c| c.as_array())

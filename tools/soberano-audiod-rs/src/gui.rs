@@ -44,10 +44,13 @@ struct AppRow {
 struct GuiState {
     socket: PathBuf,
     ui_tx: std_mpsc::Sender<UiMsg>,
+    known_channels: Rc<RefCell<Vec<String>>>,
+    known_scenes: Rc<RefCell<Vec<String>>>,
     updating: Rc<Cell<bool>>,
     refresh_scheduled: Rc<Cell<bool>>,
     status_label: Label,
     status_dot: Label,
+    start_btn: Button,
     default_sink_box: GtkBox,
     default_sink_dd: DropDown,
     scene_box: GtkBox,
@@ -116,8 +119,23 @@ window.audio-window {{
     border-radius: {card_radius}px;
     padding: 8px 10px;
 }}
+.audio-card-active {{
+    border-color: alpha(@accent_color, 0.55);
+}}
+.audio-badge {{
+    font-size: 10px;
+    font-weight: 800;
+    color: @accent_fg_color;
+    background-color: @accent_color;
+    border-radius: 999px;
+    padding: 1px 8px;
+    letter-spacing: 0.04em;
+}}
+.audio-warn {{
+    color: #e5a50a;
+}}
 .audio-name {{
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 700;
     color: @window_fg_color;
 }}
@@ -151,6 +169,17 @@ button.audio-btn:hover {{
 button.audio-btn:checked {{
     background-image: none;
     background-color: @accent_color;
+    color: @accent_fg_color;
+}}
+button.audio-btn-primary {{
+    background-image: none;
+    background-color: @accent_color;
+    color: @accent_fg_color;
+    border-color: @accent_color;
+}}
+button.audio-btn-primary:hover {{
+    background-image: none;
+    background-color: alpha(@accent_color, 0.85);
     color: @accent_fg_color;
 }}
 scale trough {{
@@ -267,6 +296,128 @@ fn sig_of(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
+/// Human-friendly sink label derived from the node description instead of the raw
+/// `alsa_output.*` node name. Falls back to the node name when the description is empty.
+fn friendly_sink_label(name: &str, desc: &str) -> String {
+    let n_low = name.to_ascii_lowercase();
+    let d_low = desc.to_ascii_lowercase();
+    if d_low.contains("hdmi") || n_low.contains("hdmi") {
+        let monitor = desc
+            .rfind('[')
+            .and_then(|i| desc[i + 1..].find(']').map(|j| desc[i + 1..i + 1 + j].trim()))
+            .filter(|s| !s.is_empty());
+        let chip = desc
+            .split_whitespace()
+            .next()
+            .filter(|w| {
+                w.chars().any(|c| c.is_ascii_digit())
+                    && w.chars().any(|c| c.is_ascii_uppercase())
+            })
+            .filter(|w| !w.eq_ignore_ascii_case("hdmi"));
+        return match (monitor, chip) {
+            (Some(m), Some(c)) => format!("HDMI · {m} ({c})"),
+            (Some(m), None) => format!("HDMI · {m}"),
+            (None, Some(c)) => format!("HDMI · {c}"),
+            (None, None) => "HDMI".to_string(),
+        };
+    }
+    let mut clean = desc.trim();
+    for marker in [
+        " Estéreo",
+        " Stereo",
+        " 7.1",
+        " Surround",
+        " Digital",
+        " Analógico",
+        " Analog",
+    ] {
+        if let Some(pos) = clean.find(marker) {
+            clean = &clean[..pos];
+        }
+    }
+    let mut label = clean.trim().to_string();
+    if label.is_empty() {
+        label = name.to_string();
+    }
+    if n_low.contains("usb-") && !label.to_ascii_lowercase().contains("usb") {
+        label.push_str(" · USB");
+    } else if n_low.contains("bluez") && !label.to_ascii_lowercase().contains("bluetooth") {
+        label.push_str(" · Bluetooth");
+    }
+    label
+}
+
+fn sink_label_for(sinks: &[(String, String)], node_name: &str) -> String {
+    sinks
+        .iter()
+        .find(|(n, _)| n == node_name)
+        .map(|(n, d)| friendly_sink_label(n, d))
+        .unwrap_or_else(|| node_name.to_string())
+}
+
+/// ASCII slug for channel/scene ids, derived from a display name (accents folded).
+fn slugify(input: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in input.chars() {
+        let mapped = match ch {
+            'a'..='z' | '0'..='9' => Some(ch),
+            'A'..='Z' => Some(ch.to_ascii_lowercase()),
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => Some('a'),
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => Some('e'),
+            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => Some('i'),
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => Some('o'),
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => Some('u'),
+            'ç' | 'Ç' => Some('c'),
+            'ñ' | 'Ñ' => Some('n'),
+            _ => None,
+        };
+        match mapped {
+            Some(c) => {
+                out.push(c);
+                last_dash = false;
+            }
+            None if !out.is_empty() && !last_dash => {
+                out.push('-');
+                last_dash = true;
+            }
+            None => {}
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.len() > 32 {
+        out.truncate(32);
+        while out.ends_with('-') {
+            out.pop();
+        }
+    }
+    if out.is_empty() {
+        "canal".to_string()
+    } else {
+        out
+    }
+}
+
+fn unique_slug(base: &str, existing: &[String]) -> String {
+    if !existing.iter().any(|id| id == base) {
+        return base.to_string();
+    }
+    let mut n = 2;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if !existing.iter().any(|id| id == &candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn plural_count(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 fn dropdown_from_labels(labels: &[String], selected: Option<u32>) -> DropDown {
     let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
     let dd = DropDown::from_strings(&refs);
@@ -292,7 +443,7 @@ fn rebuild_header(
     let mut sink_names: Vec<String> = Vec::new();
     for (name, desc) in sinks {
         sink_names.push(name.clone());
-        sink_labels.push(format!("{desc} — {name}"));
+        sink_labels.push(friendly_sink_label(name, desc));
     }
     if sink_labels.is_empty() {
         sink_labels.push("(nenhuma saída)".to_string());
@@ -301,7 +452,7 @@ fn rebuild_header(
         .and_then(|n| sink_names.iter().position(|x| x == n))
         .map(|i| i as u32);
     let dd_sink = dropdown_from_labels(&sink_labels, selected_sink);
-    dd_sink.set_tooltip_text(Some("Saída padrão (sink físico)"));
+    dd_sink.set_tooltip_text(Some("Saída padrão do sistema"));
     {
         let updating = updating.clone();
         let socket = socket.clone();
@@ -330,7 +481,11 @@ fn rebuild_header(
     let mut scene_ids: Vec<String> = Vec::new();
     for (id, name) in scenes {
         scene_ids.push(id.clone());
-        scene_labels.push(format!("{name} ({id})"));
+        scene_labels.push(if name.trim().is_empty() {
+            id.clone()
+        } else {
+            name.clone()
+        });
     }
     if scene_labels.is_empty() {
         scene_labels.push("(nenhuma cena)".to_string());
@@ -377,16 +532,16 @@ fn rebuild_channels(
     st.channel_rows.clear();
 
     let mut target_names: Vec<String> = vec!["auto".to_string()];
-    let mut target_labels: Vec<String> = vec!["auto (sink padrão atual)".to_string()];
+    let mut target_labels: Vec<String> = vec!["Automático".to_string()];
     for (name, desc) in sinks {
         target_names.push(name.clone());
-        target_labels.push(format!("{desc} — {name}"));
+        target_labels.push(friendly_sink_label(name, desc));
     }
 
     let list = channels.as_array().cloned().unwrap_or_default();
     if list.is_empty() {
         let empty = Label::new(Some(
-            "Nenhum canal nesta cena. Crie um abaixo (ex.: id `midia`, nome `Mídia`).",
+            "Nenhum canal virtual nesta cena. Crie um abaixo para separar o áudio por aplicativo.",
         ));
         empty.set_xalign(0.0);
         empty.add_css_class("audio-meta");
@@ -397,6 +552,11 @@ fn rebuild_channels(
     for c in &list {
         let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let display_name = if name.trim().is_empty() {
+            id.clone()
+        } else {
+            name.clone()
+        };
         let target = c.get("target").and_then(|v| v.as_str()).unwrap_or("auto").to_string();
         let resolved = c.get("resolved_target").and_then(|v| v.as_str());
         let routed = c.get("routed").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -404,34 +564,89 @@ fn rebuild_channels(
         let mute = c.get("mute").and_then(|v| v.as_bool()).unwrap_or(false);
         let node_id = c.get("node_id").and_then(|v| v.as_u64());
 
-        let card = GtkBox::new(Orientation::Horizontal, 10);
+        let card = GtkBox::new(Orientation::Vertical, 6);
         card.add_css_class("audio-card");
+        card.set_tooltip_text(Some(&format!(
+            "ID: {id}\nNó: {}\nDestino: {target}\nResolvido: {}",
+            node_id.map(|n| n.to_string()).unwrap_or_else(|| "—".to_string()),
+            resolved.unwrap_or("—"),
+        )));
 
+        let top = GtkBox::new(Orientation::Horizontal, 8);
         let info = GtkBox::new(Orientation::Vertical, 1);
-        info.set_width_request(190);
-        let title = Label::new(Some(&name));
+        info.set_hexpand(true);
+        let title = Label::new(Some(&display_name));
         title.set_xalign(0.0);
         title.add_css_class("audio-name");
-        let meta_text = match (resolved, routed) {
-            (Some(r), true) => format!(
-                "{id} · nó {} → {r}",
-                node_id.map(|n| n.to_string()).unwrap_or_else(|| "—".to_string())
-            ),
-            (Some(r), false) => format!("{id} · SEM ROTA → {r}"),
-            (None, _) => format!("{id} · sem sink alvo"),
+        title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        title.set_max_width_chars(28);
+        let resolved_label = resolved.map(|r| sink_label_for(sinks, r));
+        let (meta_text, meta_warn) = match (&resolved_label, routed) {
+            (Some(label), true) => (format!("Canal virtual · Saída: {label}"), false),
+            (Some(label), false) => (format!("Canal virtual · Sem rota para {label}"), true),
+            (None, _) => ("Canal virtual · Sem saída disponível".to_string(), true),
         };
         let meta = Label::new(Some(&meta_text));
         meta.set_xalign(0.0);
         meta.add_css_class("audio-meta");
+        if meta_warn {
+            meta.add_css_class("audio-warn");
+        }
         meta.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        meta.set_max_width_chars(40);
         info.append(&title);
         info.append(&meta);
-        card.append(&info);
+        top.append(&info);
 
+        let target_idx = target_names.iter().position(|n| n == &target).unwrap_or(0) as u32;
+        let target_dd = dropdown_from_labels(&target_labels, Some(target_idx));
+        target_dd.set_tooltip_text(Some("Saída do canal (Automático segue a saída padrão)"));
+        {
+            let updating = updating.clone();
+            let socket = socket.clone();
+            let ui_tx = ui_tx.clone();
+            let id = id.clone();
+            let names = target_names.clone();
+            target_dd.connect_selected_notify(move |dd| {
+                if updating.get() {
+                    return;
+                }
+                if let Some(target) = names.get(dd.selected() as usize) {
+                    spawn_rpc(
+                        socket.clone(),
+                        "channel.set_target",
+                        json!({ "id": id, "target": target }),
+                        ui_tx.clone(),
+                    );
+                }
+            });
+        }
+        top.append(&target_dd);
+
+        let remove_btn = Button::with_label("×");
+        remove_btn.add_css_class("audio-btn");
+        remove_btn.set_tooltip_text(Some("Remover canal"));
+        {
+            let socket = socket.clone();
+            let ui_tx = ui_tx.clone();
+            let id = id.clone();
+            remove_btn.connect_clicked(move |_| {
+                spawn_rpc(
+                    socket.clone(),
+                    "channel.remove",
+                    json!({ "id": id }),
+                    ui_tx.clone(),
+                );
+            });
+        }
+        top.append(&remove_btn);
+        card.append(&top);
+
+        let bottom = GtkBox::new(Orientation::Horizontal, 8);
         let scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
         scale.set_draw_value(false);
         scale.set_hexpand(true);
-        scale.set_size_request(220, -1);
+        scale.set_size_request(140, -1);
         scale.set_value(volume_pct);
         scale.set_tooltip_text(Some("Volume do canal (0–150%)"));
         let value_label = Label::new(Some(&format!("{volume_pct:.0}%")));
@@ -458,13 +673,13 @@ fn rebuild_channels(
                 );
             });
         }
-        card.append(&scale);
-        card.append(&value_label);
+        bottom.append(&scale);
+        bottom.append(&value_label);
 
-        let mute_btn = ToggleButton::with_label("M");
+        let mute_btn = ToggleButton::with_label("Mudo");
         mute_btn.add_css_class("audio-btn");
         mute_btn.set_active(mute);
-        mute_btn.set_tooltip_text(Some("Mudo do canal"));
+        mute_btn.set_tooltip_text(Some("Silenciar canal"));
         {
             let updating = updating.clone();
             let socket = socket.clone();
@@ -482,50 +697,8 @@ fn rebuild_channels(
                 );
             });
         }
-        card.append(&mute_btn);
-
-        let target_idx = target_names.iter().position(|n| n == &target).unwrap_or(0) as u32;
-        let target_dd = dropdown_from_labels(&target_labels, Some(target_idx));
-        target_dd.set_tooltip_text(Some("Sink de destino do canal"));
-        {
-            let updating = updating.clone();
-            let socket = socket.clone();
-            let ui_tx = ui_tx.clone();
-            let id = id.clone();
-            let names = target_names.clone();
-            target_dd.connect_selected_notify(move |dd| {
-                if updating.get() {
-                    return;
-                }
-                if let Some(target) = names.get(dd.selected() as usize) {
-                    spawn_rpc(
-                        socket.clone(),
-                        "channel.set_target",
-                        json!({ "id": id, "target": target }),
-                        ui_tx.clone(),
-                    );
-                }
-            });
-        }
-        card.append(&target_dd);
-
-        let remove_btn = Button::with_label("×");
-        remove_btn.add_css_class("audio-btn");
-        remove_btn.set_tooltip_text(Some("Remover canal"));
-        {
-            let socket = socket.clone();
-            let ui_tx = ui_tx.clone();
-            let id = id.clone();
-            remove_btn.connect_clicked(move |_| {
-                spawn_rpc(
-                    socket.clone(),
-                    "channel.remove",
-                    json!({ "id": id }),
-                    ui_tx.clone(),
-                );
-            });
-        }
-        card.append(&remove_btn);
+        bottom.append(&mute_btn);
+        card.append(&bottom);
 
         st.channels_box.append(&card);
         st.channel_rows.push(ChannelRow {
@@ -550,7 +723,7 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
         .cloned()
         .unwrap_or_default();
     if list.is_empty() {
-        let empty = Label::new(Some("Nenhum aplicativo tocando ou gravando agora."));
+        let empty = Label::new(Some("Nenhum aplicativo reproduzindo ou gravando áudio agora."));
         empty.set_xalign(0.0);
         empty.add_css_class("audio-meta");
         st.apps_box.append(&empty);
@@ -558,10 +731,14 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
     }
 
     let mut channel_ids: Vec<String> = vec![String::new()];
-    let mut channel_labels: Vec<String> = vec!["Padrão (sem canal)".to_string()];
+    let mut channel_labels: Vec<String> = vec!["Sem canal (saída padrão)".to_string()];
     for (id, name) in channels {
         channel_ids.push(id.clone());
-        channel_labels.push(format!("{name} ({id})"));
+        channel_labels.push(if name.trim().is_empty() {
+            id.clone()
+        } else {
+            name.clone()
+        });
     }
 
     for a in &list {
@@ -570,8 +747,22 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
             .get("app_name")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("(sem nome)");
-        let binary = a.get("binary").and_then(|v| v.as_str()).unwrap_or("—");
+            .or_else(|| {
+                a.get("media_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                a.get("binary")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("Aplicativo sem nome");
+        let binary = a
+            .get("binary")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("—");
         let is_input = a.get("is_input").and_then(|v| v.as_bool()).unwrap_or(false);
         let current_channel = a.get("channel").and_then(|v| v.as_str());
         let volume_pct = a.get("volume_percent").and_then(|v| v.as_f64()).unwrap_or(100.0);
@@ -579,19 +770,26 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
 
         let card = GtkBox::new(Orientation::Horizontal, 10);
         card.add_css_class("audio-card");
+        card.set_tooltip_text(Some(&format!(
+            "Fluxo {stream_id} · binário: {binary}"
+        )));
 
         let info = GtkBox::new(Orientation::Vertical, 1);
-        info.set_width_request(190);
+        info.set_size_request(210, -1);
         let title = Label::new(Some(app_name));
         title.set_xalign(0.0);
         title.add_css_class("audio-name");
-        let meta = Label::new(Some(&format!(
-            "stream {stream_id} · {binary}{}",
-            if is_input { " · entrada" } else { "" }
-        )));
+        title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        title.set_max_width_chars(28);
+        let meta = Label::new(Some(if is_input {
+            "Captura de áudio"
+        } else {
+            "Reprodução de áudio"
+        }));
         meta.set_xalign(0.0);
         meta.add_css_class("audio-meta");
         meta.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        meta.set_max_width_chars(34);
         info.append(&title);
         info.append(&meta);
         card.append(&info);
@@ -599,7 +797,7 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
         let scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
         scale.set_draw_value(false);
         scale.set_hexpand(true);
-        scale.set_size_request(200, -1);
+        scale.set_size_request(140, -1);
         scale.set_value(volume_pct);
         scale.set_tooltip_text(Some("Volume do aplicativo"));
         let value_label = Label::new(Some(&format!("{volume_pct:.0}%")));
@@ -628,10 +826,10 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
         card.append(&scale);
         card.append(&value_label);
 
-        let mute_btn = ToggleButton::with_label("M");
+        let mute_btn = ToggleButton::with_label("Mudo");
         mute_btn.add_css_class("audio-btn");
         mute_btn.set_active(mute);
-        mute_btn.set_tooltip_text(Some("Mudo do aplicativo"));
+        mute_btn.set_tooltip_text(Some("Silenciar aplicativo"));
         {
             let updating = updating.clone();
             let socket = socket.clone();
@@ -712,9 +910,22 @@ fn rebuild_scenes(st: &mut GuiState, scenes: &Value) {
         .filter_map(|s| s.get("id").and_then(|v| v.as_str()).map(|x| x.to_string()))
         .collect();
 
+    if list.is_empty() {
+        let empty = Label::new(Some("Nenhuma cena salva."));
+        empty.set_xalign(0.0);
+        empty.add_css_class("audio-meta");
+        st.scenes_box.append(&empty);
+        return;
+    }
+
     for s in &list {
         let id = s.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let display_name = if name.trim().is_empty() {
+            id.clone()
+        } else {
+            name.clone()
+        };
         let active = s.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
         let channels = s.get("channels").and_then(|v| v.as_u64()).unwrap_or(0);
         let apps = s.get("apps").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -722,17 +933,27 @@ fn rebuild_scenes(st: &mut GuiState, scenes: &Value) {
             .get("default_sink_mode")
             .and_then(|v| v.as_str())
             .unwrap_or("hardware");
+        let mode_label = if mode == "channel" {
+            "Saída padrão: canal virtual"
+        } else {
+            "Saída padrão: dispositivo físico"
+        };
 
         let card = GtkBox::new(Orientation::Horizontal, 10);
         card.add_css_class("audio-card");
+        if active {
+            card.add_css_class("audio-card-active");
+        }
+        card.set_tooltip_text(Some(&format!("ID: {id}")));
         let info = GtkBox::new(Orientation::Vertical, 1);
         info.set_hexpand(true);
-        let title = Label::new(Some(&name));
+        let title = Label::new(Some(&display_name));
         title.set_xalign(0.0);
         title.add_css_class("audio-name");
         let meta = Label::new(Some(&format!(
-            "{id} · {channels} canal(is) · {apps} regra(s) · modo {mode}{}",
-            if active { " · ATIVA" } else { "" }
+            "{} · {} · {mode_label}",
+            plural_count(channels, "canal", "canais"),
+            plural_count(apps, "regra", "regras"),
         )));
         meta.set_xalign(0.0);
         meta.add_css_class("audio-meta");
@@ -740,9 +961,16 @@ fn rebuild_scenes(st: &mut GuiState, scenes: &Value) {
         info.append(&meta);
         card.append(&info);
 
+        if active {
+            let badge = Label::new(Some("ATIVA"));
+            badge.add_css_class("audio-badge");
+            card.append(&badge);
+        }
+
         if !active {
             let load_btn = Button::with_label("Carregar");
             load_btn.add_css_class("audio-btn");
+            load_btn.add_css_class("audio-btn-primary");
             {
                 let socket = socket.clone();
                 let ui_tx = ui_tx.clone();
@@ -765,19 +993,15 @@ fn rebuild_scenes(st: &mut GuiState, scenes: &Value) {
             let socket = socket.clone();
             let ui_tx = ui_tx.clone();
             let id = id.clone();
+            let display_name = display_name.clone();
             let all_ids = all_ids.clone();
             dup_btn.connect_clicked(move |_| {
-                let base = format!("{id}-copy");
-                let mut new_id = base.clone();
-                let mut n = 2;
-                while all_ids.contains(&new_id) {
-                    new_id = format!("{base}-{n}");
-                    n += 1;
-                }
+                let new_id = unique_slug(&format!("{id}-copy"), &all_ids);
+                let new_name = format!("{display_name} (cópia)");
                 spawn_rpc(
                     socket.clone(),
                     "scene.duplicate",
-                    json!({ "id": id, "new_id": new_id, "name": new_id }),
+                    json!({ "id": id, "new_id": new_id, "name": new_name }),
                     ui_tx.clone(),
                 );
             });
@@ -912,11 +1136,16 @@ fn apply_data(state: &Rc<RefCell<GuiState>>, status: Value, devices: Value, stre
         .unwrap_or("?")
         .to_string();
     let scene_name = status.get("scene_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let scene_display = if scene_name.trim().is_empty() {
+        active_scene.clone()
+    } else {
+        scene_name.clone()
+    };
     let dirty = status.get("scene_dirty").and_then(|v| v.as_bool()).unwrap_or(false);
 
     let status_line = format!(
-        "PipeWire {pw_version} · cena {scene_name} ({active_scene}){}",
-        if dirty { " · alterações não salvas" } else { "" }
+        "PipeWire {pw_version} · Cena: {scene_display}{}",
+        if dirty { " · Alterações não salvas" } else { "" }
     );
     let header_sig = format!(
         "{}|{}|{}|{}|{}",
@@ -960,11 +1189,20 @@ fn apply_data(state: &Rc<RefCell<GuiState>>, status: Value, devices: Value, stre
     };
     let scenes_sig = sig_of(&scenes);
 
+    let channel_ids_now: Vec<String> = channels_for_apps.iter().map(|(id, _)| id.clone()).collect();
+    let scene_ids_now: Vec<String> = scene_list.iter().map(|(id, _)| id.clone()).collect();
+
     let mut st = state.borrow_mut();
     st.updating.set(true);
     st.status_dot.set_text("●");
     st.status_dot.remove_css_class("audio-dot-offline");
+    st.start_btn.set_visible(false);
     st.status_label.set_text(&status_line);
+    st.status_label.set_tooltip_text(Some(&format!(
+        "Cena ativa: {scene_display} ({active_scene})"
+    )));
+    *st.known_channels.borrow_mut() = channel_ids_now;
+    *st.known_scenes.borrow_mut() = scene_ids_now;
     st.updating.set(false);
 
     let rebuild_header_needed = st.header_sig != header_sig;
@@ -1006,9 +1244,13 @@ fn apply_offline(state: &Rc<RefCell<GuiState>>, err: &str) {
     let st = state.borrow();
     st.status_dot.set_text("○");
     st.status_dot.add_css_class("audio-dot-offline");
+    st.start_btn.set_visible(true);
     st.status_label.set_text(
-        "daemon offline — inicie com `systemctl --user start soberano-audiod` ou pelo botão Iniciar",
+        "Daemon offline — inicie o serviço para controlar o áudio.",
     );
+    st.status_label.set_tooltip_text(Some(
+        "systemctl --user start soberano-audiod.service",
+    ));
     eprintln!("soberano-audio: {err}");
 }
 
@@ -1079,7 +1321,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
     title.add_css_class("audio-title");
     title_row.append(&status_dot);
     title_row.append(&title);
-    let status_label = Label::new(Some("conectando ao daemon..."));
+    let status_label = Label::new(Some("Conectando ao serviço…"));
     status_label.set_xalign(0.0);
     status_label.add_css_class("audio-sub");
     title_box.append(&title_row);
@@ -1104,11 +1346,13 @@ fn build_ui(app: &Application, socket: PathBuf) {
 
     let save_btn = Button::with_label("Salvar cena");
     save_btn.add_css_class("audio-btn");
+    save_btn.add_css_class("audio-btn-primary");
     header.append(&save_btn);
 
-    let start_btn = Button::with_label("Iniciar daemon");
+    let start_btn = Button::with_label("Iniciar serviço");
     start_btn.add_css_class("audio-btn");
     start_btn.set_tooltip_text(Some("systemctl --user start soberano-audiod.service"));
+    start_btn.set_visible(false);
     header.append(&start_btn);
 
     shell.append(&header);
@@ -1132,7 +1376,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
     output_page.set_margin_start(2);
     output_page.set_margin_end(2);
 
-    let ch_title = Label::new(Some("CANAIS DE SAÍDA"));
+    let ch_title = Label::new(Some("CANAIS"));
     ch_title.set_xalign(0.0);
     ch_title.add_css_class("audio-section-title");
     output_page.append(&ch_title);
@@ -1140,15 +1384,12 @@ fn build_ui(app: &Application, socket: PathBuf) {
     output_page.append(&channels_box);
 
     let create_row = GtkBox::new(Orientation::Horizontal, 6);
-    let id_entry = Entry::new();
-    id_entry.set_placeholder_text(Some("id do canal (ex.: midia)"));
-    id_entry.set_width_chars(16);
     let name_entry = Entry::new();
-    name_entry.set_placeholder_text(Some("nome (ex.: Mídia)"));
-    name_entry.set_width_chars(16);
-    let create_btn = Button::with_label("+ Canal");
+    name_entry.set_placeholder_text(Some("Nome do canal (ex.: Jogos, Música, Voz)"));
+    name_entry.set_width_chars(32);
+    name_entry.set_hexpand(true);
+    let create_btn = Button::with_label("Criar canal");
     create_btn.add_css_class("audio-btn");
-    create_row.append(&id_entry);
     create_row.append(&name_entry);
     create_row.append(&create_btn);
     output_page.append(&create_row);
@@ -1161,7 +1402,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
     output_page.append(&apps_box);
 
     output_scroll.set_child(Some(&output_page));
-    notebook.append_page(&output_scroll, Some(&Label::new(Some("Saída"))));
+    notebook.append_page(&output_scroll, Some(&Label::new(Some("Mixer"))));
 
     // Scenes page
     let scenes_scroll = ScrolledWindow::builder()
@@ -1181,9 +1422,10 @@ fn build_ui(app: &Application, socket: PathBuf) {
     scenes_page.append(&scenes_title);
     let save_as_row = GtkBox::new(Orientation::Horizontal, 6);
     let new_scene_entry = Entry::new();
-    new_scene_entry.set_placeholder_text(Some("id-da-nova-cena (ex.: jogos)"));
-    new_scene_entry.set_width_chars(24);
-    let save_as_btn = Button::with_label("Salvar cena atual como…");
+    new_scene_entry.set_placeholder_text(Some("Nome da nova cena (ex.: Jogos, Trabalho)"));
+    new_scene_entry.set_width_chars(32);
+    new_scene_entry.set_hexpand(true);
+    let save_as_btn = Button::with_label("Salvar como nova cena");
     save_as_btn.add_css_class("audio-btn");
     save_as_row.append(&new_scene_entry);
     save_as_row.append(&save_as_btn);
@@ -1194,14 +1436,19 @@ fn build_ui(app: &Application, socket: PathBuf) {
     notebook.append_page(&scenes_scroll, Some(&Label::new(Some("Cenas"))));
 
     let (ui_tx, ui_rx) = std_mpsc::channel::<UiMsg>();
+    let known_channels: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let known_scenes: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
 
     let state = Rc::new(RefCell::new(GuiState {
         socket: socket.clone(),
         ui_tx: ui_tx.clone(),
+        known_channels: known_channels.clone(),
+        known_scenes: known_scenes.clone(),
         updating: Rc::new(Cell::new(false)),
         refresh_scheduled: Rc::new(Cell::new(false)),
         status_label: status_label.clone(),
         status_dot: status_dot.clone(),
+        start_btn: start_btn.clone(),
         default_sink_box,
         default_sink_dd: placeholder_sink,
         scene_box,
@@ -1242,37 +1489,39 @@ fn build_ui(app: &Application, socket: PathBuf) {
     {
         let socket = socket.clone();
         let ui_tx = ui_tx.clone();
-        let id_entry = id_entry.clone();
         let name_entry = name_entry.clone();
+        let known_channels = known_channels.clone();
         create_btn.connect_clicked(move |_| {
-            let id = id_entry.text().trim().to_string();
-            if id.is_empty() {
+            let name = name_entry.text().trim().to_string();
+            if name.is_empty() {
                 return;
             }
-            let name = name_entry.text().trim().to_string();
-            let mut params = json!({ "id": id });
-            if !name.is_empty() {
-                params["name"] = json!(name);
-            }
-            id_entry.set_text("");
+            let id = unique_slug(&slugify(&name), &known_channels.borrow());
             name_entry.set_text("");
-            spawn_rpc(socket.clone(), "channel.create", params, ui_tx.clone());
+            spawn_rpc(
+                socket.clone(),
+                "channel.create",
+                json!({ "id": id, "name": name }),
+                ui_tx.clone(),
+            );
         });
     }
     {
         let socket = socket.clone();
         let ui_tx = ui_tx.clone();
         let new_scene_entry = new_scene_entry.clone();
+        let known_scenes = known_scenes.clone();
         save_as_btn.connect_clicked(move |_| {
-            let id = new_scene_entry.text().trim().to_string();
-            if id.is_empty() {
+            let name = new_scene_entry.text().trim().to_string();
+            if name.is_empty() {
                 return;
             }
+            let id = unique_slug(&slugify(&name), &known_scenes.borrow());
             new_scene_entry.set_text("");
             spawn_rpc(
                 socket.clone(),
                 "scene.save",
-                json!({ "id": id, "name": id }),
+                json!({ "id": id, "name": name }),
                 ui_tx.clone(),
             );
         });
@@ -1315,4 +1564,44 @@ pub fn run(socket: PathBuf) -> anyhow::Result<()> {
     // reject them as unknown options.
     app.run_with_args::<&str>(&[]);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugify_folds_accents_and_punctuation() {
+        assert_eq!(slugify("Música"), "musica");
+        assert_eq!(slugify("Jogos & Voz"), "jogos-voz");
+        assert_eq!(slugify("  "), "canal");
+        assert_eq!(
+            unique_slug("jogos", &["jogos".to_string(), "jogos-2".to_string()]),
+            "jogos-3"
+        );
+    }
+
+    #[test]
+    fn friendly_sink_labels_are_readable() {
+        assert_eq!(
+            friendly_sink_label(
+                "alsa_output.pci-0000_01_00.1.hdmi-stereo",
+                "GA104 High Definition Audio Controller Estéreo digital (HDMI) [VG270]",
+            ),
+            "HDMI · VG270 (GA104)"
+        );
+        assert_eq!(
+            friendly_sink_label(
+                "alsa_output.usb-3142_fifine_Microphone-00.analog-stereo",
+                "fifine Microphone Estéreo analógico",
+            ),
+            "fifine Microphone · USB"
+        );
+    }
+
+    #[test]
+    fn plural_count_handles_singular_and_plural() {
+        assert_eq!(plural_count(1, "canal", "canais"), "1 canal");
+        assert_eq!(plural_count(2, "canal", "canais"), "2 canais");
+    }
 }

@@ -9,8 +9,9 @@ default_sink_mode = "hardware"
 default_channel = "mix"
 
 [[channels]]
+# `mix` é o id técnico (mantido por compatibilidade); o nome exibido é "Principal".
 id = "mix"
-name = "Mix"
+name = "Principal"
 target = "auto"
 volume = 1.0
 mute = false

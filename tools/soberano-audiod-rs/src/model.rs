@@ -146,7 +146,9 @@ pub fn builtin_default_scene() -> Scene {
         default_channel: Some("mix".to_string()),
         channels: vec![ChannelConfig {
             id: "mix".to_string(),
-            name: "Mix".to_string(),
+            // `mix` is kept as the technical id for compatibility with existing scenes,
+            // state and app rules; the user-facing name is "Principal".
+            name: "Principal".to_string(),
             target: "auto".to_string(),
             volume: 1.0,
             mute: false,
