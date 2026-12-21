@@ -519,10 +519,19 @@ impl SharedState {
     }
 }
 
+/// WirePlumber's stream-restore keys mute/volume by `application.name`. With the generic
+/// name `pw-play`, muting any transient playback in a mixer permanently silenced every
+/// theme sound, and the restored channel volume also scaled the `--volume` from
+/// sound.conf. A dedicated name plus `state.restore-props=false` opts out of stream-restore
+/// (see `/usr/share/wireplumber/scripts/node/state-stream.lua`), so each sound starts
+/// unmuted and the configured volume always wins.
+const PW_PLAY_PROPS: &str =
+    r#"{"application.name":"soberano-soundd","state.restore-props":"false"}"#;
+
 fn play_audio_file(sound: &str, vol_str: &str, volume: f32) {
     // Fast path: pw-play --volume
     if let Ok(st) = Command::new("pw-play")
-        .args(["--volume", vol_str, sound])
+        .args(["-P", PW_PLAY_PROPS, "--volume", vol_str, sound])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -532,7 +541,7 @@ fn play_audio_file(sound: &str, vol_str: &str, volume: f32) {
         }
         // Retry pw-play without --volume if older version rejects the flag
         if let Ok(st2) = Command::new("pw-play")
-            .arg(sound)
+            .args(["-P", PW_PLAY_PROPS, sound])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
