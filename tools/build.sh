@@ -131,6 +131,12 @@ crate_needs_build() {
     elif is_binary_broken "$bin_path"; then
         return 0
     fi
+    # *soberano-audiod-rs ships two binaries: the GTK GUI/CLI (`soberano-audiod-rs`) and
+    #  the headless daemon (`soberano-audiod`, built --no-default-features). Rebuild when
+    #  either output is missing.*
+    if [ "$crate" = "soberano-audiod-rs" ] && [ ! -x "$DOTFILES_DIR/scripts/soberano-audiod" ]; then
+        return 0
+    fi
     # In --if-broken mode (used by install.sh --binary), trust healthy precompiled binaries
     # even if git checkout wrote tools/*/src milliseconds after scripts/*-rs.
     if [ "$IF_BROKEN" = true ]; then
@@ -173,7 +179,9 @@ link_crate_binaries() {
     elif [ "$crate" = "soberano-lock-rs" ]; then
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-lock"
     elif [ "$crate" = "soberano-audiod-rs" ]; then
-        ln -sf "$bin_path" "$HOME/.local/bin/soberano-audiod"
+        # *`soberano-audiod` is the headless daemon/CLI (no GTK4 in its link line);
+        #  `soberano-audio` is the GTK4 GUI.*
+        ln -sf "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod"
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-audio"
     fi
 }
@@ -284,12 +292,28 @@ for crate in "${TO_BUILD[@]}"; do
         log_info "Compilando $crate com otimizações de microarquitetura nativa..."
         (
             cd "$src_dir"
-            cargo build --release --quiet
+            if [ "$crate" = "soberano-audiod-rs" ]; then
+                # *Two binaries from one crate: the GUI/CLI with the `gui` feature, and the
+                #  headless daemon built with --no-default-features so GTK4/GLib/EGL never
+                #  enter its link line (systemd runs the headless one).*
+                cargo build --release --quiet --bin soberano-audiod-rs
+                cargo build --release --quiet --no-default-features --bin soberano-audiod
+            else
+                cargo build --release --quiet
+            fi
         )
         if [ "$crate" = "soberano-lwe-mouse-shim" ]; then
             _tmp_bin="$DOTFILES_DIR/scripts/.libsoberano_lwe_mouse.so.tmp.$$"
             install -m 0755 "$SHARED_TARGET_DIR/release/libsoberano_lwe_mouse.so" "$_tmp_bin"
             mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/libsoberano_lwe_mouse.so"
+        elif [ "$crate" = "soberano-audiod-rs" ]; then
+            _tmp_bin="$DOTFILES_DIR/scripts/.soberano-audiod-rs.tmp.$$"
+            install -m 0755 "$SHARED_TARGET_DIR/release/soberano-audiod-rs" "$_tmp_bin"
+            mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/soberano-audiod-rs"
+            _tmp_bin="$DOTFILES_DIR/scripts/.soberano-audiod.tmp.$$"
+            install -m 0755 "$SHARED_TARGET_DIR/release/soberano-audiod" "$_tmp_bin"
+            mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/soberano-audiod"
+            link_crate_binaries "$crate"
         else
             _tmp_bin="$DOTFILES_DIR/scripts/.${crate}.tmp.$$"
             install -m 0755 "$SHARED_TARGET_DIR/release/$crate" "$_tmp_bin"

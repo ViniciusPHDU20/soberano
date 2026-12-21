@@ -1,7 +1,9 @@
 // language: Rust, file: src/gui.rs, target: soberano-audiod-rs
 // GTK4 + soberano-theme-style front-end. Talks to the daemon exclusively through the
-// JSON-RPC Unix socket. Background threads (RPC + event watcher) are Send-only and feed a
-// std::sync::mpsc channel drained on the GTK main loop; no Rc ever crosses threads.
+// JSON-RPC Unix socket. A single persistent RPC worker thread (one current_thread tokio
+// runtime) processes commands and full snapshots; a separate event-watcher thread follows
+// state.changed. Both feed an async-channel drained by the GTK main loop via
+// glib::spawn_future_local (no polling timer). No Rc ever crosses threads.
 // Rows are rebuilt only when their structure changes; volume/mute update in place so
 // dragging a fader is not interrupted by an incoming state.changed event.
 
@@ -12,11 +14,11 @@ use gtk4::{
     gdk, glib, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DropDown,
     Entry, Label, Notebook, Orientation, Scale, ScrolledWindow, ToggleButton,
 };
+use async_channel::Sender as UiSender;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 const APP_ID: &str = "org.soberano.audiod";
@@ -48,8 +50,7 @@ struct AppRow {
 }
 
 struct GuiState {
-    socket: PathBuf,
-    ui_tx: std_mpsc::Sender<UiMsg>,
+    rpc_tx: tokio::sync::mpsc::UnboundedSender<RpcCmd>,
     known_channels: Rc<RefCell<Vec<String>>>,
     known_scenes: Rc<RefCell<Vec<String>>>,
     updating: Rc<Cell<bool>>,
@@ -229,23 +230,22 @@ notebook tab:checked {{
     )
 }
 
-fn spawn_rpc(socket: PathBuf, method: &'static str, params: Value, ui_tx: std_mpsc::Sender<UiMsg>) {
-    std::thread::spawn(move || {
-        let result = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(rt) => rt.block_on(ipc::rpc_call(&socket, method, params)),
-            Err(e) => Err(format!("runtime: {e}")),
-        };
-        if let Err(e) = &result {
-            eprintln!("{method}: {e}");
-        }
-        let _ = ui_tx.send(UiMsg::Refresh);
-    });
+/// Commands handled sequentially by the single persistent RPC worker thread.
+enum RpcCmd {
+    Refresh,
+    Action { method: &'static str, params: Value },
 }
 
-fn refresh_async(socket: PathBuf, ui_tx: std_mpsc::Sender<UiMsg>) {
+/// Queue an action RPC; the worker runs it and then fetches a fresh snapshot.
+fn send_rpc(rpc_tx: &tokio::sync::mpsc::UnboundedSender<RpcCmd>, method: &'static str, params: Value) {
+    let _ = rpc_tx.send(RpcCmd::Action { method, params });
+}
+
+fn spawn_rpc_worker(
+    socket: PathBuf,
+    ui_tx: UiSender<UiMsg>,
+    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<RpcCmd>,
+) {
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -253,25 +253,39 @@ fn refresh_async(socket: PathBuf, ui_tx: std_mpsc::Sender<UiMsg>) {
         {
             Ok(rt) => rt,
             Err(e) => {
-                let _ = ui_tx.send(UiMsg::Offline(format!("runtime: {e}")));
+                let _ = ui_tx.send_blocking(UiMsg::Offline(format!("runtime: {e}")));
                 return;
             }
         };
-        let result = rt.block_on(async {
-            let status = ipc::rpc_call(&socket, "status.get", json!({})).await?;
-            let devices = ipc::rpc_call(&socket, "devices.list", json!({})).await?;
-            let streams = ipc::rpc_call(&socket, "streams.list", json!({})).await?;
-            let scenes = ipc::rpc_call(&socket, "scene.list", json!({})).await?;
-            Ok::<_, String>((status, devices, streams, scenes))
+        rt.block_on(async move {
+            // One RPC (`snapshot.get`) replaces the old four sequential calls
+            // (status/devices/streams/scene.list) so the GUI refreshes in one round-trip.
+            async fn fetch_snapshot(socket: &Path, ui_tx: &UiSender<UiMsg>) {
+                match ipc::rpc_call(socket, "snapshot.get", json!({})).await {
+                    Ok(v) => {
+                        let status = v.get("status").cloned().unwrap_or(Value::Null);
+                        let devices = v.get("devices").cloned().unwrap_or(Value::Null);
+                        let streams = v.get("streams").cloned().unwrap_or(Value::Null);
+                        let scenes = v.get("scenes").cloned().unwrap_or(Value::Null);
+                        let _ = ui_tx.send_blocking(UiMsg::Data(status, devices, streams, scenes));
+                    }
+                    Err(e) => {
+                        let _ = ui_tx.send_blocking(UiMsg::Offline(e));
+                    }
+                }
+            }
+            while let Some(cmd) = cmd_rx.recv().await {
+                match cmd {
+                    RpcCmd::Refresh => fetch_snapshot(&socket, &ui_tx).await,
+                    RpcCmd::Action { method, params } => {
+                        if let Err(e) = ipc::rpc_call(&socket, method, params).await {
+                            eprintln!("{method}: {e}");
+                        }
+                        fetch_snapshot(&socket, &ui_tx).await;
+                    }
+                }
+            }
         });
-        match result {
-            Ok((status, devices, streams, scenes)) => {
-                let _ = ui_tx.send(UiMsg::Data(status, devices, streams, scenes));
-            }
-            Err(e) => {
-                let _ = ui_tx.send(UiMsg::Offline(e));
-            }
-        }
     });
 }
 
@@ -292,8 +306,7 @@ fn schedule_refresh(weak: &Weak<RefCell<GuiState>>) {
         }
         st.refresh_scheduled.set(true);
     }
-    let socket = st.borrow().socket.clone();
-    let ui_tx = st.borrow().ui_tx.clone();
+    let rpc_tx = st.borrow().rpc_tx.clone();
     let weak2 = weak.clone();
     glib::timeout_add_local_once(Duration::from_millis(80), move || {
         if let Some(st) = weak2.upgrade() {
@@ -305,7 +318,7 @@ fn schedule_refresh(weak: &Weak<RefCell<GuiState>>) {
             }
             s.refresh_in_flight.set(true);
         }
-        refresh_async(socket.clone(), ui_tx.clone());
+        let _ = rpc_tx.send(RpcCmd::Refresh);
     });
 }
 
@@ -330,8 +343,7 @@ fn finish_refresh(weak: &Weak<RefCell<GuiState>>) {
 /// pointer event flooded the single-actor daemon and made the thumb jump back to stale
 /// snapshots (the "sticky" drag).
 struct VolumeRpc {
-    socket: PathBuf,
-    ui_tx: std_mpsc::Sender<UiMsg>,
+    rpc_tx: tokio::sync::mpsc::UnboundedSender<RpcCmd>,
     method: &'static str,
     target_key: &'static str,
     target_val: Value,
@@ -362,8 +374,7 @@ fn connect_volume_slider(
         let pending = pending.clone();
         let scheduled = scheduled.clone();
         let last_sent = last_sent.clone();
-        let socket = rpc.socket.clone();
-        let ui_tx = rpc.ui_tx.clone();
+        let rpc_tx = rpc.rpc_tx.clone();
         let method = rpc.method;
         let target_key = rpc.target_key;
         let target_val = rpc.target_val.clone();
@@ -381,7 +392,7 @@ fn connect_volume_slider(
             if let Some(obj) = params.as_object_mut() {
                 obj.insert(target_key.to_string(), target_val.clone());
             }
-            spawn_rpc(socket.clone(), method, params, ui_tx.clone());
+            send_rpc(&rpc_tx, method, params);
         });
     });
 }
@@ -556,8 +567,7 @@ fn rebuild_header(
     default_sink: Option<&str>,
 ) {
     let updating = st.updating.clone();
-    let socket = st.socket.clone();
-    let ui_tx = st.ui_tx.clone();
+    let rpc_tx = st.rpc_tx.clone();
 
     // Default sink dropdown
     let mut sink_labels: Vec<String> = Vec::new();
@@ -576,19 +586,17 @@ fn rebuild_header(
     dd_sink.set_tooltip_text(Some("Saída padrão do sistema"));
     {
         let updating = updating.clone();
-        let socket = socket.clone();
-        let ui_tx = ui_tx.clone();
+        let rpc_tx = rpc_tx.clone();
         let names = sink_names.clone();
         dd_sink.connect_selected_notify(move |dd| {
             if updating.get() {
                 return;
             }
             if let Some(name) = names.get(dd.selected() as usize) {
-                spawn_rpc(
-                    socket.clone(),
+                send_rpc(
+                    &rpc_tx,
                     "default.set",
                     json!({ "kind": "sink", "name": name }),
-                    ui_tx.clone(),
                 );
             }
         });
@@ -619,20 +627,14 @@ fn rebuild_header(
     dd_scene.set_tooltip_text(Some("Cena ativa"));
     {
         let updating = updating.clone();
-        let socket = socket.clone();
-        let ui_tx = ui_tx.clone();
+        let rpc_tx = rpc_tx.clone();
         let ids = scene_ids.clone();
         dd_scene.connect_selected_notify(move |dd| {
             if updating.get() {
                 return;
             }
             if let Some(id) = ids.get(dd.selected() as usize) {
-                spawn_rpc(
-                    socket.clone(),
-                    "scene.load",
-                    json!({ "id": id }),
-                    ui_tx.clone(),
-                );
+                send_rpc(&rpc_tx, "scene.load", json!({ "id": id }));
             }
         });
     }
@@ -647,8 +649,7 @@ fn rebuild_channels(
     sinks: &[(String, String)],
 ) {
     let updating = st.updating.clone();
-    let socket = st.socket.clone();
-    let ui_tx = st.ui_tx.clone();
+    let rpc_tx = st.rpc_tx.clone();
     clear_box(&st.channels_box);
     st.channel_rows.clear();
 
@@ -724,8 +725,7 @@ fn rebuild_channels(
         target_dd.set_tooltip_text(Some("Saída do canal (Automático segue a saída padrão)"));
         {
             let updating = updating.clone();
-            let socket = socket.clone();
-            let ui_tx = ui_tx.clone();
+            let rpc_tx = rpc_tx.clone();
             let id = id.clone();
             let names = target_names.clone();
             target_dd.connect_selected_notify(move |dd| {
@@ -733,11 +733,10 @@ fn rebuild_channels(
                     return;
                 }
                 if let Some(target) = names.get(dd.selected() as usize) {
-                    spawn_rpc(
-                        socket.clone(),
+                    send_rpc(
+                        &rpc_tx,
                         "channel.set_target",
                         json!({ "id": id, "target": target }),
-                        ui_tx.clone(),
                     );
                 }
             });
@@ -748,16 +747,10 @@ fn rebuild_channels(
         remove_btn.add_css_class("audio-btn");
         remove_btn.set_tooltip_text(Some("Remover canal"));
         {
-            let socket = socket.clone();
-            let ui_tx = ui_tx.clone();
+            let rpc_tx = rpc_tx.clone();
             let id = id.clone();
             remove_btn.connect_clicked(move |_| {
-                spawn_rpc(
-                    socket.clone(),
-                    "channel.remove",
-                    json!({ "id": id }),
-                    ui_tx.clone(),
-                );
+                send_rpc(&rpc_tx, "channel.remove", json!({ "id": id }));
             });
         }
         top.append(&remove_btn);
@@ -780,8 +773,7 @@ fn rebuild_channels(
             &updating,
             &pending,
             VolumeRpc {
-                socket: socket.clone(),
-                ui_tx: ui_tx.clone(),
+                rpc_tx: rpc_tx.clone(),
                 method: "channel.set_volume",
                 target_key: "id",
                 target_val: Value::String(id.clone()),
@@ -796,18 +788,16 @@ fn rebuild_channels(
         mute_btn.set_tooltip_text(Some("Silenciar canal"));
         {
             let updating = updating.clone();
-            let socket = socket.clone();
-            let ui_tx = ui_tx.clone();
+            let rpc_tx = rpc_tx.clone();
             let id = id.clone();
             mute_btn.connect_toggled(move |b| {
                 if updating.get() {
                     return;
                 }
-                spawn_rpc(
-                    socket.clone(),
+                send_rpc(
+                    &rpc_tx,
                     "channel.set_mute",
                     json!({ "id": id, "mute": b.is_active() }),
-                    ui_tx.clone(),
                 );
             });
         }
@@ -827,8 +817,7 @@ fn rebuild_channels(
 
 fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)]) {
     let updating = st.updating.clone();
-    let socket = st.socket.clone();
-    let ui_tx = st.ui_tx.clone();
+    let rpc_tx = st.rpc_tx.clone();
     clear_box(&st.apps_box);
     st.app_rows.clear();
 
@@ -925,8 +914,7 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
             &updating,
             &pending,
             VolumeRpc {
-                socket: socket.clone(),
-                ui_tx: ui_tx.clone(),
+                rpc_tx: rpc_tx.clone(),
                 method: "app.set_volume",
                 target_key: "stream_id",
                 target_val: Value::from(stream_id),
@@ -941,17 +929,15 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
         mute_btn.set_tooltip_text(Some("Silenciar aplicativo"));
         {
             let updating = updating.clone();
-            let socket = socket.clone();
-            let ui_tx = ui_tx.clone();
+            let rpc_tx = rpc_tx.clone();
             mute_btn.connect_toggled(move |b| {
                 if updating.get() {
                     return;
                 }
-                spawn_rpc(
-                    socket.clone(),
+                send_rpc(
+                    &rpc_tx,
                     "app.set_mute",
                     json!({ "stream_id": stream_id, "mute": b.is_active() }),
-                    ui_tx.clone(),
                 );
             });
         }
@@ -965,8 +951,7 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
             dd.set_tooltip_text(Some("Canal do aplicativo"));
             {
                 let updating = updating.clone();
-                let socket = socket.clone();
-                let ui_tx = ui_tx.clone();
+                let rpc_tx = rpc_tx.clone();
                 let ids = channel_ids.clone();
                 dd.connect_selected_notify(move |dd| {
                     if updating.get() {
@@ -976,18 +961,12 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
                         return;
                     };
                     if channel_id.is_empty() {
-                        spawn_rpc(
-                            socket.clone(),
-                            "app.unassign",
-                            json!({ "stream_id": stream_id }),
-                            ui_tx.clone(),
-                        );
+                        send_rpc(&rpc_tx, "app.unassign", json!({ "stream_id": stream_id }));
                     } else {
-                        spawn_rpc(
-                            socket.clone(),
+                        send_rpc(
+                            &rpc_tx,
                             "app.assign",
                             json!({ "stream_id": stream_id, "channel": channel_id }),
-                            ui_tx.clone(),
                         );
                     }
                 });
@@ -1007,8 +986,7 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
 }
 
 fn rebuild_scenes(st: &mut GuiState, scenes: &Value) {
-    let socket = st.socket.clone();
-    let ui_tx = st.ui_tx.clone();
+    let rpc_tx = st.rpc_tx.clone();
     clear_box(&st.scenes_box);
     let list = scenes
         .get("scenes")
@@ -1082,16 +1060,10 @@ fn rebuild_scenes(st: &mut GuiState, scenes: &Value) {
             load_btn.add_css_class("audio-btn");
             load_btn.add_css_class("audio-btn-primary");
             {
-                let socket = socket.clone();
-                let ui_tx = ui_tx.clone();
+                let rpc_tx = rpc_tx.clone();
                 let id = id.clone();
                 load_btn.connect_clicked(move |_| {
-                    spawn_rpc(
-                        socket.clone(),
-                        "scene.load",
-                        json!({ "id": id }),
-                        ui_tx.clone(),
-                    );
+                    send_rpc(&rpc_tx, "scene.load", json!({ "id": id }));
                 });
             }
             card.append(&load_btn);
@@ -1100,19 +1072,17 @@ fn rebuild_scenes(st: &mut GuiState, scenes: &Value) {
         let dup_btn = Button::with_label("Duplicar");
         dup_btn.add_css_class("audio-btn");
         {
-            let socket = socket.clone();
-            let ui_tx = ui_tx.clone();
+            let rpc_tx = rpc_tx.clone();
             let id = id.clone();
             let display_name = display_name.clone();
             let all_ids = all_ids.clone();
             dup_btn.connect_clicked(move |_| {
                 let new_id = unique_slug(&format!("{id}-copy"), &all_ids);
                 let new_name = format!("{display_name} (cópia)");
-                spawn_rpc(
-                    socket.clone(),
+                send_rpc(
+                    &rpc_tx,
                     "scene.duplicate",
                     json!({ "id": id, "new_id": new_id, "name": new_name }),
-                    ui_tx.clone(),
                 );
             });
         }
@@ -1122,16 +1092,10 @@ fn rebuild_scenes(st: &mut GuiState, scenes: &Value) {
             let del_btn = Button::with_label("Remover");
             del_btn.add_css_class("audio-btn");
             {
-                let socket = socket.clone();
-                let ui_tx = ui_tx.clone();
+                let rpc_tx = rpc_tx.clone();
                 let id = id.clone();
                 del_btn.connect_clicked(move |_| {
-                    spawn_rpc(
-                        socket.clone(),
-                        "scene.delete",
-                        json!({ "id": id }),
-                        ui_tx.clone(),
-                    );
+                    send_rpc(&rpc_tx, "scene.delete", json!({ "id": id }));
                 });
             }
             card.append(&del_btn);
@@ -1146,12 +1110,14 @@ fn rebuild_scenes(st: &mut GuiState, scenes: &Value) {
 /// guard also holds for a short quiet period after the last local change because writing
 /// `set_value()` into a GtkScale mid-drag resets its drag baseline and makes the thumb
 /// crawl behind the pointer ("sticky" fader).
-fn fader_pending(pending: &PendingVolume, pct: f64) -> bool {
-    if let Some((local, at)) = pending.get() {
-        let quiet = at.elapsed();
-        if quiet < Duration::from_millis(350)
-            || ((f64::from(local) - pct).abs() > 0.6 && quiet < Duration::from_secs(2))
-        {
+/// True only while the fader received a local change within the last 350 ms: incoming
+/// daemon snapshots must not overwrite the thumb mid-drag (stale echo) nor in the short
+/// quiet window right after release. After that the daemon is authoritative again, so an
+/// external change (CLI, another client) shows up on the next snapshot instead of being
+/// swallowed for 2 s and leaving the label stuck on the dragged value.
+fn fader_pending(pending: &PendingVolume, _pct: f64) -> bool {
+    if let Some((_, at)) = pending.get() {
+        if at.elapsed() < Duration::from_millis(350) {
             return true;
         }
         pending.set(None);
@@ -1395,7 +1361,7 @@ fn apply_offline(state: &Rc<RefCell<GuiState>>, err: &str) {
     eprintln!("soberano-audio: {err}");
 }
 
-fn spawn_event_watcher(socket: PathBuf, ui_tx: std_mpsc::Sender<UiMsg>) {
+fn spawn_event_watcher(socket: PathBuf, ui_tx: UiSender<UiMsg>) {
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1409,11 +1375,11 @@ fn spawn_event_watcher(socket: PathBuf, ui_tx: std_mpsc::Sender<UiMsg>) {
                 match ipc::subscribe(&socket).await {
                     Ok(mut stream) => {
                         while let Ok(Some(_event)) = stream.next_event().await {
-                            let _ = ui_tx.send(UiMsg::Refresh);
+                            let _ = ui_tx.send_blocking(UiMsg::Refresh);
                         }
                     }
                     Err(_) => {
-                        let _ = ui_tx.send(UiMsg::Refresh);
+                        let _ = ui_tx.send_blocking(UiMsg::Refresh);
                     }
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1580,18 +1546,21 @@ fn build_ui(app: &Application, socket: PathBuf) {
     scenes_scroll.set_child(Some(&scenes_page));
     notebook.append_page(&scenes_scroll, Some(&Label::new(Some("Cenas"))));
 
-    let (ui_tx, ui_rx) = std_mpsc::channel::<UiMsg>();
+    let (ui_tx, ui_rx) = async_channel::unbounded::<UiMsg>();
+    let (rpc_tx, rpc_rx) = tokio::sync::mpsc::unbounded_channel::<RpcCmd>();
     let known_channels: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let known_scenes: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
 
     let state = Rc::new(RefCell::new(GuiState {
-        socket: socket.clone(),
-        ui_tx: ui_tx.clone(),
+        rpc_tx: rpc_tx.clone(),
         known_channels: known_channels.clone(),
         known_scenes: known_scenes.clone(),
         updating: Rc::new(Cell::new(false)),
         refresh_scheduled: Rc::new(Cell::new(false)),
-        refresh_in_flight: Rc::new(Cell::new(true)),
+        // *No refresh is in flight at startup: the initial `schedule_refresh` below must be
+        //  able to enqueue `RpcCmd::Refresh`. Leaving this true (as when the old code called
+        //  refresh_async directly) deadlocks the gate and the GUI stays "Conectando...".*
+        refresh_in_flight: Rc::new(Cell::new(false)),
         refresh_again: Rc::new(Cell::new(false)),
         status_label: status_label.clone(),
         status_dot: status_dot.clone(),
@@ -1614,10 +1583,9 @@ fn build_ui(app: &Application, socket: PathBuf) {
 
     // Header actions
     {
-        let socket = socket.clone();
-        let ui_tx = ui_tx.clone();
+        let rpc_tx = rpc_tx.clone();
         save_btn.connect_clicked(move |_| {
-            spawn_rpc(socket.clone(), "scene.save", json!({}), ui_tx.clone());
+            send_rpc(&rpc_tx, "scene.save", json!({}));
         });
     }
     {
@@ -1633,8 +1601,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
         });
     }
     {
-        let socket = socket.clone();
-        let ui_tx = ui_tx.clone();
+        let rpc_tx = rpc_tx.clone();
         let name_entry = name_entry.clone();
         let known_channels = known_channels.clone();
         create_btn.connect_clicked(move |_| {
@@ -1644,17 +1611,15 @@ fn build_ui(app: &Application, socket: PathBuf) {
             }
             let id = unique_slug(&slugify(&name), &known_channels.borrow());
             name_entry.set_text("");
-            spawn_rpc(
-                socket.clone(),
+            send_rpc(
+                &rpc_tx,
                 "channel.create",
                 json!({ "id": id, "name": name }),
-                ui_tx.clone(),
             );
         });
     }
     {
-        let socket = socket.clone();
-        let ui_tx = ui_tx.clone();
+        let rpc_tx = rpc_tx.clone();
         let new_scene_entry = new_scene_entry.clone();
         let known_scenes = known_scenes.clone();
         save_as_btn.connect_clicked(move |_| {
@@ -1664,24 +1629,28 @@ fn build_ui(app: &Application, socket: PathBuf) {
             }
             let id = unique_slug(&slugify(&name), &known_scenes.borrow());
             new_scene_entry.set_text("");
-            spawn_rpc(
-                socket.clone(),
+            send_rpc(
+                &rpc_tx,
                 "scene.save",
                 json!({ "id": id, "name": name }),
-                ui_tx.clone(),
             );
         });
     }
 
+    // Persistent RPC worker: one thread + one current_thread runtime for every action and
+    // snapshot (previously each RPC spawned a fresh OS thread and tokio runtime).
+    spawn_rpc_worker(socket.clone(), ui_tx.clone(), rpc_rx);
     // Background watcher feeds UiMsg::Refresh on every state.changed notification.
-    spawn_event_watcher(socket.clone(), ui_tx.clone());
+    spawn_event_watcher(socket, ui_tx);
 
     // Main-thread pump: drains background messages and applies them to GTK widgets.
+    // *Driven by async-channel + MainContext::spawn_local: zero idle wakeups (the old
+    //  timeout_add_local(40 ms) polled 25 times per second even with nothing to do).*
     {
         let weak = weak.clone();
         let state = state.clone();
-        glib::timeout_add_local(Duration::from_millis(40), move || {
-            while let Ok(msg) = ui_rx.try_recv() {
+        glib::MainContext::default().spawn_local(async move {
+            while let Ok(msg) = ui_rx.recv().await {
                 match msg {
                     UiMsg::Refresh => schedule_refresh(&weak),
                     UiMsg::Data(status, devices, streams, scenes) => {
@@ -1694,11 +1663,10 @@ fn build_ui(app: &Application, socket: PathBuf) {
                     }
                 }
             }
-            glib::ControlFlow::Continue
         });
     }
 
-    refresh_async(socket, ui_tx);
+    schedule_refresh(&weak);
     // *GTK4 does not map an ApplicationWindow automatically; without present() the
     //  process stays alive in the main loop with no visible window.*
     window.present();
@@ -1777,7 +1745,7 @@ mod tests {
     }
 
     #[test]
-    fn fader_pending_holds_local_value_until_confirmed_or_expired() {
+    fn fader_pending_holds_local_value_until_quiet_window_expires() {
         let pending: PendingVolume = Rc::new(Cell::new(Some((63.7, Instant::now()))));
         // Fresh local change: even a matching daemon snapshot must not call set_value()
         // while the user may still be dragging.
@@ -1793,10 +1761,13 @@ mod tests {
         ))));
         assert!(!fader_pending(&settled, 63.9));
         assert!(settled.get().is_none());
-        // A failed RPC must not freeze the fader forever: the guard expires after 2 s.
-        let expired: PendingVolume =
-            Rc::new(Cell::new(Some((20.0, Instant::now() - Duration::from_secs(3)))));
-        assert!(!fader_pending(&expired, 100.0));
-        assert!(expired.get().is_none());
+        // An external change right after a drag (CLI/other client) must be accepted once
+        // the quiet window is over — no 2 s stuck label showing the dragged value.
+        let external: PendingVolume = Rc::new(Cell::new(Some((
+            107.0,
+            Instant::now() - Duration::from_millis(500),
+        ))));
+        assert!(!fader_pending(&external, 81.3));
+        assert!(external.get().is_none());
     }
 }

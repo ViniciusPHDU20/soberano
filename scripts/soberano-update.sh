@@ -419,7 +419,7 @@ sync_symlinks_and_units() {
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod-rs" 2>/dev/null || true
-    ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" "$HOME/.local/bin/soberano-sysup-run" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-overview.sh" "$HOME/.local/bin/soberano-overview" 2>/dev/null || true
@@ -593,6 +593,7 @@ LOCAL_BINARIES=(
     "scripts/soberano-power-rs"
     "scripts/soberano-sounds-gen-rs"
     "scripts/soberano-audiod-rs"
+    "scripts/soberano-audiod"
 )
 
 BACKED_UP_RUNTIME=()
@@ -913,7 +914,7 @@ post_pull() {
     # crate/binary/unit changed or when it is enabled but not active and PipeWire is up.
     if command -v systemctl >/dev/null 2>&1 && [ -f "$CONFIG_DIR/systemd/user/soberano-audiod.service" ]; then
         systemctl --user enable soberano-audiod.service >/dev/null 2>&1 || true
-        if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-audiod-rs$|tools/soberano-audiod-rs/|config/systemd/user/soberano-audiod\.service$)" \
+        if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-audiod(-rs)?$|tools/soberano-audiod-rs/|config/systemd/user/soberano-audiod\.service$)" \
             || ! systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null; then
             if systemctl --user is-active --quiet pipewire.service 2>/dev/null; then
                 systemctl --user reset-failed soberano-audiod.service >/dev/null 2>&1 || true

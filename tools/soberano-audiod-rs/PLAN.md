@@ -1,6 +1,6 @@
 # Plano — `soberano-audiod` (gestor de áudio nativo do Soberano)
 
-**Status:** Fases 0–2 implementadas em 2026-12-20 (spike documentado em `docs/spike-notes.md`, daemon + CLI + IPC + GUI GTK4 + integração no stack; ver `README.md`). Fases 3–4 seguem como roadmap.
+**Status:** Fases 0–2 implementadas em 2026-12-20 (spike documentado em `docs/spike-notes.md`, daemon + CLI + IPC + GUI GTK4 + integração no stack; ver `README.md`). Em 2026-12-21: daemon headless separado (`soberano-audiod`, sem GTK), tokio `current_thread`, `snapshot.get`, GUI com worker RPC persistente e pump sem polling (`async-channel`), guarda do fader por janela de quietude de 350 ms — PSS do daemon 33,9 → ~4,0 MB e 34 → 2–3 threads. Fases 3–4 seguem como roadmap.
 **Crate alvo:** `tools/soberano-audiod-rs/` — binário `scripts/soberano-audiod-rs` com symlinks `soberano-audiod` e `soberano-audio`.
 **Licença:** MIT (mesma do Soberano; sem código GPL/AGPL).
 **Escopo:** daemon de controle + CLI + UI GTK4 sobre PipeWire/WirePlumber, com canais virtuais, mixer por app, roteamento, cenas e EQ opcional. **Não** é um servidor de áudio novo: o plano de dados continua 100% no PipeWire.

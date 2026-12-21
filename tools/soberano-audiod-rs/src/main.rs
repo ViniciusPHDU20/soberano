@@ -7,7 +7,10 @@ use soberano_audiod::cli::{run, Cli};
 use std::ffi::OsString;
 use std::path::Path;
 
-#[tokio::main]
+// *The daemon is IO-bound: one tokio worker thread is enough. The PipeWire main loop
+//  runs on its own dedicated OS thread, so a multi-thread runtime only added 32 idle
+//  worker threads (~34 total) without improving throughput.*
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     let raw: Vec<OsString> = std::env::args_os().collect();
     let prog = Path::new(&raw[0])

@@ -199,7 +199,6 @@ pub async fn run(cli: Cli) -> Result<()> {
     let socket = explicit.clone().unwrap_or_else(ipc::socket_path_from_env);
     let json_mode = cli.json;
     match cli.command {
-        Some(Command::Daemon(args)) => run_daemon(args, explicit).await,
         Some(Command::Gui) => {
             #[cfg(feature = "gui")]
             {
@@ -212,6 +211,32 @@ pub async fn run(cli: Cli) -> Result<()> {
                 bail!("este binário foi compilado sem a feature `gui`")
             }
         }
+        other => run_command(other, socket, explicit, json_mode).await,
+    }
+}
+
+/// Entry point for the headless daemon/CLI binary (`soberano-audiod`): it never references
+/// the GTK GUI module, so with LTO the linker drops GTK4/GLib from this binary even if the
+/// crate was compiled with the `gui` feature enabled.
+pub async fn run_headless(cli: Cli) -> Result<()> {
+    let explicit = explicit_socket(&cli.socket);
+    let socket = explicit.clone().unwrap_or_else(ipc::socket_path_from_env);
+    let json_mode = cli.json;
+    if matches!(&cli.command, Some(Command::Gui)) {
+        bail!("este binário é o daemon/CLI sem GUI; use `soberano-audio` para abrir a janela");
+    }
+    run_command(cli.command, socket, explicit, json_mode).await
+}
+
+async fn run_command(
+    command: Option<Command>,
+    socket: PathBuf,
+    explicit: Option<PathBuf>,
+    json_mode: bool,
+) -> Result<()> {
+    match command {
+        Some(Command::Daemon(args)) => run_daemon(args, explicit).await,
+        Some(Command::Gui) => bail!("GUI deve ser aberta pelo binário `soberano-audio`"),
         Some(Command::Status) => {
             let res = ipc::rpc_call(&socket, "status.get", json!({}))
                 .await

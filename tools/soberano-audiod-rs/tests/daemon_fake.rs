@@ -709,3 +709,25 @@ mute = false
     let _ = &h.coord_handle;
     let _ = &h.ipc_handle;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn snapshot_get_returns_status_devices_streams_scenes_in_one_call() {
+    let h = setup().await;
+    let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
+        v["channels"][0]["routed"] == json!(true)
+    })
+    .await;
+    let snap = ok(&h.socket, "snapshot.get", json!({})).await;
+    assert_eq!(snap["status"]["active_scene"], "default");
+    assert!(snap["status"]["channels"][0]["id"] == "mix");
+    assert!(snap["devices"]["devices"]
+        .as_array()
+        .map(|a| !a.is_empty())
+        .unwrap_or(false));
+    assert!(snap["streams"]["streams"].is_array());
+    assert!(snap["scenes"]["scenes"]
+        .as_array()
+        .map(|a| !a.is_empty())
+        .unwrap_or(false));
+    assert_eq!(snap["scenes"]["active_scene"], "default");
+}

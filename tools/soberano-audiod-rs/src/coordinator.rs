@@ -830,7 +830,16 @@ impl Coordinator {
                 return None;
             }
             self.reconcile().await;
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            // *The node appears on the next PipeWire registry cycle (usually <1 ms). Poll
+            //  at 2 ms for the first 40 ms instead of a flat 20 ms so channel creation does
+            //  not pay an avoidable scheduler tick; back off to 20 ms after that.*
+            let elapsed = timeout.saturating_sub(deadline.saturating_duration_since(Instant::now()));
+            let pause = if elapsed < Duration::from_millis(40) {
+                Duration::from_millis(2)
+            } else {
+                Duration::from_millis(20)
+            };
+            tokio::time::sleep(pause).await;
         }
     }
 
@@ -1068,6 +1077,20 @@ impl Coordinator {
             "streams.list" => {
                 self.refresh_snapshot().await;
                 Ok(json!({ "streams": self.streams_json() }))
+            }
+            // *Single-round-trip snapshot for the GUI: same shapes as status.get,
+            //  devices.list, streams.list and scene.list nested under one object.*
+            "snapshot.get" => {
+                self.refresh_snapshot().await;
+                let devices = json!({ "devices": self.devices_json() });
+                let streams = json!({ "streams": self.streams_json() });
+                let scenes = self.rpc_scene_list();
+                Ok(json!({
+                    "status": self.status_json(),
+                    "devices": devices,
+                    "streams": streams,
+                    "scenes": scenes,
+                }))
             }
             "channel.list" => {
                 self.refresh_snapshot().await;

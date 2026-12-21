@@ -13,6 +13,13 @@ path = "src/lib.rs"
 name = "soberano-audiod-rs"
 path = "src/main.rs"
 
+# *Headless daemon/CLI binary: tools/build.sh builds it with `--no-default-features` so it
+#  does not link GTK4/GLib/EGL. Keep `required-features = []` (default) so `cargo test` and
+#  `cargo build` still compile it; never make `gui` required for this bin.*
+[[bin]]
+name = "soberano-audiod"
+path = "src/main_daemon.rs"
+
 [features]
 default = ["gui"]
 gui = ["dep:gtk4", "dep:glib", "dep:soberano-theme-style"]
@@ -29,6 +36,10 @@ clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 thiserror = "2"
 async-trait = "0.1"
+# *async-channel 2.x is runtime-agnostic: its Receiver::recv() future is driven by
+#  glib::spawn_future_local on the GTK main loop, replacing the old 40 ms polling timer
+#  (zero idle wakeups, no tokio runtime needed on the UI thread).*
+async-channel = "2"
 log = "0.4"
 env_logger = "0.11"
 libc = "0.2"

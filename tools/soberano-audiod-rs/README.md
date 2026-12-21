@@ -29,8 +29,25 @@ não toca samples, não cria engine RT e não substitui o WirePlumber.
 - GUI GTK4 (`soberano-audio`): header com status/saída padrão/cena/salvar/
   iniciar daemon, aba Saída (canais + apps) e aba Cenas; tema ativo do Soberano.
 - Backend `FakeBackend` em memória para testes do daemon sem PipeWire.
-- Testes: unitários, integração do daemon via socket real + fake (8) e
+- Testes: unitários, integração do daemon via socket real + fake (11) e
   integração PipeWire real (`#[ignore]`, roda em PipeWire isolado).
+
+### Consumo e latência (2026-12-21)
+
+- **Dois binários**: `soberano-audiod` (daemon/CLI headless, compilado com
+  `--no-default-features`, sem GTK4/GLib/EGL no `ldd`) e `soberano-audiod-rs`
+  (GUI GTK4 + CLI). O systemd usa o headless; `soberano-audio` aponta para a GUI.
+- **Daemon**: runtime tokio `current_thread` (o loop do PipeWire roda em thread
+  própria). Medido na sessão real: **PSS ~4,0 MB** (antes 33,9 MB), **2–3
+  threads** (antes 34). Em `--fake`: 3,2 MB / 1 thread.
+- **GUI**: uma única thread de RPC persistente (um runtime `current_thread`)
+  para todas as ações e refreshes; o pump da thread principal usa
+  `async-channel` + `MainContext::spawn_local` (sem timer de 40 ms). Medido em
+  idle: **0,03% CPU**, 4 trocas de contexto em 4 s.
+- **IPC**: `snapshot.get` devolve `status`, `devices`, `streams` e `scenes` numa
+  única chamada (p50 ~0,07 ms); a GUI faz 1 RPC por refresh em vez de 4.
+- **Criação de canal**: `wait_for_channel_node` faz polling de 2 ms nos
+  primeiros 40 ms (nó aparece no próximo ciclo do registry) e só depois 20 ms.
 
 Fora do MVP (Fase 3+): canais de entrada/microfone virtual, perfis automáticos
 por dispositivo, EQ/medidores (módulos nativos do PipeWire), DSP próprio.
@@ -87,15 +104,16 @@ Dependências de sistema (Arch): `rust`, `pkgconf`, `libpipewire` (headers
 
 ```bash
 cd tools/soberano-audiod-rs
-cargo build --release
+cargo build --release --bin soberano-audiod-rs                          # GUI + CLI (GTK4)
+cargo build --release --no-default-features --bin soberano-audiod      # daemon/CLI sem GTK
 # ou, no stack:
 ./tools/build.sh --only soberano-audiod-rs --portable --no-sudo
 ```
 
-O binário é `scripts/soberano-audiod-rs`; o build cria os symlinks
-`soberano-audiod` (sem argumentos → `daemon`) e `soberano-audio` (sem argumentos
-→ `gui`). Sem a feature `gui` (`--no-default-features`) o daemon/CLI compilam
-sem GTK4.
+O `build.sh` gera dois binários em `scripts/`: `soberano-audiod-rs` (GUI/CLI) e
+`soberano-audiod` (headless, usado pelo systemd); cria os symlinks
+`soberano-audiod` → headless, `soberano-audio` → GUI e `soberano-audiod-rs` → GUI.
+Sem a feature `gui` (`--no-default-features`) o daemon/CLI compilam sem GTK4.
 
 ## Uso
 
@@ -160,11 +178,11 @@ linha. Requisição: `{"jsonrpc":"2.0","id":1,"method":"...","params":{...}}`.
 Resposta: `{"jsonrpc":"2.0","id":1,"result":...}` ou
 `{"jsonrpc":"2.0","id":1,"error":{"code":...,"message":...}}`.
 
-Métodos: `status.get`, `devices.list`, `streams.list`, `channel.{list,create,
-update,remove,set_volume,set_mute,set_target}`, `app.{assign,unassign,
-set_volume,set_mute}`, `default.set`, `scene.{list,load,save,delete,duplicate}`,
-`events.subscribe` (stream de notificações `state.changed` com `revision` e
-`active_scene`).
+Métodos: `status.get`, `devices.list`, `streams.list`, `snapshot.get` (status +
+devices + streams + scenes numa chamada), `channel.{list,create,update,remove,
+set_volume,set_mute,set_target}`, `app.{assign,unassign,set_volume,set_mute}`,
+`default.set`, `scene.{list,load,save,delete,duplicate}`, `events.subscribe`
+(stream de notificações `state.changed` com `revision` e `active_scene`).
 
 ## GUI GTK4
 
@@ -176,14 +194,16 @@ canais (fader 0–150%, mute, alvo, remover) com criação de canal e os apps
 tocados (volume, mute, seletor de canal); a aba **Cenas** carrega, duplica,
 remove e salva a cena atual como uma nova. A UI fala só pelo socket IPC, ouve
 `events.subscribe` em thread própria e atualiza os widgets na thread principal
-via `glib::MainContext`; linhas são reconstruídas só quando a estrutura muda
-(faders atualizam no lugar para não interromper o arrasto).
+via `glib::MainContext::spawn_local` (canal `async-channel`, sem timer de
+polling); as ações e refreshes passam por uma única thread de RPC persistente
+(`snapshot.get` = 1 RPC por refresh). Linhas são reconstruídas só quando a
+estrutura muda (faders atualizam no lugar para não interromper o arrasto).
 
 ## Testes
 
 ```bash
-cargo test --lib                    # 9 unitários (modelo, store, volume, glob)
-cargo test --test daemon_fake       # 10 integrações: Coordinator + IPC + FakeBackend
+cargo test --lib                    # 14 unitários (modelo, store, volume, glob, guarda do fader, assinatura de devices)
+cargo test --test daemon_fake       # 11 integrações: Coordinator + IPC + FakeBackend (inclui snapshot.get)
 cargo clippy --all-targets          # limpo
 ./scripts/pw-isolated-test.sh       # teste #[ignore] em PipeWire/WirePlumber isolado
 ```

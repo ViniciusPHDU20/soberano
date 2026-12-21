@@ -5,7 +5,7 @@ After=graphical-session.target pipewire.service pipewire-pulse.service wireplumb
 
 [Service]
 Type=simple
-ExecStart=%h/dotfiles/scripts/soberano-audiod-rs daemon
+ExecStart=%h/dotfiles/scripts/soberano-audiod daemon
 Restart=on-failure
 RestartSec=1
 StartLimitIntervalSec=0
