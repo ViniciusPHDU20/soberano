@@ -1049,6 +1049,9 @@ INSTALL_PROFILE="$INSTALL_PROFILE"
 BUILD_MODE="$BUILD_MODE"
 SYSUP_DEFAULT_MODE="$([ "$BUILD_MODE" = "source" ] && echo "source" || echo "fast")"
 SYSUP_REBUILD_SCOPE="$([ "$INSTALL_PROFILE" = "minimal" ] && echo "desktop" || echo "desktop")"
+AUTO_UPDATE_MODE="$([ "$INSTALL_AUTOUPDATE" = true ] && echo "periodic" || echo "manual")"
+AUTO_UPDATE_TIME="04:00"
+AUTO_UPDATE_NOTIFY_SYS="true"
 CPU_ARCH="$CPU_ARCH"
 HOST_ARCH="$HOST_ARCH"
 SAFE_JOBS="$SAFE_JOBS"
@@ -1301,6 +1304,7 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-au
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" "$HOME/.local/bin/soberano-sysup-run" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" "$HOME/.local/bin/soberano-cleanup-legacy" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/soberano-screenshot" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/screenshot" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-overview.sh" "$HOME/.local/bin/soberano-overview" 2>/dev/null || true
@@ -1372,10 +1376,25 @@ if [ "$DRY_RUN" != true ] && [ ! -f "${CONFIG_DIR}/soberano/audio/scenes/default
     cp "$DOTFILES_DIR/tools/soberano-audiod-rs/scenes/default.toml" "${CONFIG_DIR}/soberano/audio/scenes/default.toml"
 fi
 
-# 10.1 Quickshell aposentado (overview nativo)
-if [ "$DRY_RUN" != true ] && [ "$INTERACTIVE" = true ] && command -v pacman >/dev/null 2>&1 && pacman -Qq quickshell >/dev/null 2>&1; then
-    info "O overview agora é nativo; o Quickshell não é mais necessário."
-    bash "$DOTFILES_DIR/scripts/soberano-cleanup-quickshell.sh" || true
+# 10.1 Pacotes legados aposentados (Quickshell -> Overview, pavucontrol -> Soberano Audio, hyprlock -> Soberano Lock)
+if [ "$DRY_RUN" != true ] && command -v pacman >/dev/null 2>&1; then
+    if [ "$INTERACTIVE" = true ] && pacman -Qq quickshell >/dev/null 2>&1; then
+        info "O overview agora é nativo; o Quickshell não é mais necessário."
+        bash "$DOTFILES_DIR/scripts/soberano-cleanup-quickshell.sh" || true
+    fi
+    if [ -x "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" ]; then
+        if [ "$INTERACTIVE" = true ]; then
+            for _old_pkg in pavucontrol hyprlock; do
+                if pacman -Qq "$_old_pkg" >/dev/null 2>&1; then
+                    bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --only "$_old_pkg" || true
+                fi
+            done
+        else
+            # Em modo --auto, remove pavucontrol/hyprlock somente quando o substituto Rust foi validado
+            bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --only pavucontrol --yes >/dev/null 2>&1 || true
+            bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --only hyprlock --yes >/dev/null 2>&1 || true
+        fi
+    fi
 fi
 
 # 10.2 Multi-User & Multi-Hardware Sanitization
@@ -1388,7 +1407,7 @@ fi
 
 # 10.2 Precompiled Binaries Architecture Compatibility Check
 info "Verificando compatibilidade dos binários compilados na CPU..."
-for bin_name in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-audiod-rs soberano-audiod; do
+for bin_name in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod; do
     bin_path="$DOTFILES_DIR/scripts/$bin_name"
     if [ -x "$bin_path" ]; then
         rc=0

@@ -684,14 +684,18 @@ pub fn build_controls(
     // Session & Power Actions (working Lock chain, Hyprlua exit, Suspend, Reboot, Poweroff)
     let lock_cmd = format!(
         "{home}/dotfiles/scripts/soberano-sound.sh lock >/dev/null 2>&1 || true; \
-         for c in hyprlock swaylock waylock gtklock; do \
+         if [ -x '{home}/dotfiles/scripts/soberano-lock-rs' ]; then \
+           pidof soberano-lock-rs >/dev/null 2>&1 || exec '{home}/dotfiles/scripts/soberano-lock-rs'; \
+           exit 0; \
+         fi; \
+         for c in soberano-lock-rs hyprlock swaylock waylock gtklock; do \
            if command -v \"$c\" >/dev/null 2>&1; then \
              pidof \"$c\" >/dev/null 2>&1 || exec \"$c\"; \
              exit 0; \
            fi; \
          done; \
          loginctl lock-session >/dev/null 2>&1 || true; \
-         notify-send -u normal -a 'Soberano' 'Bloqueio de Tela' 'Nenhum locker Wayland instalado (instale hyprlock).'"
+         notify-send -u normal -a 'Soberano' 'Bloqueio de Tela' 'Nenhum locker Wayland instalado (compile soberano-lock-rs).'"
     );
     let logout_cmd = "hyprctl eval 'if hl.dsp and hl.dsp.exit then hl.dispatch(hl.dsp.exit()) else os.execute(\"loginctl terminate-session \" .. (os.getenv(\"XDG_SESSION_ID\") or \"\")) end' >/dev/null 2>&1 || loginctl terminate-session \"$XDG_SESSION_ID\"";
 

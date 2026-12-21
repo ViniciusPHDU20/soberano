@@ -40,7 +40,7 @@ não toca samples, não cria engine RT e não substitui o WirePlumber.
   (Mic/perfis/override da Fase 3 são controlados por CLI/IPC; a aba Microfone
   da GUI fica para o polimento da Fase 4.)
 - Backend `FakeBackend` em memória para testes do daemon sem PipeWire.
-- Testes: 17 unitários, 20 integrações do daemon via socket real + fake e 2
+- Testes: 18 unitários (incluindo guarda de zero hex hardcoded no CSS), 20 integrações do daemon via socket real + fake e 2
   integrações PipeWire real (`#[ignore]`, rodam em PipeWire isolado).
 
 ### Consumo e latência (2026-12-21)
@@ -260,8 +260,10 @@ de `profile.applied`).
 ## GUI GTK4
 
 `soberano-audio` (ou `soberano-audio gui`) abre a janela `org.soberano.audiod`
-(980×640 por default, configurável). Usa `soberano-theme-style` para o CSS
-Matugen ativo. O header mostra status do daemon, seletor de saída padrão,
+(980×640 por default, configurável). Usa `soberano-theme-style` para paridade
+total com os 48 temas (paleta Matugen, raios, bordas, texturas de superfície e
+zero hex hardcoded) com recarga ao vivo via `gio::FileMonitor` (inotify, zero
+polling). O header mostra status do daemon, seletor de saída padrão,
 seletor de cena, **Salvar cena** e **Iniciar daemon**; a aba **Saída** lista
 canais (fader 0–150%, mute, alvo, remover) com criação de canal e os apps
 tocados (volume, mute, seletor de canal); a aba **Cenas** carrega, duplica,
@@ -275,7 +277,7 @@ estrutura muda (faders atualizam no lugar para não interromper o arrasto).
 ## Testes
 
 ```bash
-cargo test --lib                    # 17 unitários (modelo, store, volume, glob, perfis, mics, guarda do fader, devices)
+cargo test --lib                    # 18 unitários (modelo, store, volume, glob, perfis, mics, guarda do fader, devices, CSS sem hex)
 cargo test --test daemon_fake       # 20 integrações: Coordinator + IPC + FakeBackend (mics, perfis, regras/override, hotplug/suspend, eventos)
 cargo clippy --all-targets          # limpo
 ./scripts/pw-isolated-test.sh       # 2 testes #[ignore] em PipeWire/WirePlumber isolado (canal + mic virtual)

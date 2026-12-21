@@ -1,12 +1,14 @@
 # soberano-sysup-rs
 
-Native Rust + GTK4 + `gtk4-layer-shell` system update & compilation selector for Soberano Linux (`soberano-sysup-run.sh`).
+Central nativa em Rust + GTK4 + `gtk4-layer-shell` para atualização do sistema Arch/AUR, upgrade do projeto Soberano, perfil de compilação nativa e agendamento automático (`soberano-sysup-run.sh` + `soberano-autoupdate.timer`).
 
-## Features
-- Detects pending official updates (`checkupdates`/`pacman`), AUR updates (`yay`/`paru`), and dotfiles git updates asynchronously
-- Displays detected CPU microarchitecture, host arch, RAM, and anti-OOM parallel job count
-- Lets the user choose per update between:
-  - **Rápido (Binários + Dotfiles)**: `pacman -Syu` + AUR + dotfiles sync
-  - **Híbrido Nativo (AUR + Rust)**: rebuilds AUR packages & all 10 local Rust tools natively
-  - **Compilação Máxima (Source Gentoo-Style)**: clones official PKGBUILDs (`pkgctl`/GitLab) and builds updates locally via `makepkg -march=native` with safe fallback
-- Supports `--cli` fallback for headless TTY usage and `--help` / `--version`
+## Recursos
+- **100% integrado aos 48 temas do Soberano (`soberano-theme-style` + Matugen + inotify live reload):** herda cores, fonte, bordas, raios e texturas do tema ativo, sem cores fixas hardcoded.
+- **Perfis unificados (`~/.config/soberano/system.conf`):** respeita e sincroniza o modo escolhido na instalação entre `soberano-sysup-rs`, `soberano-sysup-run.sh` e `soberano-update.sh`:
+  - **Pré-compilado (`fast` / `binary`)**: `pacman -Syu` + AUR + sync do Soberano com binários portáteis.
+  - **Parcial / Híbrido (`aur` / `partial`)**: `pacman -Syu` + recompila AUR e todas as 19 ferramentas Rust do Soberano nativamente (`-C target-cpu=native`).
+  - **Compilação Máxima (`source`)**: baixa PKGBUILDs oficiais (`pkgctl`/GitLab) e compila via `makepkg -march=native` + AUR + toda a suíte Rust.
+- **Projeto Soberano integrado:** exibe versão/tag local e commits pendentes, com botão dedicado **"Só Soberano"** (atualiza dotfiles + compila ferramentas Rust conforme o perfil, sem `pacman`/`sudo`) e **"Atualizar Tudo"**.
+- **Automação & Horário:** alterna entre **Manual**, **Auto (2h)** ou **Diário em `HH:MM`** via drop-in `~/.config/systemd/user/soberano-autoupdate.timer.d/schedule.conf`, além de notificação opcional (sem `sudo` em segundo plano) para pacotes Arch/AUR pendentes.
+- **Limpeza segura de legados:** detecta `pavucontrol`, `hyprlock` e `quickshell` via `soberano-cleanup-legacy.sh --list` somente quando o substituto Rust correspondente já está validado e sem dependentes.
+- Suporta `--cli` para TTY headless, `--help` e `--version`.

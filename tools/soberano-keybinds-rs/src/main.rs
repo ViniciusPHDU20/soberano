@@ -338,10 +338,18 @@ const SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         category: CategoryId::Utils,
+        name: "Soberano Audio (Mixer PipeWire)",
+        desc: "Canais virtuais, roteamento de apps, volume e cenas de áudio",
+        keys: &[("SUPER", "+"), ("ALT", "+"), ("O", "")],
+        search_tags: "audio som mixer volume pipewire canais apps soberano-audio pavucontrol",
+        requires_live_wallpaper: false,
+    },
+    ShortcutDef {
+        category: CategoryId::Utils,
         name: "Bloquear Sessão",
-        desc: "Bloqueia a tela imediatamente",
+        desc: "Bloqueia a tela com Soberano Lock (ext-session-lock-v1)",
         keys: &[("SUPER", "+"), ("L", "")],
-        search_tags: "bloquear sessao lock tela loginctl",
+        search_tags: "bloquear sessao lock tela soberano-lock loginctl",
         requires_live_wallpaper: false,
     },
     ShortcutDef {

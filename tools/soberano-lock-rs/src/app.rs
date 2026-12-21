@@ -23,7 +23,7 @@ use smithay_client_toolkit::session_lock::{
 };
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 use wayland_client::globals::{GlobalList, registry_queue_init};
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_seat, wl_surface};
@@ -280,12 +280,8 @@ impl LockApp {
             1
         } else if self.shake_active() {
             16
-        } else if self.checking {
+        } else if self.checking || (self.video.is_some() && !self.video_failed) {
             33
-        } else if self.video.is_some() && !self.video_failed {
-            33
-        } else if self.lockout_until.is_some() {
-            100
         } else {
             100
         }
@@ -331,16 +327,11 @@ impl LockApp {
         }
 
         // PAM results
-        loop {
-            match self.auth_rx.try_recv() {
-                Ok(outcome) => {
-                    self.handle_auth(outcome);
-                    self.dirty = true;
-                    if self.exit || self.needs_roundtrip_exit {
-                        return Ok(());
-                    }
-                }
-                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+        while let Ok(outcome) = self.auth_rx.try_recv() {
+            self.handle_auth(outcome);
+            self.dirty = true;
+            if self.exit || self.needs_roundtrip_exit {
+                return Ok(());
             }
         }
 
@@ -486,13 +477,9 @@ impl LockApp {
         if self.password.is_empty() {
             return;
         }
-        let mut chars: Vec<char> = self.password.chars().collect();
-        chars.pop();
-        let mut next = Zeroizing::new(String::with_capacity(self.password.len()));
-        for c in chars {
-            next.push(c);
-        }
-        // Old Zeroizing<String> drops here and wipes its buffer.
+        self.password.pop();
+        let next = Zeroizing::new(self.password.to_string());
+        // Dropping the previous Zeroizing<String> wipes its full buffer including popped bytes.
         self.password = next;
         if matches!(self.failure, Failure::Denied) {
             self.failure = Failure::None;
@@ -583,11 +570,11 @@ impl LockApp {
                 .max(1.0) as usize;
             if dots > max_dots {
                 let mut s = String::from("…");
-                s.extend(std::iter::repeat(mask_char).take(max_dots.saturating_sub(1)));
+                s.extend(std::iter::repeat_n(mask_char, max_dots.saturating_sub(1)));
                 (s, false)
             } else {
                 (
-                    std::iter::repeat(mask_char).take(dots).collect::<String>(),
+                    std::iter::repeat_n(mask_char, dots).collect::<String>(),
                     false,
                 )
             }

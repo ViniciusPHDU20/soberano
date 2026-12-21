@@ -414,7 +414,7 @@ icon-name = "cm-mod-tape-symbolic"
 icon-color = "accent"
 icon-bg-color = "transparent"
 label-color = "accent"
-left-click = "pavucontrol"
+left-click = "bash -c '$HOME/.local/bin/soberano-audio'"
 right-click = "bash -c '$HOME/dotfiles/scripts/soberano-sound-ctl.sh'"
 
 [[modules.custom]]

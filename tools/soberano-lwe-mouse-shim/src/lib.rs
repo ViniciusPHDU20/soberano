@@ -13,7 +13,8 @@
 //!    any internal C++ struct fields (100% ABI-independent across `linux-wallpaperengine`
 //!    forks and versions), querying Hyprland IPC `j/cursorpos` at up to 125 Hz and falling
 //!    back seamlessly via `dlsym(RTLD_NEXT, ...)` on non-Hyprland compositors.
-//! 2. `eglSwapBuffers` to force `eglSwapInterval(display, 0)` once. On NVIDIA's Wayland
+//! 2. `eglSwapBuffers` to force `eglSwapInterval(display, 0)` once per EGL surface (one per
+//!    monitor), plus `eglDestroySurface` to forget recreated surfaces. On NVIDIA's Wayland
 //!    EGL, the default swap interval 1 blocks ~one vblank inside `eglSwapBuffers` even
 //!    though LWE already paces itself with `wl_surface_frame`; that double wait halves
 //!    effective refresh (82.5 fps on 165 Hz). Disabling EGL's internal wait lets LWE's
@@ -26,7 +27,6 @@ use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -35,41 +35,160 @@ const SYMBOL_NAME: &[u8] =
     b"_ZNK15WallpaperEngine5Input7Drivers17WaylandMouseInput8positionEv\0";
 const EGL_SWAP_BUFFERS_SYMBOL: &[u8] = b"eglSwapBuffers\0";
 const EGL_SWAP_INTERVAL_SYMBOL: &[u8] = b"eglSwapInterval\0";
+const EGL_GET_CURRENT_SURFACE_SYMBOL: &[u8] = b"eglGetCurrentSurface\0";
+const EGL_DESTROY_SURFACE_SYMBOL: &[u8] = b"eglDestroySurface\0";
+/// `EGL_DRAW` from EGL 1.4 (`eglGetCurrentSurface` readdraw selector).
+const EGL_DRAW: i32 = 0x3059;
+/// One entry per output viewport; far above any real monitor count.
+const MAX_TRACKED_SURFACES: usize = 32;
 
 type EglSwapBuffersFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
 type EglSwapIntervalFn = unsafe extern "C" fn(*mut c_void, i32) -> u32;
+type EglGetCurrentSurfaceFn = unsafe extern "C" fn(i32) -> *mut c_void;
+type EglDestroySurfaceFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
 
-static EGL_INTERVAL_READY: AtomicBool = AtomicBool::new(false);
-static REAL_EGL_SWAP_BUFFERS: OnceLock<usize> = OnceLock::new();
+#[derive(Clone, Copy)]
+struct EglFns {
+    swap_buffers: usize,
+    swap_interval: usize,
+    get_current_surface: usize,
+    destroy_surface: usize,
+}
+
+static EGL_FNS: OnceLock<EglFns> = OnceLock::new();
+static SWAP_ZERO_SURFACES: Mutex<SurfaceSet> = Mutex::new(SurfaceSet::new());
 
 extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const i8) -> *mut c_void;
 }
 
-/// Dynamic override for `eglSwapBuffers`: disables EGL's internal vblank block once so
-/// LWE's own `wl_surface_frame` pacing controls the presentation rate.
+fn egl_fns() -> EglFns {
+    *EGL_FNS.get_or_init(|| unsafe {
+        let sym = |name: &[u8]| dlsym(RTLD_NEXT, name.as_ptr() as *const i8) as usize;
+        EglFns {
+            swap_buffers: sym(EGL_SWAP_BUFFERS_SYMBOL),
+            swap_interval: sym(EGL_SWAP_INTERVAL_SYMBOL),
+            get_current_surface: sym(EGL_GET_CURRENT_SURFACE_SYMBOL),
+            destroy_surface: sym(EGL_DESTROY_SURFACE_SYMBOL),
+        }
+    })
+}
+
+/// Fixed-capacity set of EGL surface handles that already run with swap interval 0.
+/// `eglSwapInterval` only affects the draw surface bound at call time, and LWE owns one
+/// EGL window surface per monitor, so the setting must be tracked per surface.
+pub struct SurfaceSet {
+    items: [usize; MAX_TRACKED_SURFACES],
+    len: usize,
+}
+
+impl SurfaceSet {
+    pub const fn new() -> Self {
+        Self {
+            items: [0; MAX_TRACKED_SURFACES],
+            len: 0,
+        }
+    }
+
+    pub fn contains(&self, surface: usize) -> bool {
+        self.items[..self.len].contains(&surface)
+    }
+
+    /// Returns `false` when full; the caller then just re-applies the interval next frame.
+    pub fn insert(&mut self, surface: usize) -> bool {
+        if surface == 0 || self.contains(surface) {
+            return true;
+        }
+        if self.len == MAX_TRACKED_SURFACES {
+            return false;
+        }
+        self.items[self.len] = surface;
+        self.len += 1;
+        true
+    }
+
+    pub fn remove(&mut self, surface: usize) {
+        if let Some(idx) = self.items[..self.len].iter().position(|&s| s == surface) {
+            self.len -= 1;
+            self.items[idx] = self.items[self.len];
+            self.items[self.len] = 0;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Default for SurfaceSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Dynamic override for `eglSwapBuffers`: sets swap interval 0 once per EGL surface so
+/// LWE's own `wl_surface_frame` pacing controls the presentation rate on every monitor.
 ///
 /// # Safety
 /// Called by the Wayland/EGL client with valid EGL display/surface handles.
 #[no_mangle]
 pub unsafe extern "C" fn eglSwapBuffers(display: *mut c_void, surface: *mut c_void) -> u32 {
-    let swap_addr = *REAL_EGL_SWAP_BUFFERS.get_or_init(|| {
-        dlsym(RTLD_NEXT, EGL_SWAP_BUFFERS_SYMBOL.as_ptr() as *const i8) as usize
-    });
+    let fns = egl_fns();
 
-    if !EGL_INTERVAL_READY.swap(true, Ordering::AcqRel) {
-        let interval_addr = dlsym(RTLD_NEXT, EGL_SWAP_INTERVAL_SYMBOL.as_ptr() as *const i8);
-        if !interval_addr.is_null() {
-            let set_interval: EglSwapIntervalFn = std::mem::transmute(interval_addr);
-            let _ = set_interval(display, 0);
+    if fns.swap_interval != 0 && !surface.is_null() {
+        let surf_key = surface as usize;
+        let mut applied = SWAP_ZERO_SURFACES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !applied.contains(surf_key) {
+            // eglSwapInterval targets the current draw surface. LWE calls makeCurrent()
+            // for this viewport right before swapping; verify it so the setting never
+            // lands on a different monitor's surface.
+            let bound_to_this = if fns.get_current_surface != 0 {
+                let get_current: EglGetCurrentSurfaceFn =
+                    std::mem::transmute(fns.get_current_surface);
+                get_current(EGL_DRAW) == surface
+            } else {
+                true
+            };
+            if bound_to_this {
+                let set_interval: EglSwapIntervalFn = std::mem::transmute(fns.swap_interval);
+                if set_interval(display, 0) != 0 {
+                    applied.insert(surf_key);
+                }
+            }
         }
     }
 
-    if swap_addr == 0 {
+    if fns.swap_buffers == 0 {
         return 0;
     }
-    let swap_buffers: EglSwapBuffersFn = std::mem::transmute(swap_addr);
+    let swap_buffers: EglSwapBuffersFn = std::mem::transmute(fns.swap_buffers);
     swap_buffers(display, surface)
+}
+
+/// Dynamic override for `eglDestroySurface`: forgets the handle so a recreated surface
+/// (monitor hotplug, DPMS wake, resize) that reuses the same address gets interval 0 again.
+///
+/// # Safety
+/// Called by the EGL client with valid EGL display/surface handles.
+#[no_mangle]
+pub unsafe extern "C" fn eglDestroySurface(display: *mut c_void, surface: *mut c_void) -> u32 {
+    SWAP_ZERO_SURFACES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(surface as usize);
+
+    let fns = egl_fns();
+    if fns.destroy_surface == 0 {
+        return 0;
+    }
+    let destroy: EglDestroySurfaceFn = std::mem::transmute(fns.destroy_surface);
+    destroy(display, surface)
 }
 
 /// System V AMD64 ABI match for `glm::dvec2` (returned in `xmm0` = `x`, `xmm1` = `y`).
@@ -408,6 +527,31 @@ pub unsafe extern "C" fn _ZNK15WallpaperEngine5Input7Drivers17WaylandMouseInput8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_set_tracks_each_monitor_and_forgets_destroyed_surfaces() {
+        let mut set = SurfaceSet::new();
+        assert!(set.is_empty());
+        assert!(set.insert(0x1000));
+        assert!(set.insert(0x2000));
+        assert!(set.insert(0x1000));
+        assert!(set.insert(0));
+        assert_eq!(set.len(), 2);
+        assert!(set.contains(0x1000) && set.contains(0x2000));
+
+        set.remove(0x1000);
+        assert!(!set.contains(0x1000));
+        assert!(set.contains(0x2000));
+        set.remove(0xdead);
+        assert_eq!(set.len(), 1);
+
+        for i in 1..MAX_TRACKED_SURFACES {
+            assert!(set.insert(0x10_0000 + i));
+        }
+        assert_eq!(set.len(), MAX_TRACKED_SURFACES);
+        assert!(!set.insert(0xffff_0000));
+        assert!(set.insert(0x2000));
+    }
 
     #[test]
     fn parses_cursorpos_json_including_negative_and_float() {

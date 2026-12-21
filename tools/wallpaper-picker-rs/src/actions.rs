@@ -1152,6 +1152,38 @@ pub fn detect_primary_refresh_rate() -> Option<u32> {
     parse_primary_monitor_refresh_json(&out.stdout)
 }
 
+pub(crate) fn parse_max_monitor_refresh_json(json_bytes: &[u8]) -> Option<u32> {
+    parse_active_monitors(json_bytes)
+        .into_iter()
+        .filter_map(|m| m.refresh_hz)
+        .max()
+}
+
+/// Highest rounded refresh rate (Hz) among active, non-mirrored Hyprland monitors.
+pub fn detect_max_refresh_rate() -> Option<u32> {
+    let out = Command::new("hyprctl").args(["monitors", "-j"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_max_monitor_refresh_json(&out.stdout)
+}
+
+/// Maps the user's FPS choice to the `--fps` value handed to `linux-wallpaperengine`.
+///
+/// The Wayland driver of LWE waits for `wl_surface_frame` (one per vblank) and then
+/// `usleep`s for whatever is left of `1/fps`. When `fps` is equal to or slightly above the
+/// refresh rate, that sleep lands after the frame callback and misses the next vblank
+/// (measured: `--fps 165` on 165 Hz -> 156-159 fps, `--fps 240` -> 165). When the choice
+/// is at or above the fastest monitor, the compositor frame callback is already the real
+/// limit, so pass 1.5x the refresh rate to keep the sleep from ever firing.
+pub(crate) fn effective_lwe_fps(requested: u32, max_refresh_hz: Option<u32>) -> u32 {
+    let requested = requested.clamp(15, 1000);
+    match max_refresh_hz {
+        Some(hz) if hz >= 15 && requested >= hz => requested.max(hz.saturating_mul(3) / 2).clamp(15, 1000),
+        _ => requested,
+    }
+}
+
 pub fn detect_monitors() -> Vec<String> {
     if let Ok(out) = Command::new("hyprctl").args(["monitors", "-j"]).output() {
         if out.status.success() {
@@ -2771,6 +2803,8 @@ pub(crate) struct LweLaunchSpec<'a> {
     pub screenshot_out: Option<&'a Path>,
     pub screenshot_delay: u32,
     pub user_properties: &'a [(String, String)],
+    /// Fastest active monitor refresh (Hz); `None` when Hyprland IPC is unavailable.
+    pub max_refresh_hz: Option<u32>,
 }
 
 /// Builds canonical `linux-wallpaperengine` CLI arguments.
@@ -2809,7 +2843,7 @@ pub(crate) fn build_lwe_args(spec: &LweLaunchSpec<'_>) -> Vec<String> {
     args.push("--layer".to_string());
     args.push("background".to_string());
     args.push("--fps".to_string());
-    args.push(spec.cfg.fps.clamp(15, 360).to_string());
+    args.push(effective_lwe_fps(spec.cfg.fps, spec.max_refresh_hz).to_string());
 
     if let Some(assets) = spec.assets_dir {
         args.push("--assets-dir".to_string());
@@ -3119,6 +3153,7 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
         screenshot_out: screenshot_opt,
         screenshot_delay,
         user_properties: &user_properties,
+        max_refresh_hz: detect_max_refresh_rate(),
     });
 
     let mut prog = Vec::with_capacity(1 + lwe_args.len());
@@ -3602,6 +3637,7 @@ Sink Input #219
             screenshot_out: Some(shot),
             screenshot_delay: 18,
             user_properties: &[],
+            max_refresh_hz: None,
         });
 
         assert!(
@@ -3648,6 +3684,7 @@ Sink Input #219
             screenshot_out: None,
             screenshot_delay: 18,
             user_properties: &[],
+            max_refresh_hz: None,
         });
 
         assert!(args.iter().any(|a| a == "--silent"));
@@ -3679,6 +3716,26 @@ Sink Input #219
             Some((1440, 2560))
         );
         assert_eq!(parse_primary_monitor_refresh_json(sample), Some(165));
+        assert_eq!(parse_max_monitor_refresh_json(sample), Some(165));
+    }
+
+    #[test]
+    fn effective_fps_lifts_native_and_above_past_refresh_only() {
+        // 165 Hz panel: below-refresh choices pass through untouched
+        assert_eq!(effective_lwe_fps(30, Some(165)), 30);
+        assert_eq!(effective_lwe_fps(120, Some(165)), 120);
+        assert_eq!(effective_lwe_fps(144, Some(165)), 144);
+        // Native and above are lifted so the LWE post-frame usleep never fires
+        assert_eq!(effective_lwe_fps(165, Some(165)), 247);
+        assert_eq!(effective_lwe_fps(240, Some(165)), 247);
+        assert_eq!(effective_lwe_fps(360, Some(165)), 360);
+        // 144 Hz and 60 Hz panels
+        assert_eq!(effective_lwe_fps(144, Some(144)), 216);
+        assert_eq!(effective_lwe_fps(60, Some(60)), 90);
+        // Unknown refresh keeps the old clamped behaviour
+        assert_eq!(effective_lwe_fps(240, None), 240);
+        assert_eq!(effective_lwe_fps(5, None), 15);
+        assert_eq!(effective_lwe_fps(5000, None), 1000);
     }
 
     #[test]
@@ -3872,6 +3929,7 @@ Sink Input #219
             screenshot_out: None,
             screenshot_delay: 18,
             user_properties: &user_props,
+            max_refresh_hz: None,
         });
         assert!(args.windows(2).any(|w| w == ["--set-property", "audiobars1=1"]));
         assert!(args.windows(2).any(|w| w == ["--set-property", "xrayversion=1"]));

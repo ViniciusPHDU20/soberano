@@ -44,6 +44,9 @@ INSTALL_PROFILE="full"
 BUILD_MODE="binary"
 SYSUP_DEFAULT_MODE="fast"
 SYSUP_REBUILD_SCOPE="desktop"
+AUTO_UPDATE_MODE="periodic"
+AUTO_UPDATE_TIME="04:00"
+AUTO_UPDATE_NOTIFY_SYS="true"
 if [ -f "$SYS_CONF" ]; then
     # shellcheck disable=SC1090
     source "$SYS_CONF" 2>/dev/null || true
@@ -53,6 +56,7 @@ MODE="$SYSUP_DEFAULT_MODE"
 SCOPE="$SYSUP_REBUILD_SCOPE"
 DRY_RUN=false
 SAVE_DEFAULT=false
+PROJECT_ONLY=false
 BOOTSTRAP_PROFILE=""
 
 while [ $# -gt 0 ]; do
@@ -61,7 +65,7 @@ while [ $# -gt 0 ]; do
             cat <<EOF
 soberano-sysup-run — Atualizador Soberano com compilação nativa opcional
 Uso:
-  soberano-sysup-run.sh [--mode fast|aur|source] [--scope desktop|all] [--save-default] [--dry-run]
+  soberano-sysup-run.sh [--mode fast|aur|source] [--scope desktop|all] [--project-only] [--save-default] [--dry-run]
   soberano-sysup-run.sh --bootstrap-source [minimal|full]
 EOF
             exit 0
@@ -74,6 +78,8 @@ EOF
             shift; SCOPE="${1:-desktop}" ;;
         --scope=*)
             SCOPE="${1#--scope=}" ;;
+        --project-only)
+            PROJECT_ONLY=true ;;
         --save-default)
             SAVE_DEFAULT=true ;;
         --dry-run)
@@ -289,6 +295,11 @@ if [ -n "$BOOTSTRAP_PROFILE" ]; then
 fi
 
 save_system_conf() {
+    case "$MODE" in
+        source) BUILD_MODE="source" ;;
+        aur)    BUILD_MODE="partial" ;;
+        *)      BUILD_MODE="binary" ;;
+    esac
     mkdir -p "$(dirname "$SYS_CONF")"
     cat > "$SYS_CONF" << EOF
 # Soberano System Profile & Build Configuration
@@ -296,15 +307,38 @@ INSTALL_PROFILE="$INSTALL_PROFILE"
 BUILD_MODE="$BUILD_MODE"
 SYSUP_DEFAULT_MODE="$MODE"
 SYSUP_REBUILD_SCOPE="$SCOPE"
+AUTO_UPDATE_MODE="$AUTO_UPDATE_MODE"
+AUTO_UPDATE_TIME="$AUTO_UPDATE_TIME"
+AUTO_UPDATE_NOTIFY_SYS="$AUTO_UPDATE_NOTIFY_SYS"
 CPU_ARCH="$CPU_ARCH"
 HOST_ARCH="$HOST_ARCH"
 SAFE_JOBS="$SAFE_JOBS"
 EOF
-    success "Preferência salva em $SYS_CONF (padrão: $MODE / $SCOPE)"
+    success "Preferência salva em $SYS_CONF (padrão: $MODE / build=$BUILD_MODE / escopo=$SCOPE)"
 }
 
 if [ "$SAVE_DEFAULT" = true ] && [ "$DRY_RUN" != true ]; then
     save_system_conf
+fi
+
+# Project-only mode: updates Soberano dotfiles + Rust tools without touching pacman/sudo
+if [ "$PROJECT_ONLY" = true ]; then
+    info "Soberano Update (Somente Projeto) — Modo: ${MODE^^} | CPU: ${CPU_ARCH} (-j${SAFE_JOBS})"
+    if [ "$DRY_RUN" = true ]; then
+        printf " • Ação: soberano-update.sh (git pull + migrações + unidades)%s\n" \
+            "$([ "$MODE" != "fast" ] && echo " + tools/build.sh --force --clean (compilação nativa)" || echo "")"
+        exit 0
+    fi
+    info "[1/2] Sincronizando repositório Soberano e migrações..."
+    bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
+    if [ "$MODE" != "fast" ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
+        info "[2/2] Recompilando toda a suíte Rust do Soberano nativamente para $CPU_ARCH..."
+        bash "$DOTFILES_DIR/tools/build.sh" --force --clean --no-sudo || true
+    else
+        info "[2/2] Binários portáteis verificados (modo pré-compilado)."
+    fi
+    success "Projeto Soberano atualizado com sucesso!"
+    exit 0
 fi
 
 AUR_CMD=$(detect_aur_helper)
@@ -383,12 +417,12 @@ case "$MODE" in
         else
             info "[2/4] Nenhuma atualização AUR pendente."
         fi
-        info "[3/4] Compilando todas as ferramentas Rust locais para $CPU_ARCH..."
+        info "[3/4] Sincronizando dotfiles Soberano antes da compilação nativa..."
+        bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
+        info "[4/4] Compilando toda a suíte Rust local para $CPU_ARCH..."
         if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
             bash "$DOTFILES_DIR/tools/build.sh" --force --clean || true
         fi
-        info "[4/4] Sincronizando dotfiles Soberano..."
-        bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
         ;;
     source)
         info "[1/4] Sincronizando sistema e bibliotecas base (pacman -Syu) antes de compilar..."
@@ -429,11 +463,11 @@ case "$MODE" in
             env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --rebuild --noconfirm || env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm || true
         fi
 
-        info "[4/4] Compilando suíte Rust Soberano e sincronizando dotfiles..."
+        info "[4/4] Sincronizando dotfiles e compilando suíte Rust Soberano nativamente..."
+        bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
         if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
             bash "$DOTFILES_DIR/tools/build.sh" --force --clean || true
         fi
-        bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
         ;;
     *)
         echo "Modo inválido: $MODE (use fast, aur ou source)" >&2

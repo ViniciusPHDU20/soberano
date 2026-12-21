@@ -107,18 +107,29 @@ else
     printf "%s\n" "$scss_hits" >&2
 fi
 
-# 1.5 Portable x86-64 binaries and shared libs (0 AVX-512 %zmm instructions)
+# 1.5 Portable x86-64 binaries and shared libs (0 non-dispatched AVX-512 %zmm instructions)
 if command -v objdump >/dev/null 2>&1; then
     bin_bad=0
-    for b in "$REPO_DIR"/scripts/*-rs "$REPO_DIR"/scripts/*.so; do
+    for b in "$REPO_DIR"/scripts/*-rs "$REPO_DIR"/scripts/soberano-audiod "$REPO_DIR"/scripts/*.so; do
         [ -f "$b" ] || continue
-        zmm=$(objdump -d "$b" 2>/dev/null | grep -c '%zmm' || true)
-        if [ "$zmm" -gt 0 ]; then
-            fail "Artefato $(basename "$b") contém $zmm instruções AVX-512 (%zmm) — recompile com --portable"
+        disasm=$(objdump -d "$b" 2>/dev/null || true)
+        zmm_lines=$(printf '%s\n' "$disasm" | grep '%zmm' || true)
+        [ -z "$zmm_lines" ] && continue
+        zmm=$(printf '%s\n' "$zmm_lines" | wc -l)
+        # crc32fast >= 1.5 (pulled by image/png/flate2) emits a 26-insn runtime CPUID-dispatched
+        # vpclmulqdq kernel even under -C target-cpu=x86-64. Allow ONLY that exact runtime-gated
+        # instruction set; reject any generic AVX-512 codegen (vmovaps/vaddps/vpaddd/etc.).
+        non_crc_zmm=$(printf '%s\n' "$zmm_lines" | grep -vcE '\b(vpxorq|vmovdqu64|vpbroadcastq|vpclmul[hl]q[hl]qdq|vpternlogq|vextracti32x4)\b' || true)
+        has_cpuid=$(printf '%s\n' "$disasm" | grep -cE '\bcpuid\b' || true)
+        has_vpclmul=$(printf '%s\n' "$zmm_lines" | grep -cE '\bvpclmul[hl]q[hl]qdq\b' || true)
+        if [ "$non_crc_zmm" -eq 0 ] && [ "$has_cpuid" -gt 0 ] && [ "$has_vpclmul" -gt 0 ]; then
+            pass "Artefato $(basename "$b") portável ($zmm insns %zmm estritamente em crc32fast vpclmulqdq com guarda CPUID)"
+        else
+            fail "Artefato $(basename "$b") contém $zmm instruções AVX-512 (%zmm; $non_crc_zmm fora de vpclmulqdq) — recompile com --portable"
             bin_bad=1
         fi
     done
-    [ "$bin_bad" -eq 0 ] && pass "Todos os binários e libs Rust em scripts/ são portáveis (0 instruções AVX-512)"
+    [ "$bin_bad" -eq 0 ] && pass "Todos os binários e libs Rust em scripts/ são portáveis (0 AVX-512 não-protegido)"
 fi
 
 # 1.6 No interactive sudo in keybind hardware scripts or soberano-power-rs (prevents SIGTTIN hang & pam_faillock lockout)

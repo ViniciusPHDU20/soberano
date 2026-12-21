@@ -104,13 +104,13 @@ else
     rec_fail "Git / Repositório" "$DOTFILES_DIR não é um repositório git"
 fi
 
-# 2. All 16 Rust binaries health & ~/.local/bin symlinks
+# 2. All Rust binaries health & ~/.local/bin symlinks
 BINARIES=(
     wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs
     soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs
     soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs
     soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs
-    soberano-sounds-gen-rs
+    soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod
 )
 BAD_BINS=()
 MISSING_LINKS=()
@@ -129,7 +129,7 @@ for b in "${BINARIES[@]}"; do
 done
 
 if [ ${#BAD_BINS[@]} -eq 0 ]; then
-    rec_ok "Binários Rust (16)" "16/16 executáveis e compatíveis com esta CPU"
+    rec_ok "Binários Rust (${#BINARIES[@]})" "${#BINARIES[@]}/${#BINARIES[@]} executáveis e compatíveis com esta CPU"
 else
     rec_fail "Binários Rust" "Incompatíveis/ausentes: ${BAD_BINS[*]}"
     if [ "$DO_FIX" = true ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
@@ -152,7 +152,7 @@ if [ -d "$DOTFILES_DIR/tools/soberano-lwe-mouse-shim" ]; then
     fi
 fi
 
-if [ ${#MISSING_LINKS[@]} -eq 0 ] && [ -L "$HOME/.local/bin/soberano-doctor" ] && [ -L "$HOME/.local/bin/soberano-power" ]; then
+if [ ${#MISSING_LINKS[@]} -eq 0 ] && [ -L "$HOME/.local/bin/soberano-doctor" ] && [ -L "$HOME/.local/bin/soberano-power" ] && [ -L "$HOME/.local/bin/soberano-lock" ] && [ -L "$HOME/.local/bin/soberano-audio" ]; then
     rec_ok "Symlinks ~/.local/bin" "Todos os links de binários e comandos ativos"
 else
     rec_warn "Symlinks ~/.local/bin" "Faltando: ${MISSING_LINKS[*]:-atalhos auxiliares}"
@@ -258,6 +258,17 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
                 setsid -f "$DOTFILES_DIR/scripts/soberano-soundd-rs" >/dev/null 2>&1 || true
             fi
             rec_fix "soberano-soundd-rs" "Daemon iniciado (systemd --user)"
+        fi
+    fi
+
+    if systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null; then
+        rec_ok "soberano-audiod.service" "Ativo (daemon headless PipeWire)"
+    elif systemctl --user is-active --quiet pipewire.service 2>/dev/null; then
+        rec_warn "soberano-audiod.service" "Inativo durante sessão com PipeWire ativo"
+        if [ "$DO_FIX" = true ] && [ -f "$CONFIG_DIR/systemd/user/soberano-audiod.service" ]; then
+            systemctl --user reset-failed soberano-audiod.service >/dev/null 2>&1 || true
+            systemctl --user enable --now soberano-audiod.service >/dev/null 2>&1 || true
+            rec_fix "soberano-audiod.service" "Daemon iniciado (systemd --user)"
         fi
     fi
 else

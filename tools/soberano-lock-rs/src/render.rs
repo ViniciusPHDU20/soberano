@@ -1026,6 +1026,7 @@ struct PreparedText {
     color: Color,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rect_instance(
     x: f32,
     y: f32,

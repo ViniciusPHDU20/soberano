@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Soberano — aposentadoria segura de pacotes legados (pavucontrol, hyprlock, quickshell)
+# Só remove um pacote antigo quando:
+#   1. Ele está instalado e não é dependência de nenhum outro pacote (Required By = None).
+#   2. O substituto nativo em Rust do Soberano está instalado e verificado saudável.
+#
+# Uso:
+#   soberano-cleanup-legacy.sh [--list] [--yes] [--dry-run] [--only pavucontrol|hyprlock|quickshell|all]
+# ==============================================================================
+set -uo pipefail
+
+YES=false
+DRY=false
+LIST_ONLY=false
+TARGET="all"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --yes|-y) YES=true ;;
+        --dry-run|-n) DRY=true ;;
+        --list) LIST_ONLY=true ;;
+        --only) shift; TARGET="${1:-all}" ;;
+        --only=*) TARGET="${1#--only=}" ;;
+        -h|--help)
+            cat <<'EOF'
+soberano-cleanup-legacy — Remoção segura de legados substituídos pela suíte Rust Soberano
+Uso:
+  soberano-cleanup-legacy [--list] [--yes] [--dry-run] [--only pavucontrol|hyprlock|quickshell|all]
+EOF
+            exit 0
+            ;;
+    esac
+    shift
+done
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+DOTFILES_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+
+say() { printf '%s\n' "$*" >&2; }
+
+command -v pacman >/dev/null 2>&1 || exit 0
+
+pkg_is_unneeded() {
+    local pkg="$1"
+    pacman -Qq "$pkg" >/dev/null 2>&1 || return 1
+    local req
+    req=$(LC_ALL=C pacman -Qi "$pkg" 2>/dev/null | awk -F': ' '/^Required By/{print $2; exit}')
+    [ -z "$req" ] || [ "$req" = "None" ]
+}
+
+replacement_ready() {
+    local pkg="$1"
+    case "$pkg" in
+        pavucontrol)
+            [ -x "$DOTFILES_DIR/scripts/soberano-audiod" ] || return 1
+            [ -x "$DOTFILES_DIR/scripts/soberano-audiod-rs" ] || return 1
+            WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$DOTFILES_DIR/scripts/soberano-audiod" --help >/dev/null 2>&1 || return 1
+            WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$DOTFILES_DIR/scripts/soberano-audiod-rs" --help >/dev/null 2>&1 || return 1
+            # In an active graphical session with PipeWire, require the daemon unit to be active or installed.
+            if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && command -v systemctl >/dev/null 2>&1 \
+                && systemctl --user is-active --quiet pipewire.service 2>/dev/null; then
+                systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null \
+                    || [ -f "$CONFIG_DIR/systemd/user/soberano-audiod.service" ] || return 1
+            fi
+            return 0
+            ;;
+        hyprlock)
+            [ -x "$DOTFILES_DIR/scripts/soberano-lock-rs" ] || return 1
+            WAYLAND_DISPLAY="" DISPLAY="" timeout 2 "$DOTFILES_DIR/scripts/soberano-lock-rs" --check >/dev/null 2>&1 || return 1
+            return 0
+            ;;
+        quickshell)
+            [ -x "$DOTFILES_DIR/scripts/soberano-overview-rs" ] || return 1
+            ! pgrep -x qs >/dev/null 2>&1 || return 1
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+case "$TARGET" in
+    all)        CANDIDATES=(pavucontrol hyprlock quickshell) ;;
+    pavucontrol|hyprlock|quickshell) CANDIDATES=("$TARGET") ;;
+    *)          say "alvo desconhecido: $TARGET"; exit 2 ;;
+esac
+
+READY_PKGS=()
+for pkg in "${CANDIDATES[@]}"; do
+    if pkg_is_unneeded "$pkg" && replacement_ready "$pkg"; then
+        READY_PKGS+=("$pkg")
+    fi
+done
+
+if [ "$LIST_ONLY" = true ]; then
+    for pkg in "${READY_PKGS[@]}"; do
+        printf '%s\n' "$pkg"
+    done
+    exit 0
+fi
+
+if [ ${#READY_PKGS[@]} -eq 0 ]; then
+    say "Nenhum pacote legado elegível para remoção segura."
+    exit 0
+fi
+
+if [ "$DRY" = true ]; then
+    say "[dry-run] sudo pacman -Rns --noconfirm ${READY_PKGS[*]}"
+    exit 0
+fi
+
+if [ "$YES" != true ]; then
+    printf 'Remover pacote(s) legado(s) substituídos pela suíte Soberano (%s)? [s/N] ' "${READY_PKGS[*]}" >&2
+    read -r answer
+    case "${answer:-}" in
+        s|S|y|Y) ;;
+        *) say "Mantido sem alterações."; exit 0 ;;
+    esac
+fi
+
+sudo pacman -Rns --noconfirm "${READY_PKGS[@]}"

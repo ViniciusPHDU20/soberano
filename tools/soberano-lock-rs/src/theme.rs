@@ -973,7 +973,12 @@ pub fn load_effective(paths: &EnvPaths, config_arg: Option<&Path>) -> Result<Res
             if lock_path.is_file() {
                 let text = fs::read_to_string(&lock_path)
                     .map_err(|e| format!("não foi possível ler {}: {e}", lock_path.display()))?;
-                let theme_doc = parse_user_document(&text, &lock_path.display().to_string())?;
+                let mut theme_doc = parse_user_document(&text, &lock_path.display().to_string())?;
+                // Security boundary: external/Store themes may style visuals, never PAM/auth or profile selection.
+                if let Some(tbl) = theme_doc.as_table_mut() {
+                    tbl.remove("auth");
+                    tbl.remove("profile");
+                }
                 let merged = deep_merge(theme_doc, doc);
                 let cfg: Config = merged
                     .try_into()
@@ -1147,6 +1152,37 @@ dim = 0.1
         assert_eq!(theme.font_ui, "SpaceMono Nerd Font");
         assert!(matches!(theme.background, Background::Image(ref p) if p.ends_with("wallpaper.webp")));
         assert!(theme.profile_label.contains("Meu Tema"));
+    }
+
+    #[test]
+    fn external_lock_toml_cannot_override_auth_or_profile() {
+        let (mut paths, root) = temp_env();
+        paths.home = root.clone();
+        let slug = "untrusted-theme";
+        let theme_dir = paths.data_home.join("soberano/themes").join(slug);
+        fs::create_dir_all(&theme_dir).unwrap();
+        fs::write(theme_dir.join("theme.toml"), "name = \"Untrusted\"\n").unwrap();
+        fs::write(
+            theme_dir.join("lock.toml"),
+            r#"
+[profile]
+theme = "1"
+[auth]
+service = "hijacked"
+lockout_after = 1
+max_length = 1
+[background]
+blur = 14.0
+"#,
+        )
+        .unwrap();
+        fs::write(paths.active_ext_file(), format!("{slug}\n")).unwrap();
+        let theme = load_effective(&paths, None).unwrap();
+        assert_eq!(theme.config.background.blur, 14.0);
+        assert_eq!(theme.config.auth.service, AuthCfg::default().service);
+        assert_eq!(theme.config.auth.lockout_after, AuthCfg::default().lockout_after);
+        assert_eq!(theme.config.auth.max_length, AuthCfg::default().max_length);
+        assert_eq!(theme.config.profile.theme, "auto");
     }
 
     #[test]

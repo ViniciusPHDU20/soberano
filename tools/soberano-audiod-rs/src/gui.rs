@@ -11,7 +11,7 @@ use crate::ipc;
 use crate::store::{load_config, Paths};
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, glib, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DropDown,
+    gdk, gio, glib, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DropDown,
     Entry, Label, Notebook, Orientation, Scale, ScrolledWindow, ToggleButton,
 };
 use async_channel::Sender as UiSender;
@@ -73,6 +73,7 @@ struct GuiState {
     scenes_sig: String,
     channel_rows: Vec<ChannelRow>,
     app_rows: Vec<AppRow>,
+    _theme_monitors: Vec<gio::FileMonitor>,
 }
 
 fn build_css() -> String {
@@ -80,7 +81,7 @@ fn build_css() -> String {
     let st = soberano_theme_style::ThemeUiStyle::active();
     let shell_bg = st.shell_bg_css("@window_bg_color");
     let shell_border = st.shell_border_css("@accent_color", "@window_fg_color");
-    let texture = st.texture_css(".audio-card", ".audio-card");
+    let texture = st.texture_css(".audio-shell", ".audio-card, .audio-header");
     let entry_sb = st.entry_and_scrollbar_css("@accent_color", "@window_fg_color");
     format!(
         r#"{colors}
@@ -88,14 +89,18 @@ window.audio-window {{
     background-color: {shell_bg};
 }}
 .audio-shell {{
+    background-color: {shell_bg};
+    border: {shell_bw}px solid {shell_border};
+    border-radius: {shell_radius}px;
+    margin: 6px;
     padding: 14px 16px 16px 16px;
     font-family: {font_family};
 }}
 .audio-header {{
     padding: 10px 12px;
     border: {shell_bw}px solid {shell_border};
-    border-radius: {shell_radius}px;
-    background-color: alpha(@window_bg_color, 0.55);
+    border-radius: {card_radius}px;
+    background-color: alpha(@card_bg_color, 0.58);
 }}
 .audio-title {{
     font-size: 14px;
@@ -120,28 +125,30 @@ window.audio-window {{
     font-size: 12px;
     font-weight: 800;
     color: alpha(@window_fg_color, 0.86);
+    letter-spacing: {letter_spacing};
+    text-transform: {title_transform};
     margin-top: 6px;
 }}
 .audio-card {{
     background-color: alpha(@card_bg_color, 0.72);
-    border: 1px solid alpha(@window_fg_color, 0.10);
+    border: 1px solid alpha(@window_fg_color, 0.12);
     border-radius: {card_radius}px;
     padding: 8px 10px;
 }}
 .audio-card-active {{
-    border-color: alpha(@accent_color, 0.55);
+    border-color: alpha(@accent_color, 0.60);
 }}
 .audio-badge {{
     font-size: 10px;
     font-weight: 800;
     color: @accent_fg_color;
     background-color: @accent_color;
-    border-radius: 999px;
+    border-radius: {pill_radius}px;
     padding: 1px 8px;
     letter-spacing: 0.04em;
 }}
 .audio-warn {{
-    color: #e5a50a;
+    color: @destructive_color;
 }}
 .audio-name {{
     font-size: 13px;
@@ -168,6 +175,9 @@ button.audio-btn {{
     font-weight: 700;
     padding: 6px 10px;
     box-shadow: none;
+    outline-style: none;
+    outline-width: 0px;
+    outline-color: transparent;
 }}
 button.audio-btn:hover {{
     background-image: none;
@@ -191,20 +201,26 @@ button.audio-btn-primary:hover {{
     background-color: alpha(@accent_color, 0.85);
     color: @accent_fg_color;
 }}
+dropdown > button, entry, scale, notebook tab {{
+    border-radius: {control_radius}px;
+    outline-style: none;
+    outline-width: 0px;
+    outline-color: transparent;
+}}
 scale trough {{
     min-height: 6px;
-    border-radius: 999px;
+    border-radius: {pill_radius}px;
     background-color: alpha(@window_fg_color, 0.14);
 }}
 scale highlight {{
     min-height: 6px;
-    border-radius: 999px;
+    border-radius: {pill_radius}px;
     background-color: @accent_color;
 }}
 scale slider {{
     min-width: 14px;
     min-height: 14px;
-    border-radius: 999px;
+    border-radius: {pill_radius}px;
     background-color: @accent_color;
     border: 2px solid @accent_fg_color;
 }}
@@ -227,7 +243,44 @@ notebook tab:checked {{
         title_transform = st.title_transform,
         card_radius = st.card_radius,
         control_radius = st.control_radius,
+        pill_radius = st.pill_radius,
     )
+}
+
+/// Zero-polling inotify watcher: reloads Matugen + Soberano theme CSS immediately
+/// whenever the desktop theme or wallpaper changes while the Audio window is open.
+fn watch_theme_changes(provider: &CssProvider) -> Vec<gio::FileMonitor> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let cache = std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| format!("{home}/.cache"));
+    let cfg = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{home}/.config"));
+    let watched = [
+        PathBuf::from(&cfg).join("gtk-4.0/colors.css"),
+        PathBuf::from(&cache).join(soberano_theme_style::ACTIVE_THEME_FILE),
+        PathBuf::from(&cache).join(soberano_theme_style::ACTIVE_EXT_SLUG_FILE),
+        PathBuf::from(&cache).join(soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE),
+    ];
+    let queued = Rc::new(Cell::new(false));
+    let mut monitors = Vec::new();
+    for path in watched {
+        let file = gio::File::for_path(&path);
+        if let Ok(mon) = file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
+            let prov = provider.clone();
+            let q = queued.clone();
+            mon.connect_changed(move |_, _, _, _| {
+                if q.replace(true) {
+                    return;
+                }
+                let prov = prov.clone();
+                let q = q.clone();
+                glib::timeout_add_local_once(Duration::from_millis(80), move || {
+                    q.set(false);
+                    prov.load_from_string(&build_css());
+                });
+            });
+            monitors.push(mon);
+        }
+    }
+    monitors
 }
 
 /// Commands handled sequentially by the single persistent RPC worker thread.
@@ -1398,6 +1451,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
             gtk4::STYLE_PROVIDER_PRIORITY_USER,
         );
     }
+    let theme_monitors = watch_theme_changes(&provider);
     let (width, height) = load_config(&Paths::from_env().config_file)
         .map(|c| (c.ui.window_width, c.ui.window_height))
         .unwrap_or((980, 640));
@@ -1578,6 +1632,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
         scenes_sig: String::new(),
         channel_rows: Vec::new(),
         app_rows: Vec::new(),
+        _theme_monitors: theme_monitors,
     }));
     let weak = Rc::downgrade(&state);
 
@@ -1769,5 +1824,22 @@ mod tests {
         ))));
         assert!(!fader_pending(&external, 81.3));
         assert!(external.get().is_none());
+    }
+
+    #[test]
+    fn css_has_zero_hardcoded_hex_outside_matugen_defines() {
+        let css = build_css();
+        for line in css.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("@define-color") {
+                continue;
+            }
+            assert!(
+                !trimmed.contains('#'),
+                "unexpected hardcoded hex in audio GUI CSS: {trimmed}"
+            );
+        }
+        assert!(css.contains(".audio-shell"));
+        assert!(css.contains("@destructive_color"));
     }
 }

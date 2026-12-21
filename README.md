@@ -173,7 +173,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 - **`soberano-wallpaper-watcher-rs` (Auto-Mute Live Wallpaper)**: Daemon enxuto em Rust que monitora foco/fullscreen do Hyprland via `.socket.sock`/`.socket2.sock` e streams de áudio externos via `pactl` (ignorando o próprio wallpaper e chats ociosos), silencia/retoma o áudio do live wallpaper e pausa/retoma `mpvpaper` em fullscreen real sem polling de `hyprctl`.
 - **`soberano-dashboard-rs` (Dashboard Adaptativo)**: Menu interno do dashboard em Rust + GTK4 que muda o emblema da barra, o arquétipo visual interno (Cyber HUD, Apple Control Center, Glass Crystal, Zen Editorial, Retro Mainframe, Drafting Sheet, Portal Lab C-137, Occult Sanctum, Horology, Sonar PPI, Origami Bauhaus, Mastering Deck e Biolum Sanctuary), sliders de volume/player e atalhos conforme o tema ativo.
 - **`soberano-cursors-gen-rs` (Motor de Cursores por Tema)**: Compilador paralelo em Rust (`librsvg` + Cairo + ZIP Deflate `.hlc`) que gera e aplica em milissegundos os 23 pacotes duais (`Hyprcursor` vetorial + `Xcursor` multi-DPI) adaptados a cada bundle.
-- **`soberano-sysup-rs` (Atualização & Compilação Nativa)**: Seletor gráfico (e `--cli`) que permite escolher em toda atualização entre modo rápido (`pacman`), recompilação AUR+Rust ou compilação máxima do código-fonte via `pkgctl`/`makepkg -march=native` (estilo Gentoo).
+- **`soberano-sysup-rs` (Central de Atualização, Agendamento & Compilação Nativa)**: Central gráfica GTK4 (`layer-shell`, paridade visual total com os 48 temas via `soberano-theme-style` + `gio::FileMonitor` ao vivo) e `--cli` que unifica o perfil de compilação em `~/.config/soberano/system.conf` (`fast`/`binary`, `aur`/`partial`, `source` via `pkgctl`/`makepkg -march=native`), permite atualizar **Só Soberano** (sem `sudo`) ou **Atualizar Tudo** (Soberano + Arch/AUR), configura agendamento (`Manual`, `Auto (2h)` ou `Diário HH:MM` via drop-in systemd), dispara avisos discretos de updates Arch/AUR e exibe aposentadoria segura de pacotes legados (`pavucontrol`/`hyprlock`/`quickshell`) quando o substituto Rust já está validado.
 - **Compilação Otimizada no Cliente (`target-cpu=native` + `mold`/`lld` + Anti-OOM)**: Durante a instalação via `install.sh` (perfis **Completo** ou **`--minimal`**, modo binário ou **`--source`**), os pacotes e as ferramentas são calibrados para a arquitetura/CPU real do usuário (`x86_64`, Zen 1–5, Intel, VMs ou `aarch64`) com limite seguro de threads por RAM.
 - **Organização Modular da Suíte Nativa**: Todo o código-fonte das **20 crates em Rust** (**19 binários**: `soberano-theme-rs`, `display-picker-rs`, `wallpaper-picker-rs`, `soberano-cockpit-bar-rs`, `soberano-draft-ruler-rs`, `soberano-theme-hud-rs`, `soberano-overview-rs`, `soberano-soundd-rs`, `soberano-sounds-gen-rs`, `soberano-power-rs`, `soberano-lock-rs`, `soberano-audiod-rs`, `soberano-audiod`, `soberano-keybinds-rs`, `soberano-hardware-menu-rs`, `soberano-wallpaper-watcher-rs`, `soberano-dashboard-rs`, `soberano-cursors-gen-rs` e `soberano-sysup-rs`; biblioteca interna `soberano-theme-style`; e shared library `soberano-lwe-mouse-shim`) é mantido unificado em `tools/`, com `build.sh` único e um README por crate — o índice completo está em [`tools/README.md`](tools/README.md). Zero `jq` nos scripts ou atalhos de runtime.
 - **Benchmarks Locais Reprodutíveis**: Rode `./bench/run.sh` (ou `./bench/run.sh --markdown`) para medir em tempo real Privado/PSS/RSS via `smaps_rollup`, CPU%, latência IPC do socket do Hyprland e tamanho dos binários na própria máquina.
@@ -204,9 +204,9 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ---
 
-## Fluxo do Projeto (Arquitetura v2.2.3)
+## Fluxo do Projeto (Arquitetura v2.3.0)
 
-Apenas **5 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs`, `soberano-wallpaper-watcher-rs` e `soberano-audiod`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
+Apenas **5 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs`, `soberano-wallpaper-watcher-rs` e `soberano-audiod`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, lockscreen, GUI de áudio, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
 ```mermaid
 flowchart LR
@@ -215,30 +215,38 @@ flowchart LR
     Hypr --> Wayle["wayle (Barra, OSD, Notificacoes)"]
     Hypr --> Sound["soberano-soundd-rs (.socket2.sock + D-Bus)"]
     Hypr --> Watch["soberano-wallpaper-watcher-rs (Auto-Mute)"]
+    Hypr --> Audiod["soberano-audiod (Control Plane PipeWire headless)"]
   end
 
   subgraph T["02 - Temas, Live Wallpaper e Shaders"]
     Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["Wayle SCSS, Kitty, Fuzzel, Btop, GTK, Cursores"]
     Theme["soberano-theme-rs (23 Temas, 26 Barras, Loja 25 SHA-256, scheme, animations)"] --> Matugen
     Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (Cairo)"]
-    WP["wallpaper-picker-rs (awww + linux-wallpaperengine + mpvpaper)"] --> Overlay["Overlay v3-hardlink + PKGV + Shim Mouse 125 Hz"]
+    WP["wallpaper-picker-rs (awww + linux-wallpaperengine + mpvpaper)"] --> Overlay["Overlay v3-hardlink + PKGV + Shim Mouse 125 Hz + EGL(0)"]
     WP --> Matugen
   end
 
   subgraph O["03 - Utilitarios Sob Demanda (0% RAM parados)"]
-    Ondemand["overview-rs, keybinds-rs, hardware-menu-rs, dashboard-rs, display-picker-rs"] --> Release["Executam e liberam 100% da RAM ao fechar"]
+    Ondemand["overview-rs, keybinds-rs, hardware-menu-rs, dashboard-rs, display-picker-rs, lock-rs, audiod-rs, sysup-rs"] --> Release["Executam e liberam 100% da RAM ao fechar"]
     Power["soberano-power-rs (--gamemode, --eco, --hibernate, --kill-active)"] --> Root["soberano-power-helper (root:root, 6 acoes literais)"]
   end
 
   subgraph M["04 - Instalacao Fixada e Atualizacao"]
-    BootInstall["curl install | bash (TAG + COMMIT_PIN) -> install.sh"] --> SysUpd["soberano-update.timer + soberano-migrate + soberano-doctor"]
-    SysUpd --> Builds["Backup atomico (ETXTBSY-safe) + LOCAL_BINARIES + QA VMs Arch/CachyOS"]
+    BootInstall["curl install | bash (TAG + COMMIT_PIN) -> install.sh"] --> SysUpd["soberano-sysup-rs + soberano-update + soberano-doctor"]
+    SysUpd --> Builds["Perfis binary/partial/source + Agendador + Backup atomico + QA VMs"]
   end
 
   Hypr -->|Super + Ctrl + B / Super + W| T
-  Hypr -->|Super + A / K / G / Shift + Q| O
+  Hypr -->|Super + A / K / G / L / Alt+O| O
   BootInstall --> Boot
 ```
+
+### Destaques da Versão `v2.3.0`
+- **Lockscreen nativo `soberano-lock-rs` (`Super + L`)**: construído em Rust sobre `ext-session-lock-v1` + `wgpu` + `glyphon`, com renderização adaptativa aos 48 temas/Matugen, vídeo/blur 25-tap, relógio localizado, PAM em thread dedicada (fail-closed) e fronteira de segurança impedindo que `lock.toml` de temas externos sobrescreva `[auth]` ou `[profile]`; botão de bloqueio do `soberano-dashboard-rs` integrado diretamente ao novo binário.
+- **Gestor de Áudio nativo `soberano-audiod` / `soberano-audiod-rs` (`Super + Alt + O` / `soberano-audio`)**: arquitetura split com daemon headless (`soberano-audiod`, 0 libs GTK/GLib/EGL, ~4 MB PSS) e GUI GTK4 com paridade visual nos 48 temas (`soberano-theme-style` + recarga ao vivo via `gio::FileMonitor`, zero hex hardcoded); entrega canais virtuais de saída, microfones virtuais (`Audio/Source/Virtual` com mix), regras de aplicativo com prioridade e override persistente, perfis automáticos por dispositivo, cenas TOML e `watch --json`; `soberano-soundd-rs` agora usa `pw-play -P` para blindar efeitos sonoros contra restauração de stream do WirePlumber.
+- **Central Unificada de Atualização, Agendamento & Compilação (`soberano-sysup-rs` + `soberano-sysup-run.sh` + `soberano-update.sh`)**: unifica o perfil de build (`fast`/`binary`, `aur`/`partial`, `source`) em `~/.config/soberano/system.conf`, corrige a ordem de build no modo nativo (`git pull` antes de `tools/build.sh --force --clean`), integra atualização **Só Soberano** (sem `sudo`) e **Atualizar Tudo**, oferece agendamento configurável (`Manual`, `Auto (2h)`, `Diário HH:MM` via drop-in systemd) + notificações discretas de updates Arch/AUR em segundo plano e aplica paridade visual com todos os 48 temas via `soberano-theme-style` + `gio::FileMonitor`.
+- **Aposentadoria segura de pacotes legados (`soberano-cleanup-legacy.sh`)**: remove `pavucontrol`, `hyprlock` ou `quickshell` apenas quando não são dependências de outro pacote (`Required By = None`) e o substituto Rust correspondente já passou nas verificações de integridade (disponível no `install.sh`, CLI e banner condicional na Central de Atualizações).
+- **Pacing pleno em monitores de alta taxa no Wallpaper Engine (`165 Hz` / `240 Hz`)**: `soberano-lwe-mouse-shim` agora aplica `eglSwapInterval(display, 0)` por superfície EGL (com rastreamento em `eglDestroySurface`) e `wallpaper-picker-rs` eleva automaticamente o teto efetivo do LWE (`effective_lwe_fps`) acima do `max_refresh_hz` detectado para neutralizar o `usleep` pós-frame do LWE e cravar `165 swaps/s` reais em painel `165 Hz`.
 
 ### Destaques da Versão `v2.2.3`
 - **Oficina Steam integrada, Login QR Code & Filtros multi-critério SFW/`18+` (`wallpaper-picker-rs --workshop`)**: nova aba **Oficina Steam** dentro do seletor GTK4 com sub-modos **Explorar** e **Inscritos** (nuvem da conta + `appworkshop_431960.acf` + fallback offline), busca por termo/URL/ID, ordenação (`Alta`, `Melhores`, `Recentes`), tipos (`Cena`, `Vídeo`, `Web`), alternador rápido de faixa (**SFW** / **Tudo (+18)** / **18+ (Mature)** / **Sugestivo**) e gaveta retrátil (`GtkRevealer`, `0 px` fechada) para **Período (`days=`)**, **Resolução** (com detecção automática do monitor ativo via Hyprland), **Gênero** e exclusão automática de aplicativos Windows (`.exe`), além de pareamento oficial sem senha via **QR Code vetorial Cairo (`IAuthenticationService` + Steam Guard Mobile)** e inscrição em 1 clique.
@@ -364,6 +372,7 @@ O instalador configura opcionalmente o **Soberano Auto-Updater**, mantendo a má
 | `Super + Alt + W` | Wallpaper Aleatório com Transição + Matugen |
 | `Super + Ctrl + B` | Soberano Studio (`soberano-theme-rs` — 23 bundles completos e 26 barras Wayle) |
 | `Super + Alt + M` | Controle dos Sons do Sistema (volume, mudo, desligar, testar) |
+| `Super + Alt + O` | Gestor de Áudio Soberano (`soberano-audio` — canais, microfones virtuais, apps e cenas PipeWire) |
 | `Super + Alt + B` | Seletor de Esquemas de Cores Material You |
 | `Super + Alt + S` | Alternar Shaders GLSL de Tela (Cyberpunk, CRT, etc.) |
 | `Super + Alt + A` | Seletor de Perfis de Animação do Hyprland |
@@ -446,7 +455,12 @@ soberano/
 │   ├── soberano-update.sh        # Motor de sincronização contínua Git
 │   ├── soberano-migrate.sh       # Executor das migrações versionadas (--list, --dry-run, --retry)
 │   ├── soberano-overview.sh      # Launcher do overview nativo (auto-recupera o binário)
+│   ├── soberano-cleanup-legacy.sh # Remoção segura de legados (pavucontrol, hyprlock, quickshell)
 │   ├── soberano-cleanup-quickshell.sh # Remoção assistida do pacote Quickshell
+│   ├── soberano-lock-rs          # Lockscreen nativo ext-session-lock-v1 (wgpu + glyphon + PAM)
+│   ├── soberano-audiod           # Daemon/CLI headless PipeWire (0 libs GTK)
+│   ├── soberano-audiod-rs        # GUI GTK4 + CLI do Gestor de Áudio Soberano
+│   ├── soberano-sysup-rs         # Central unificada de atualização, agendamento e compilação nativa
 │   ├── soberano-livewallpaper.sh # Shim compatível → wallpaper-picker-rs (Live Wallpapers + Matugen)
 │   ├── soberano-power-rs         # Motor nativo Rust de perfis de energia + GameMode + helper root
 │   ├── soberano-power-profile.sh # Shim compatível → soberano-power-rs (eco / balanced / compute / game)

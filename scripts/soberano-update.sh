@@ -91,6 +91,46 @@ notify() {
     fi
 }
 
+# Notifica atualizações de pacotes Arch/AUR pendentes em execuções automáticas
+# (sem nunca rodar sudo/pacman em segundo plano). Controlado por AUTO_UPDATE_NOTIFY_SYS em system.conf.
+check_system_updates_notice() {
+    [ "$BACKGROUND" = true ] || return 0
+    local notify_sys="true"
+    if [ -f "$CONFIG_DIR/soberano/system.conf" ]; then
+        local ns_line
+        ns_line="$(grep -m1 '^AUTO_UPDATE_NOTIFY_SYS=' "$CONFIG_DIR/soberano/system.conf" 2>/dev/null | cut -d= -f2 | tr -d '"' | tr -d ' ' || true)"
+        [ -n "$ns_line" ] && notify_sys="$ns_line"
+    fi
+    [ "$notify_sys" = "true" ] || return 0
+
+    local repo_n=0 aur_n=0
+    if command -v checkupdates >/dev/null 2>&1; then
+        repo_n="$(checkupdates 2>/dev/null | grep -c '[^[:space:]]' || true)"
+    fi
+    if command -v yay >/dev/null 2>&1; then
+        aur_n="$(yay -Qua 2>/dev/null | grep -c '[^[:space:]]' || true)"
+    elif command -v paru >/dev/null 2>&1; then
+        aur_n="$(paru -Qua 2>/dev/null | grep -c '[^[:space:]]' || true)"
+    fi
+
+    local total=$((repo_n + aur_n))
+    local marker="${XDG_CACHE_HOME:-$HOME/.cache}/soberano-sysup-notified.txt"
+    if [ "$total" -le 0 ]; then
+        rm -f "$marker" 2>/dev/null || true
+        return 0
+    fi
+    local prev=""
+    [ -f "$marker" ] && prev="$(cat "$marker" 2>/dev/null || true)"
+    local cur="${repo_n}:${aur_n}"
+    if [ "$prev" != "$cur" ]; then
+        printf '%s\n' "$cur" > "$marker" 2>/dev/null || true
+        if command -v notify-send >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+            notify-send -u normal -a "Soberano" "Atualizações do Sistema (${total})" \
+                "${repo_n} oficial(is) e ${aur_n} AUR aguardando. Abra o Soberano Update (clique direito no botão de upgrade da barra)." 2>/dev/null || true
+        fi
+    fi
+}
+
 # Quickshell aposentado: oferece a remoção uma vez. Com TTY pergunta no
 # terminal; vindo do botão da barra (sem TTY) abre uma janela para a pergunta;
 # no timer (--background) fica só o aviso do launcher.
@@ -418,12 +458,15 @@ sync_symlinks_and_units() {
     ln -sfn "$DOTFILES_DIR/scripts/soberano-power-rs" "$HOME/.local/bin/soberano-power" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-lock-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-lock" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" "$HOME/.local/bin/soberano-sysup-run" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-overview.sh" "$HOME/.local/bin/soberano-overview" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-quickshell.sh" "$HOME/.local/bin/soberano-cleanup-quickshell" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" "$HOME/.local/bin/soberano-cleanup-legacy" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-migrate.sh" "$HOME/.local/bin/soberano-migrate" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-livewallpaper.sh" "$HOME/.local/bin/soberano-livewallpaper" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-livewallpaper.sh" "$HOME/.local/bin/livewallpaper" 2>/dev/null || true
@@ -545,6 +588,7 @@ if [ "$RESUME" = false ]; then
         run_migrations
         offer_quickshell_retirement
         check_power_helper_notice
+        check_system_updates_notice
         log_event "up-to-date (${SHORT_LOCAL})"
         notify "Soberano" "✓ Seu sistema já está na versão mais recente (${SHORT_LOCAL})." "low"
         exit 0
@@ -592,6 +636,7 @@ LOCAL_BINARIES=(
     "scripts/soberano-sysup-rs"
     "scripts/soberano-power-rs"
     "scripts/soberano-sounds-gen-rs"
+    "scripts/soberano-lock-rs"
     "scripts/soberano-audiod-rs"
     "scripts/soberano-audiod"
 )
@@ -718,20 +763,39 @@ post_pull() {
     # Fix permissions
     chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR"/scripts/*.so "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
 
-    # Respeita o perfil escolhido na instalação (binary vs source).
-    # Em modo binary, binários pré-compilados recém-puxados no git pull que já
-    # passam no teste --help (0 AVX-512 / sem SIGILL) não precisam ser recompilados.
+    # Respeita o perfil escolhido na instalação ou no Soberano Update (binary vs partial vs source).
+    # Em modo binary/fast, binários pré-compilados recém-puxados no git pull que já
+    # passam no teste --help (portáveis / sem SIGILL) não precisam ser recompilados.
+    # Em modo partial/aur ou source, qualquer crate Rust alterada é compilada nativamente na CPU.
     local build_mode="binary"
-    if [ -f "$CONFIG_DIR/soberano/build-profile.env" ]; then
+    if [ -f "$CONFIG_DIR/soberano/system.conf" ]; then
+        local bm_line dm_line
+        bm_line="$(grep -m1 '^BUILD_MODE=' "$CONFIG_DIR/soberano/system.conf" 2>/dev/null | cut -d= -f2 | tr -d '"' || true)"
+        dm_line="$(grep -m1 '^SYSUP_DEFAULT_MODE=' "$CONFIG_DIR/soberano/system.conf" 2>/dev/null | cut -d= -f2 | tr -d '"' || true)"
+        case "$bm_line" in
+            source)          build_mode="source" ;;
+            partial|aur)     build_mode="partial" ;;
+            binary|fast)     build_mode="binary" ;;
+            *)
+                case "$dm_line" in
+                    source)  build_mode="source" ;;
+                    aur)     build_mode="partial" ;;
+                esac
+                ;;
+        esac
+    elif [ -f "$CONFIG_DIR/soberano/build-profile.env" ]; then
         local bm_line
         bm_line="$(grep -m1 '^BUILD_MODE=' "$CONFIG_DIR/soberano/build-profile.env" 2>/dev/null | cut -d= -f2 | tr -d '"' || true)"
-        [ "$bm_line" = "source" ] && build_mode="source"
+        case "$bm_line" in
+            source)      build_mode="source" ;;
+            partial|aur) build_mode="partial" ;;
+        esac
     fi
 
     # 1. Selectively compile changed/missing/broken Rust crates FIRST so newly linked
     # tools and preset HUD daemons already run native code before restarting desktop UI.
     CRATES_TO_BUILD=()
-    for crate in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-audiod-rs; do
+    for crate in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs; do
         bin_path="$DOTFILES_DIR/scripts/$crate"
         rc=0
         if [ -x "$bin_path" ]; then
@@ -743,6 +807,19 @@ post_pull() {
         if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -eq 132 ] || [ "$rc" -eq 139 ]; then
             _bin_broken=true
         fi
+        # soberano-audiod-rs ships a companion headless daemon binary (`scripts/soberano-audiod`)
+        if [ "$crate" = "soberano-audiod-rs" ] && [ "$_bin_broken" = false ]; then
+            _daemon_bin="$DOTFILES_DIR/scripts/soberano-audiod"
+            _drc=0
+            if [ -x "$_daemon_bin" ]; then
+                WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$_daemon_bin" --help >/dev/null 2>&1 || _drc=$?
+            else
+                _drc=127
+            fi
+            if [ "$_drc" -eq 126 ] || [ "$_drc" -eq 127 ] || [ "$_drc" -eq 132 ] || [ "$_drc" -eq 139 ]; then
+                _bin_broken=true
+            fi
+        fi
         _needs_theme_style=false
         if grep -q 'soberano-theme-style' "$DOTFILES_DIR/tools/$crate/Cargo.toml" 2>/dev/null && printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/soberano-theme-style/"; then
             _needs_theme_style=true
@@ -752,14 +829,18 @@ post_pull() {
             _src_changed=true
         fi
         _prebuilt_arrived=false
-        if printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/$crate$"; then
+        if [ "$crate" = "soberano-audiod-rs" ]; then
+            if printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/soberano-audiod-rs$" && printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/soberano-audiod$"; then
+                _prebuilt_arrived=true
+            fi
+        elif printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/$crate$"; then
             _prebuilt_arrived=true
         fi
 
         if [ "$_bin_broken" = true ]; then
             CRATES_TO_BUILD+=("$crate")
         elif [ "$_src_changed" = true ]; then
-            if [ "$build_mode" = "source" ] || [ "$_prebuilt_arrived" = false ]; then
+            if [ "$build_mode" != "binary" ] || [ "$_prebuilt_arrived" = false ]; then
                 CRATES_TO_BUILD+=("$crate")
             fi
         fi
@@ -770,7 +851,7 @@ post_pull() {
         if [ ! -s "$DOTFILES_DIR/scripts/libsoberano_lwe_mouse.so" ]; then
             CRATES_TO_BUILD+=("soberano-lwe-mouse-shim")
         elif printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/soberano-lwe-mouse-shim/"; then
-            if [ "$build_mode" = "source" ] || ! printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/libsoberano_lwe_mouse.so$"; then
+            if [ "$build_mode" != "binary" ] || ! printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/libsoberano_lwe_mouse.so$"; then
                 CRATES_TO_BUILD+=("soberano-lwe-mouse-shim")
             fi
         fi
@@ -946,6 +1027,7 @@ post_pull() {
     run_migrations
     offer_quickshell_retirement
     check_power_helper_notice
+    check_system_updates_notice
     rm -f "$PENDING_MARKER"
 
     NEW_REV=$(git rev-parse --short HEAD 2>/dev/null || echo "revisão recente")
