@@ -69,6 +69,45 @@ pub fn material_id(name: &str) -> f32 {
     }
 }
 
+/// Returns true when the given layout style uses continuous ambient GPU motion
+/// (minimalist styles stay 0-wakeup event-driven once entrance finishes).
+pub fn has_ambient_motion(style: &str) -> bool {
+    matches!(
+        style,
+        "cyber-hud"
+            | "rog-deck"
+            | "velvet-card"
+            | "crimson-eclipse"
+            | "aurora-dual"
+            | "sakura-corner"
+            | "frost-glass"
+            | "retro-tty"
+            | "archipelago-islands"
+            | "portal-ring"
+            | "baphomet-altar"
+            | "chronos-astrolabe"
+            | "sonar-radar"
+            | "tape-cassette"
+            | "biolum-dome"
+    )
+}
+
+/// Maps layout style to its dedicated fullscreen WGSL ambient effect layer:
+/// 0 = none (minimalist), 1 = biolum bubbles/spores, 2 = sakura drifting petals,
+/// 3 = drifting aurora/glass caustics, 4 = cyber/CRT scan sweep,
+/// 5 = portal/eclipse/ceremonial focal pulse.
+pub fn ambient_fx_id(style: &str) -> f32 {
+    match style {
+        "biolum-dome" => 1.0,
+        "sakura-corner" => 2.0,
+        "aurora-dual" | "velvet-card" | "archipelago-islands" | "frost-glass" => 3.0,
+        "cyber-hud" | "rog-deck" | "retro-tty" | "tape-cassette" => 4.0,
+        "portal-ring" | "crimson-eclipse" | "baphomet-altar" | "chronos-astrolabe"
+        | "sonar-radar" => 5.0,
+        _ => 0.0,
+    }
+}
+
 /// Returns the structural/material preset for built-in theme ID (`1..=23`).
 pub fn preset_for_builtin(id: u8) -> Config {
     match id {

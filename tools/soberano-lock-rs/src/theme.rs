@@ -337,10 +337,24 @@ pub struct MotionCfg {
     /// Horizontal shake amplitude in logical px at the 1080p reference.
     pub shake_amp: f32,
     pub shake_ms: u64,
+    /// Enables per-theme GPU ambient animation (rotating rings, radar sweep,
+    /// floating petals/bubbles, aurora drift, CRT scanline sweep).
+    pub ambient: bool,
+    /// Smooth windup entrance duration in ms (0 disables entrance transition).
+    pub entrance_ms: u64,
+    /// Ambient GPU animation frame rate cap (1..=60).
+    pub fps: u32,
 }
 impl Default for MotionCfg {
     fn default() -> Self {
-        Self { shake: true, shake_amp: 12.0, shake_ms: 420 }
+        Self {
+            shake: true,
+            shake_amp: 12.0,
+            shake_ms: 420,
+            ambient: true,
+            entrance_ms: 380,
+            fps: 30,
+        }
     }
 }
 
@@ -430,6 +444,12 @@ impl Config {
         }
         if self.motion.shake_ms > 5000 {
             return Err("motion.shake_ms deve ser <= 5000".into());
+        }
+        if self.motion.entrance_ms > 2500 {
+            return Err("motion.entrance_ms deve ser <= 2500".into());
+        }
+        if !(1..=60).contains(&self.motion.fps) {
+            return Err("motion.fps deve estar entre 1 e 60".into());
         }
         Ok(())
     }
@@ -1333,6 +1353,17 @@ mod tests {
     #[test]
     fn defaults_validate() {
         Config::default().validate().unwrap();
+        let mut bad_fps = Config::default();
+        bad_fps.motion.fps = 0;
+        assert!(bad_fps.validate().is_err());
+        let mut bad_ent = Config::default();
+        bad_ent.motion.entrance_ms = 5000;
+        assert!(bad_ent.validate().is_err());
+        let mut static_ok = Config::default();
+        static_ok.motion.ambient = false;
+        static_ok.motion.entrance_ms = 0;
+        static_ok.motion.fps = 60;
+        static_ok.validate().unwrap();
     }
 
     #[test]

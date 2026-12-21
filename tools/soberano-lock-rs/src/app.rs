@@ -3,6 +3,7 @@
 
 use crate::auth::{self, AuthOutcome};
 use crate::clock;
+use crate::presets;
 use crate::render::{GpuState, RenderTarget, UiModel, UiTone};
 use crate::theme::{Background, ResolvedTheme};
 use crate::video::{VideoSource, VIDEO_HEIGHT, VIDEO_WIDTH};
@@ -81,6 +82,11 @@ pub struct LockApp {
     keyboard_focus: bool,
     shake_start: Option<Instant>,
     was_shaking: bool,
+    lock_start: Instant,
+    was_entrance: bool,
+    last_key_time: Option<Instant>,
+    was_key_pulse: bool,
+    last_anim_frame: Instant,
 
     clock_str: String,
     date_str: String,
@@ -169,6 +175,7 @@ impl LockApp {
             _ => None,
         };
 
+        let has_entrance = theme.config.motion.entrance_ms > 0;
         let mut app = Self {
             conn: conn.clone(),
             qh: qh.clone(),
@@ -202,6 +209,11 @@ impl LockApp {
             keyboard_focus: false,
             shake_start: None,
             was_shaking: false,
+            lock_start: Instant::now(),
+            was_entrance: has_entrance,
+            last_key_time: None,
+            was_key_pulse: false,
+            last_anim_frame: Instant::now(),
             clock_str: String::new(),
             date_str: String::new(),
             last_sec: i64::MIN,
@@ -284,11 +296,29 @@ impl LockApp {
             .unwrap_or(false)
     }
 
+    fn entrance_active(&self) -> bool {
+        let dur = self.theme.config.motion.entrance_ms;
+        dur > 0 && (self.lock_start.elapsed().as_millis() as u64) < dur
+    }
+
+    fn key_pulse_active(&self) -> bool {
+        self.last_key_time
+            .map(|t| (t.elapsed().as_millis() as u64) < 220)
+            .unwrap_or(false)
+    }
+
+    fn ambient_running(&self) -> bool {
+        self.theme.config.motion.ambient
+            && presets::has_ambient_motion(&self.theme.config.layout.style)
+    }
+
     fn next_timeout_ms(&self) -> u64 {
         if self.exit || self.needs_roundtrip_exit {
             1
-        } else if self.shake_active() {
+        } else if self.shake_active() || self.entrance_active() || self.key_pulse_active() {
             16
+        } else if self.ambient_running() {
+            (1000 / self.theme.config.motion.fps.clamp(1, 60)) as u64
         } else if self.checking || (self.video.is_some() && !self.video_failed) {
             33
         } else {
@@ -370,6 +400,36 @@ impl LockApp {
             self.was_shaking = false;
             self.shake_start = None;
             self.dirty = true;
+        }
+
+        // entrance windup transition
+        let entering = self.entrance_active();
+        if entering {
+            self.dirty = true;
+            self.was_entrance = true;
+        } else if self.was_entrance {
+            self.was_entrance = false;
+            self.dirty = true;
+        }
+
+        // tactile keystroke border pulse
+        let pulsing = self.key_pulse_active();
+        if pulsing {
+            self.dirty = true;
+            self.was_key_pulse = true;
+        } else if self.was_key_pulse {
+            self.was_key_pulse = false;
+            self.last_key_time = None;
+            self.dirty = true;
+        }
+
+        // per-theme ambient GPU shader animation (capped to motion.fps)
+        if self.ambient_running() {
+            let interval = Duration::from_millis((1000 / self.theme.config.motion.fps.clamp(1, 60)) as u64);
+            if self.last_anim_frame.elapsed() >= interval {
+                self.last_anim_frame = Instant::now();
+                self.dirty = true;
+            }
         }
 
         if self.dirty && self.gpu.is_some() {
@@ -483,17 +543,17 @@ impl LockApp {
     }
 
     fn pop_password(&mut self) {
-        if self.password.is_empty() {
-            return;
+        if !self.password.is_empty() {
+            self.password.pop();
+            let next = Zeroizing::new(self.password.to_string());
+            // Dropping the previous Zeroizing<String> wipes its full buffer including popped bytes.
+            self.password = next;
+            if matches!(self.failure, Failure::Denied) {
+                self.failure = Failure::None;
+            }
+            self.last_key_time = Some(Instant::now());
+            self.dirty = true;
         }
-        self.password.pop();
-        let next = Zeroizing::new(self.password.to_string());
-        // Dropping the previous Zeroizing<String> wipes its full buffer including popped bytes.
-        self.password = next;
-        if matches!(self.failure, Failure::Denied) {
-            self.failure = Failure::None;
-        }
-        self.dirty = true;
     }
 
     fn handle_key(&mut self, event: &KeyEvent) {
@@ -541,6 +601,7 @@ impl LockApp {
             if matches!(self.failure, Failure::Denied) {
                 self.failure = Failure::None;
             }
+            self.last_key_time = Some(Instant::now());
             self.dirty = true;
         }
     }
@@ -567,10 +628,38 @@ impl LockApp {
             }
         };
 
+        let time_sec = (self.lock_start.elapsed().as_secs_f64() % 3600.0) as f32;
+        let entrance = if cfg.motion.entrance_ms == 0 {
+            1.0
+        } else {
+            let t = (self.lock_start.elapsed().as_secs_f32() * 1000.0
+                / cfg.motion.entrance_ms as f32)
+                .clamp(0.0, 1.0);
+            1.0 - (1.0 - t).powi(3)
+        };
+        let key_pulse = self
+            .last_key_time
+            .map(|t| {
+                let p = (t.elapsed().as_secs_f32() * 1000.0 / 220.0).clamp(0.0, 1.0);
+                1.0 - p
+            })
+            .unwrap_or(0.0);
+
         let (input, input_placeholder) = if self.checking {
             (String::new(), false)
         } else if self.password.is_empty() {
-            (cfg.password.placeholder.clone(), true)
+            let mut ph = cfg.password.placeholder.clone();
+            if cfg.layout.style == "retro-tty" && cfg.motion.ambient {
+                let blink_on = ((time_sec * 1.8) as u32).is_multiple_of(2);
+                if let Some(stem) = ph.strip_suffix('_') {
+                    ph = if blink_on {
+                        format!("{stem}█")
+                    } else {
+                        format!("{stem} ")
+                    };
+                }
+            }
+            (ph, true)
         } else if cfg.password.show_mask {
             let mask_char = cfg.password.mask.chars().next().unwrap_or('•');
             let dots = self.password.chars().count();
@@ -619,6 +708,9 @@ impl LockApp {
             caps: self.caps_lock,
             hint: Some(cfg.hint.text.clone()),
             shake_ref_px,
+            time_sec,
+            entrance,
+            key_pulse,
         }
     }
 

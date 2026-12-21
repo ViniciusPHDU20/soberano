@@ -18,7 +18,8 @@ MVP funcional (monitor único ou múltiplos, saída lógica):
 - **23 layouts estruturais + 9 presets de material da Loja (`24..=32`)**: vidro fosco, chanfro 45°, sidebar editorial, folha CAD, anéis concêntricos/tracejados, janela CRT, deck cassete, divisão vertical shoji e domo bioluminescente — todos 100% dirigidos por tokens Matugen (zero hex hardcoded)
 - fundo automático: segue `soberano_livewallpaper.state` (vídeo em loop via `ffmpeg` 1280x720@30 com fallback estático para itens de vídeo do Wallpaper Engine, ou frame real `palette_<id>.png` para cenas 3D/Web) → `soberano_wallpaper.txt` → wallpaper do tema da Loja → cor sólida
 - shader de fundo com **blur 32-tap em disco de Vogel**, `dim`, `grayscale`, `tint`, vinheta e 8 materiais procedurais WGSL (`clean`, `frost`, `scanlines`, `grid`, `hatch`, `washi`, `aurora`, `vignette`)
-- shader SDF instanciado (9 primitivas: retângulo, chanfro 45°, vidro fosco, faixa estrutural, moldura dupla gravada, scanlines/grade, anel/círculo tracejado, sublinhado minimalista e halo radial)
+- shader SDF instanciado (10 primitivas: retângulo, chanfro 45°, vidro fosco, faixa estrutural, moldura dupla gravada, scanlines/grade, anel/círculo giratório tracejado, sublinhado minimalista, halo radial pulsante e feixe giratório de sonar)
+- animações procedurais na GPU por tema (`motion.ambient`, `motion.entrance_ms`, `motion.fps`): entrada suave de 380ms, pulso na borda ao digitar, varredura de sonar, anéis giratórios, esporos bioluminescentes, pétalas sakura, aurora viva e varredura CRT (temas minimalistas ficam em 0 wakeups após a entrada)
 - relógio/data localizados (`pt_BR`/`en_US`), alinhamento `left`/`center`/`right`, nome do usuário, máscara de senha, dica, status
 - autenticação PAM em thread dedicada (`pam 0.8`), senha zerada com `zeroize`
 - `Caps Lock` em tempo real, shake em senha errada, lockout opcional por tentativas

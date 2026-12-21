@@ -251,8 +251,9 @@ flowchart LR
   BootInstall --> Boot
 ```
 
-- **Destaques da `v2.3.2` — Lockscreen com 23 Arquiteturas/Materiais + Wallpaper Engine Automático**:
+- **Destaques da `v2.3.2` — Lockscreen com 23 Arquiteturas/Materiais, Animações Procedurais WGSL + Wallpaper Engine Automático**:
   - `soberano-lock-rs` passou a renderizar **23 estruturas/layouts e materiais distintos** (um para cada tema nativo + 9 presets de material `24..=32` herdados automaticamente pela Loja GitHub): painéis chanfrados 45° (`Cyberpunk`/`ROG`), sidebar editorial full-height (`Swiss`), folha CAD com título técnico (`Blueprint`), anéis concêntricos de astrolábio/radar/portal (`Chronos`/`Sonar`/`Portal`), janela CRT com scanlines (`Retro`), deck cassete (`Synthwave Tape`), divisão vertical shoji + hanko (`Japanese`), domo de vidro fosco (`Biolum Reef`) — todos 100% adaptáveis à paleta Matugen do papel de parede atual (zero hex hardcoded) e com blur suave **32-tap Vogel disk**.
+  - **Animações procedurais na GPU (0 MB de vídeo extra, configuráveis em `[motion]`)**: transição de entrada suave (`entrance_ms = 380`), pulso tátil na borda ao digitar e efeitos vivos específicos por tema direto em WGSL a 30 fps (feixe giratório + ping expansivo no `Radar Sonar`, anéis contra-rotativos no `Chronos`/`Portal`, esporos/bolhas subindo no `Biolum Reef`, pétalas flutuando no `Tokyo Sakura`, aurora viva, carretéis no `Synthwave Tape`, varredura CRT + cursor piscando no `Retro Terminal`); temas minimalistas (`Swiss`, `Stealth`, `Japanese`, `Nordic`) permanecem com `0` wakeups em idle após a entrada.
   - **Integração automática com Wallpaper Engine (`soberano_livewallpaper.state`)**: quando o usuário aplica um live wallpaper de vídeo (Oficina Steam / Wallpaper Animator), a tela de bloqueio toca **o próprio vídeo em loop** via `ffmpeg` (com fallback estático automático); quando aplica cena 3D/Web, exibe o frame real capturado em `~/.cache/soberano_thumbnails/palette_<id>.png` harmonizado com a paleta Matugen.
   - Remoção de fontes Color Emoji do banco interno do locker + snap de peso na família ativa, eliminando fallback incorreto de dígitos `0–9` no `cosmic-text` no Arch/CachyOS.
 

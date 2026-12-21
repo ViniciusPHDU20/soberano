@@ -43,6 +43,7 @@ const KIND_TECH: f32 = 5.0;
 const KIND_RING: f32 = 6.0;
 const KIND_UNDERLINE: f32 = 7.0;
 const KIND_GLOW: f32 = 8.0;
+const KIND_RADAR_SWEEP: f32 = 9.0;
 
 pub enum UiTone {
     Accent,
@@ -63,6 +64,12 @@ pub struct UiModel {
     pub hint: Option<String>,
     /// Horizontal shake offset in reference px (1080p logical space).
     pub shake_ref_px: f32,
+    /// Elapsed wall-clock seconds since lock started (wrapped for float precision).
+    pub time_sec: f32,
+    /// Smooth cubic ease-out entrance progress (`0.0..=1.0`).
+    pub entrance: f32,
+    /// Brief tactile pulse (`0.0..=1.0`) triggered on keystroke.
+    pub key_pulse: f32,
 }
 
 #[derive(Debug)]
@@ -91,6 +98,7 @@ struct BgUniform {
     accent: [f32; 4],
     secondary: [f32; 4],
     fx: [f32; 4],
+    anim: [f32; 4],
 }
 
 #[repr(C)]
@@ -118,6 +126,7 @@ struct BgU {
     accent: vec4<f32>,
     secondary: vec4<f32>,
     fx: vec4<f32>,
+    anim: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: BgU;
 @group(0) @binding(1) var bg_tex: texture_2d<f32>;
@@ -142,8 +151,16 @@ fn vs(@builtin(vertex_index) vi: u32) -> VOut {
     return out;
 }
 
+fn hash21(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(123.34, 456.21));
+    let d = dot(q, q + vec2<f32>(45.32, 45.32));
+    return fract((q.x + d) * (q.y + d));
+}
+
 fn sample_bg(uv: vec2<f32>) -> vec3<f32> {
-    let centered = uv - vec2<f32>(0.5, 0.5);
+    let ease = clamp(u.anim.y, 0.0, 1.0);
+    let zoom = 1.0 / (1.0 + (1.0 - ease) * 0.032);
+    let centered = (uv - vec2<f32>(0.5, 0.5)) * zoom;
     let tuv = vec2<f32>(0.5, 0.5) + centered * u.cover.xy;
     let clamped = clamp(tuv, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0));
     return textureSampleLevel(bg_tex, bg_samp, clamped, 0.0).rgb;
@@ -219,19 +236,92 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             let stripe = step(0.955, fract(px.x / 22.0));
             rgb = mix(rgb, u.accent.rgb, stripe * 0.045 * mstr);
         } else if (mat >= 5.5 && mat < 6.5) {
-            // 6: aurora — dual radial atmospheric glow using Matugen primary + tertiary
-            let p1 = in.uv - vec2<f32>(0.20, 0.18);
-            let p2 = in.uv - vec2<f32>(0.82, 0.80);
-            let g1 = exp(-dot(p1, p1) * 4.8);
-            let g2 = exp(-dot(p2, p2) * 4.6);
-            rgb = rgb + u.accent.rgb * g1 * 0.16 * mstr + u.secondary.rgb * g2 * 0.13 * mstr;
+            // 6: aurora — dual radial atmospheric glow drifting gently on Lissajous curves
+            let t = u.anim.x;
+            let drift1 = vec2<f32>(sin(t * 0.22) * 0.08, cos(t * 0.17) * 0.06);
+            let drift2 = vec2<f32>(cos(t * 0.19) * 0.08, sin(t * 0.23) * 0.06);
+            let p1 = in.uv - (vec2<f32>(0.20, 0.18) + drift1);
+            let p2 = in.uv - (vec2<f32>(0.82, 0.80) + drift2);
+            let breath = 0.88 + 0.12 * sin(t * 0.85);
+            let g1 = exp(-dot(p1, p1) * 4.6);
+            let g2 = exp(-dot(p2, p2) * 4.4);
+            rgb = rgb + (u.accent.rgb * g1 * 0.17 + u.secondary.rgb * g2 * 0.14) * mstr * breath;
         } else if (mat >= 6.5) {
             // 7: vignette — dramatic ceremonial focal aura + deep perimeter
             let pc = in.uv - vec2<f32>(0.50, 0.34);
-            let aura = exp(-dot(pc, pc) * 6.5) * 0.14 * mstr * max(u.fx.w, 0.25);
+            let breath = 0.84 + 0.16 * sin(u.anim.x * 1.15);
+            let aura = exp(-dot(pc, pc) * 6.2) * 0.15 * mstr * max(u.fx.w, 0.25) * breath;
             rgb = rgb + u.accent.rgb * aura;
         }
     }
+
+    // Per-theme living ambient GPU shader layer (u.anim.z = ambient_fx_id)
+    let afx = u.anim.z;
+    let t = u.anim.x;
+    if (afx > 0.5) {
+        let aspect = u.viewport.x / max(u.viewport.y, 1.0);
+        if (afx < 1.5) {
+            // 1: biolum-dome — 2-layer rising deep-sea bioluminescent spores & bubbles
+            for (var layer = 0; layer < 2; layer = layer + 1) {
+                let fl = f32(layer);
+                let cols = 7.0 + fl * 5.0;
+                let speed = 0.035 + fl * 0.025;
+                let p = vec2<f32>(in.uv.x * aspect, in.uv.y + t * speed) * cols;
+                let cell = floor(p);
+                let f = fract(p) - vec2<f32>(0.5, 0.5);
+                let rnd = hash21(cell + vec2<f32>(fl * 17.3, fl * 9.1));
+                if (rnd > 0.68) {
+                    let phase = rnd * 6.2831853;
+                    let sway = vec2<f32>(sin(t * (0.6 + rnd * 0.5) + phase) * 0.24, (rnd - 0.5) * 0.3);
+                    let d = length(f - sway);
+                    let rad = 0.048 + fract(rnd * 13.7) * 0.048;
+                    let pulse = 0.55 + 0.45 * sin(t * (1.2 + rnd) + phase);
+                    let halo = smoothstep(rad * 2.4, 0.0, d) * 0.14 * pulse;
+                    let core = smoothstep(rad * 0.65, 0.0, d) * 0.20 * pulse;
+                    let tint_c = mix(u.accent.rgb, u.secondary.rgb, fract(rnd * 7.3));
+                    rgb = rgb + tint_c * (halo + core);
+                }
+            }
+        } else if (afx < 2.5) {
+            // 2: sakura-corner — delicate diagonal drifting sakura bokeh petals
+            for (var layer = 0; layer < 2; layer = layer + 1) {
+                let fl = f32(layer);
+                let cols = 6.0 + fl * 4.0;
+                let p = vec2<f32>(
+                    in.uv.x * aspect + t * (0.045 + fl * 0.015),
+                    in.uv.y - t * (0.055 + fl * 0.02),
+                ) * cols;
+                let cell = floor(p);
+                let f = fract(p) - vec2<f32>(0.5, 0.5);
+                let rnd = hash21(cell + vec2<f32>(fl * 31.7, fl * 11.4));
+                if (rnd > 0.58) {
+                    let ang = t * (0.7 + rnd * 0.8) + rnd * 6.2831853;
+                    let ca = cos(ang);
+                    let sa = sin(ang);
+                    let off = f - vec2<f32>(sin(t * 0.9 + rnd * 6.28) * 0.18, (fract(rnd * 9.3) - 0.5) * 0.26);
+                    let rot = vec2<f32>(off.x * ca - off.y * sa, off.x * sa + off.y * ca);
+                    let petal_d = length(rot * vec2<f32>(1.0, 2.2));
+                    let soft = smoothstep(0.11, 0.02, petal_d) * (0.20 - fl * 0.05);
+                    let col = mix(u.accent.rgb, u.secondary.rgb, fract(rnd * 5.1));
+                    rgb = rgb + col * soft;
+                }
+            }
+        } else if (afx < 3.5) {
+            // 3: aurora/velvet/frost/archipelago — soft breathing light caustic sheen
+            let wave = sin(in.uv.x * 3.2 + t * 0.35) * cos(in.uv.y * 2.4 - t * 0.28);
+            rgb = rgb + mix(u.accent.rgb, u.secondary.rgb, 0.5) * max(wave, 0.0) * 0.032;
+        } else if (afx < 4.5) {
+            // 4: cyber/rog/retro/tape — calm periodic vertical phosphor/neon scan bar
+            let sweep = fract(t * 0.14);
+            let dist_y = abs(in.uv.y - sweep);
+            let beam = exp(-dist_y * 46.0) * 0.085;
+            rgb = rgb + u.accent.rgb * beam;
+        }
+    }
+
+    // Smooth windup entrance fade from dark canvas
+    let ease = clamp(u.anim.y, 0.0, 1.0);
+    rgb = mix(u.canvas.rgb * 0.15, rgb, smoothstep(0.0, 1.0, ease));
 
     return vec4<f32>(rgb, 1.0);
 }
@@ -297,24 +387,42 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
     let extra = in.params.w;
     let aa = 0.75;
 
-    // 8: soft radial ambient glow halo
+    // 9: live rotating GPU radar sonar sweep cone inside circle
+    if (kind >= 8.5) {
+        let rad = max(1.0, min(half.x, half.y) - 1.0);
+        let rdist = length(p);
+        let inside = 1.0 - smoothstep(rad - aa, rad + aa, rdist);
+        let sweep_ang = ru.viewport.z * 0.85;
+        let rel = fract((atan2(p.y, p.x) - sweep_ang) / 6.2831853);
+        let trail = pow(rel, 5.2) * smoothstep(1.0, 0.96, rel);
+        let needle = smoothstep(0.988, 0.998, rel) * 0.85;
+        let radial_fade = 0.35 + 0.65 * clamp(rdist / rad, 0.0, 1.0);
+        let alpha = (trail * 0.32 + needle * 0.55) * radial_fade * inside * in.border.a * ru.viewport.w;
+        return vec4<f32>(in.border.rgb, alpha);
+    }
+
+    // 8: soft radial ambient glow halo (extra > 0.5 enables gentle breathing)
     if (kind >= 7.5) {
         let rnorm = length(p / max(half, vec2<f32>(1.0, 1.0)));
         let g = pow(clamp(1.0 - rnorm, 0.0, 1.0), 2.35);
-        return vec4<f32>(in.fill.rgb, in.fill.a * g);
+        let breath = select(1.0, 0.84 + 0.16 * sin(ru.viewport.z * 1.35), extra > 0.5);
+        return vec4<f32>(in.fill.rgb, in.fill.a * g * breath * ru.viewport.w);
     }
 
-    // 6: crisp circle / concentric orbital ring (optional dashed ticks via extra = tick count)
+    // 6: crisp circle / concentric orbital ring
+    // extra > 0.5 => clockwise rotating dashed dial; extra < -0.5 => counter-clockwise dashed dial
     if (kind >= 5.5 && kind < 6.5) {
         let rad = max(1.0, min(half.x, half.y) - bw * 0.5 - 1.0);
         let d = abs(length(p) - rad) - bw * 0.5;
         var cov = 1.0 - smoothstep(-aa, aa, d);
-        if (extra > 0.5) {
-            let ang = atan2(p.y, p.x);
-            let dash = smoothstep(-0.12, 0.12, sin(ang * extra));
+        let ticks = abs(extra);
+        if (ticks > 0.5) {
+            let speed = select(-0.16, 0.24, extra > 0.0);
+            let ang = atan2(p.y, p.x) + ru.viewport.z * speed;
+            let dash = smoothstep(-0.12, 0.12, sin(ang * ticks));
             cov = cov * (0.20 + 0.80 * dash);
         }
-        return vec4<f32>(in.border.rgb, in.border.a * cov);
+        return vec4<f32>(in.border.rgb, in.border.a * cov * ru.viewport.w);
     }
 
     // 7: minimalist bottom-underline field
@@ -325,7 +433,7 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
         var col = vec4<f32>(in.fill.rgb, in.fill.a * (0.35 + 0.65 * uv_y));
         let line_mix = smoothstep(size.y - bw - 0.6, size.y - bw + 0.4, in.local.y);
         col = mix(col, in.border, line_mix);
-        return vec4<f32>(col.rgb, col.a * cov);
+        return vec4<f32>(col.rgb, col.a * cov * ru.viewport.w);
     }
 
     // 1: 45-degree chamfered cut-corner tactical panel
@@ -388,7 +496,7 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
         col = mix(col, inner_col, inner_mix * 0.72);
     }
 
-    return vec4<f32>(col.rgb, col.a * coverage);
+    return vec4<f32>(col.rgb, col.a * coverage * ru.viewport.w);
 }
 "#;
 
@@ -596,7 +704,7 @@ impl GpuState {
             label: Some("soberano-lock-rect-layout"),
             entries: &[BindGroupLayoutEntry {
                 binding: 0,
-                visibility: ShaderStages::VERTEX,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -868,6 +976,13 @@ impl GpuState {
         } else {
             (1.0, 1.0)
         };
+        let ambient_on = cfg.motion.ambient && presets::has_ambient_motion(&cfg.layout.style);
+        let anim_time = if ambient_on { ui.time_sec } else { 0.0 };
+        let ambient_fx = if ambient_on {
+            presets::ambient_fx_id(&cfg.layout.style)
+        } else {
+            0.0
+        };
         let bg_uniform = BgUniform {
             cover: [cover_u, cover_v, if self.bg_bound { 1.0 } else { 0.0 }, 0.0],
             params: [
@@ -887,15 +1002,19 @@ impl GpuState {
                 cfg.layout.vignette,
                 cfg.layout.glow,
             ],
+            anim: [anim_time, ui.entrance, ambient_fx, ui.key_pulse],
         };
         self.queue
             .write_buffer(&self.bg_uniform, 0, bytemuck::bytes_of(&bg_uniform));
-        let rect_uniform = RectUniform { viewport: [pw, ph, 0.0, 0.0] };
+        let rect_uniform = RectUniform {
+            viewport: [pw, ph, anim_time, ui.entrance],
+        };
         self.queue
             .write_buffer(&self.rect_uniform, 0, bytemuck::bytes_of(&rect_uniform));
 
         let shake = ui.shake_ref_px * u;
-        let mut rects: Vec<RectInstance> = Vec::with_capacity(24);
+        let lift_y = (1.0 - ui.entrance) * 14.0 * u;
+        let mut rects: Vec<RectInstance> = Vec::with_capacity(28);
         let mut specs: Vec<TextSpec> = Vec::with_capacity(12);
 
         let clock_align = parse_align(&cfg.layout.clock_align);
@@ -931,13 +1050,15 @@ impl GpuState {
             logical_h,
             u,
             scale,
+            anim_time,
+            ui.entrance,
             clock_x,
-            clock_y,
-            date_y,
+            clock_y + lift_y,
+            date_y + lift_y,
             user_x,
-            user_y,
+            user_y + lift_y,
             field_cx,
-            field_cy,
+            field_cy + lift_y,
             field_w,
             field_h,
             &mut rects,
@@ -948,7 +1069,7 @@ impl GpuState {
         let border_color = match &ui.status {
             Some((_, UiTone::Error)) => pal.error,
             Some((_, UiTone::Accent)) => pal.field_border_focus,
-            _ if !ui.input_placeholder => pal.field_border_focus,
+            _ if !ui.input_placeholder || ui.key_pulse > 0.01 => pal.field_border_focus,
             _ => pal.field_border,
         };
         let (input_kind, input_extra) = match cfg.layout.input_style.as_str() {
@@ -959,14 +1080,15 @@ impl GpuState {
             "scanline" => (KIND_TECH, if cfg.layout.material == "grid" { 1.0 } else { 0.0 }),
             _ => (KIND_RECT, 0.0),
         };
+        let pw_bw = ((pcfg.border_width + ui.key_pulse * 0.85) * u * scale).max(1.0);
         push_rect(
             &mut rects,
             (field_cx - field_w * 0.5) * scale,
-            (field_cy - field_h * 0.5) * scale,
+            (field_cy + lift_y - field_h * 0.5) * scale,
             field_w * scale,
             field_h * scale,
             field_radius * scale,
-            (pcfg.border_width * u * scale).max(1.0),
+            pw_bw,
             input_kind,
             input_extra,
             pal.field_bg.to_linear(),
@@ -978,7 +1100,7 @@ impl GpuState {
         let caps_size = 13.0 * u;
         let caps_pill_w = 196.0 * u;
         let caps_pill_h = 28.0 * u;
-        let caps_cy = field_cy + field_h * 0.5 + 24.0 * u;
+        let caps_cy = field_cy + lift_y + field_h * 0.5 + 24.0 * u;
         if ui.caps {
             let mut fill = pal.warning.to_linear();
             fill[3] *= 0.16;
@@ -1007,15 +1129,19 @@ impl GpuState {
         }
 
         // ---- text specs ----
+        let fade_color = |c: Color| -> Color {
+            let a = ((c.0[3] as f32) * ui.entrance).round().clamp(0.0, 255.0) as u8;
+            Color([c.0[0], c.0[1], c.0[2], a])
+        };
         specs.push(TextSpec {
             text: ui.clock.clone(),
             font: self.theme.font_clock.clone(),
             size: cfg.clock.size * u,
             weight: cfg.typography.clock_weight,
             tracking: cfg.typography.clock_tracking,
-            color: pal.clock,
+            color: fade_color(pal.clock),
             x: clock_x,
-            cy: clock_y,
+            cy: clock_y + lift_y,
             align: clock_align,
         });
         if !ui.date.is_empty() {
@@ -1030,9 +1156,9 @@ impl GpuState {
                 size: cfg.date.size * u,
                 weight: cfg.typography.ui_weight,
                 tracking: cfg.typography.date_tracking,
-                color: pal.date,
+                color: fade_color(pal.date),
                 x: date_x,
-                cy: date_y,
+                cy: date_y + lift_y,
                 align: clock_align,
             });
         }
@@ -1048,9 +1174,9 @@ impl GpuState {
                 size: cfg.user.size * u,
                 weight: cfg.typography.ui_weight,
                 tracking: cfg.typography.user_tracking,
-                color: pal.user,
+                color: fade_color(pal.user),
                 x: user_x,
-                cy: user_y,
+                cy: user_y + lift_y,
                 align: auth_align,
             });
         }
@@ -1066,9 +1192,9 @@ impl GpuState {
                 size,
                 weight: cfg.typography.ui_weight,
                 tracking,
-                color,
+                color: fade_color(color),
                 x: field_cx,
-                cy: field_cy,
+                cy: field_cy + lift_y,
                 align: Align::Center,
             });
         }
@@ -1085,9 +1211,9 @@ impl GpuState {
                     size: cfg.status.size * u,
                     weight: cfg.typography.ui_weight,
                     tracking: 0.05,
-                    color,
+                    color: fade_color(color),
                     x: status_x,
-                    cy: status_y,
+                    cy: status_y + lift_y,
                     align: status_align,
                 });
             }
@@ -1099,7 +1225,7 @@ impl GpuState {
                 size: caps_size,
                 weight: cfg.typography.ui_weight,
                 tracking: 0.08,
-                color: pal.warning,
+                color: fade_color(pal.warning),
                 x: field_cx,
                 cy: caps_cy,
                 align: Align::Center,
@@ -1114,7 +1240,7 @@ impl GpuState {
                         size: cfg.hint.size * u,
                         weight: cfg.typography.ui_weight,
                         tracking: 0.04,
-                        color: pal.hint,
+                        color: fade_color(pal.hint),
                         x: hint_x,
                         cy: cfg.hint.y * logical_h,
                         align: hint_align,
@@ -1481,6 +1607,8 @@ fn compose_layout_chrome(
     lh: f32,
     u: f32,
     scale: f32,
+    time_sec: f32,
+    entrance: f32,
     clock_x: f32,
     clock_y: f32,
     date_y: f32,
@@ -1502,6 +1630,12 @@ fn compose_layout_chrome(
     let glow_col = with_alpha(pal.glow.to_linear(), cfg.layout.glow.max(0.25));
     let badge = cfg.layout.badge.trim();
 
+    let badge_color = Color([
+        pal.accent.0[0],
+        pal.accent.0[1],
+        pal.accent.0[2],
+        ((pal.accent.0[3] as f32) * entrance).round().clamp(0.0, 255.0) as u8,
+    ]);
     let push_badge = |specs: &mut Vec<TextSpec>, x: f32, y: f32, align: Align| {
         if !badge.is_empty() {
             specs.push(TextSpec {
@@ -1510,7 +1644,7 @@ fn compose_layout_chrome(
                 size: 11.5 * u,
                 weight: 600,
                 tracking: 0.24,
-                color: pal.accent,
+                color: badge_color,
                 x,
                 cy: y,
                 align,
@@ -1754,9 +1888,9 @@ fn compose_layout_chrome(
             let r_cy = clock_y + 18.0 * u;
             let d1 = 360.0 * u;
             let d2 = 412.0 * u;
-            push_rect(rects, (clock_x - d2 * 0.72) * scale, (r_cy - d2 * 0.72) * scale, (d2 * 1.44) * scale, (d2 * 1.44) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
+            push_rect(rects, (clock_x - d2 * 0.72) * scale, (r_cy - d2 * 0.72) * scale, (d2 * 1.44) * scale, (d2 * 1.44) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
             push_rect(rects, (clock_x - d1 * 0.5) * scale, (r_cy - d1 * 0.5) * scale, d1 * scale, d1 * scale, 0.0, (2.6 * u * scale).max(1.5), KIND_RING, 12.0, accent, with_alpha(accent, 0.85));
-            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (1.5 * u * scale).max(1.0), KIND_RING, 24.0, secondary, with_alpha(secondary, 0.52));
+            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (1.5 * u * scale).max(1.0), KIND_RING, -24.0, secondary, with_alpha(secondary, 0.56));
 
             // Rounded lab pod for auth
             let cw = field_w + 88.0 * u;
@@ -1788,10 +1922,10 @@ fn compose_layout_chrome(
             let d1 = 330.0 * u;
             let d2 = 396.0 * u;
             let d3 = 440.0 * u;
-            push_rect(rects, (clock_x - d3 * 0.65) * scale, (r_cy - d3 * 0.65) * scale, (d3 * 1.30) * scale, (d3 * 1.30) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
-            push_rect(rects, (clock_x - d1 * 0.5) * scale, (r_cy - d1 * 0.5) * scale, d1 * scale, d1 * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, 0.62));
-            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (2.2 * u * scale).max(1.4), KIND_RING, 36.0, accent, with_alpha(accent, 0.52));
-            push_rect(rects, (clock_x - d3 * 0.5) * scale, (r_cy - d3 * 0.5) * scale, d3 * scale, d3 * scale, 0.0, (1.0 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.30));
+            push_rect(rects, (clock_x - d3 * 0.65) * scale, (r_cy - d3 * 0.65) * scale, (d3 * 1.30) * scale, (d3 * 1.30) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
+            push_rect(rects, (clock_x - d1 * 0.5) * scale, (r_cy - d1 * 0.5) * scale, d1 * scale, d1 * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, -12.0, accent, with_alpha(accent, 0.62));
+            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (2.2 * u * scale).max(1.4), KIND_RING, 36.0, accent, with_alpha(accent, 0.55));
+            push_rect(rects, (clock_x - d3 * 0.5) * scale, (r_cy - d3 * 0.5) * scale, d3 * scale, d3 * scale, 0.0, (1.0 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.34));
             // Cardinal N/S/E/W hairline ticks
             let tick_l = 18.0 * u;
             push_rect(rects, (clock_x - 1.0 * u) * scale, (r_cy - d3 * 0.5 - tick_l * 0.5) * scale, (2.0 * u * scale).max(1.0), tick_l * scale, 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
@@ -1810,7 +1944,17 @@ fn compose_layout_chrome(
 
         "sonar-radar" => {
             let r_cy = clock_y + 14.0 * u;
-            for (diam, alpha, dashes) in [(260.0 * u, 0.48, 0.0), (380.0 * u, 0.36, 24.0), (500.0 * u, 0.24, 0.0)] {
+            // Live rotating GPU phosphor sweep cone inside the outer sonar circle
+            let sweep_d = 500.0 * u;
+            push_rect(rects, (clock_x - sweep_d * 0.5) * scale, (r_cy - sweep_d * 0.5) * scale, sweep_d * scale, sweep_d * scale, 0.0, 0.0, KIND_RADAR_SWEEP, 0.0, accent, with_alpha(accent, 0.85));
+            // Expanding sonar ping wave every 3.5s
+            let ping_phase = (time_sec * 0.28).fract();
+            let ping_d = (120.0 + ping_phase * 380.0) * u;
+            let ping_a = (1.0 - ping_phase).powi(2) * 0.45;
+            if ping_a > 0.01 {
+                push_rect(rects, (clock_x - ping_d * 0.5) * scale, (r_cy - ping_d * 0.5) * scale, ping_d * scale, ping_d * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, ping_a));
+            }
+            for (diam, alpha, dashes) in [(260.0 * u, 0.50, 0.0), (380.0 * u, 0.38, -24.0), (500.0 * u, 0.26, 0.0)] {
                 push_rect(rects, (clock_x - diam * 0.5) * scale, (r_cy - diam * 0.5) * scale, diam * scale, diam * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, dashes, accent, with_alpha(accent, alpha));
             }
             // Crosshair range axes
@@ -1854,6 +1998,10 @@ fn compose_layout_chrome(
             push_rect(rects, dx * scale, (dy + deck_h - 4.0 * u) * scale, deck_w * scale, (4.0 * u * scale).max(2.5), 0.0, 0.0, KIND_RECT, 0.0, secondary, secondary);
             // Center vertical divider splitting clock deck and auth bay
             push_rect(rects, (lw * 0.50) * scale, (dy + 38.0 * u) * scale, (1.5 * u * scale).max(1.0), (deck_h - 62.0 * u) * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.45), accent);
+            // Subtle rotating cassette spool rings tucked neatly in bottom corners
+            let spool_d = 28.0 * u;
+            push_rect(rects, (dx + 16.0 * u) * scale, (dy + deck_h - 40.0 * u) * scale, spool_d * scale, spool_d * scale, 0.0, (1.3 * u * scale).max(1.0), KIND_RING, 6.0, accent, with_alpha(accent, 0.42));
+            push_rect(rects, (dx + deck_w - 44.0 * u) * scale, (dy + deck_h - 40.0 * u) * scale, spool_d * scale, spool_d * scale, 0.0, (1.3 * u * scale).max(1.0), KIND_RING, 6.0, secondary, with_alpha(secondary, 0.42));
             push_badge(specs, lw * 0.50, dy + 22.0 * u, Align::Center);
         }
 
@@ -1863,10 +2011,12 @@ fn compose_layout_chrome(
             let bot = field_cy + field_h * 0.5 + 94.0 * u;
             let ch = bot - top;
             let cx = field_cx - cw * 0.5;
-            // Deep-sea bioluminescent glow halo + organic floating bubble rings
-            push_rect(rects, (field_cx - cw * 0.85) * scale, (top - 70.0 * u) * scale, (cw * 1.70) * scale, (ch + 140.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
-            push_rect(rects, (cx - 42.0 * u) * scale, (top + 28.0 * u) * scale, 96.0 * u * scale, 96.0 * u * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.34));
-            push_rect(rects, (cx + cw - 34.0 * u) * scale, (bot - 110.0 * u) * scale, 68.0 * u * scale, 68.0 * u * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, 0.40));
+            let bob1 = (time_sec * 0.65).sin() * 9.0 * u;
+            let bob2 = (time_sec * 0.85 + 1.9).cos() * 7.0 * u;
+            // Deep-sea bioluminescent glow halo + gently bobbing glass bubble rings
+            push_rect(rects, (field_cx - cw * 0.85) * scale, (top - 70.0 * u) * scale, (cw * 1.70) * scale, (ch + 140.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
+            push_rect(rects, (cx - 42.0 * u) * scale, (top + 28.0 * u + bob1) * scale, 96.0 * u * scale, 96.0 * u * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.36));
+            push_rect(rects, (cx + cw - 34.0 * u) * scale, (bot - 110.0 * u + bob2) * scale, 68.0 * u * scale, 68.0 * u * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, 0.44));
             // Frosted organic reef dome
             push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 30.0 * u * scale, (1.6 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
             let div_y = (date_y + user_y) * 0.5;
