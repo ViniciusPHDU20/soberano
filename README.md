@@ -166,6 +166,8 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 - **`soberano-theme-hud-rs` (Motor Cairo por Tema)**: Binário unificado `--hud <modo>` / `--watch <modo>` para os decks vetoriais, selo *Hanko* flutuante, linha TTY mainframe, cabeçalho editorial suíço, asas corona e os HUDs horológico, sonar, origami, VU PipeWire e bioluminescente.
 - **`soberano-soundd-rs` (Daemon + CLI de Som)**: Daemon residente em Rust puro (`0,6 MB` privados / `2,6 MB` RSS, `0` wakeups em idle via `.socket2.sock` + D-Bus) e utilitário integrado (`--play`, `--boot`, `--ctl`, `--menu`) sem dependência de Bash pesado ou `which`, com fallback para temas da Loja GitHub.
 - **`soberano-power-rs` (Super + G / F2 / Shift + Q — Energia, GameMode & Kill Ativo)**: Motor zero-deps para perfis (`eco`/`balanced`/`compute`), GameMode Extreme com trava `flock`, helper root endurecido (`/usr/local/libexec/soberano-power-helper`) e encerramento seguro da janela ativa (`--kill-active` lendo `.socket.sock` em Rust puro, sem `jq`).
+- **`soberano-lock-rs` (Super + L / Ctrl + Alt + L — Lockscreen Nativo)**: Lockscreen em Rust sobre `ext-session-lock-v1` (wgpu + glyphon) com fundo por wallpaper/vídeo/cor, blur 25-tap, cantos SDF, relógio localizado, Caps Lock ao vivo e PAM em thread dedicada (`/etc/pam.d/soberano-lock`), fail-closed: qualquer erro de tema/config mantém a sessão travada. Substitui o `hyprlock` e também é o alvo do `vlock`/PAM e do botão de lock do Wayle.
+- **`soberano-audiod-rs` (Super + Alt + O / `soberano-audio` — Gestor de Áudio)**: Control plane nativo sobre PipeWire/WirePlumber com canais virtuais (`soberano.channel.*`), mixer por aplicativo, roteamento por links nativos, cenas TOML, daemon JSON-RPC em systemd user e GUI GTK4 temática; substitui o `pavucontrol` e é a superfície de áudio do cockpit/Wayle.
 - **`soberano-keybinds-rs` (Super + K / H / ?)**: HUD interativo de atalhos em Rust + GTK4 + `gtk4-layer-shell`, substituindo a antiga camada PyQt6 + Chromium WebEngine com busca instantânea, abas por categoria e fechamento por `Esc` ou clique fora.
 - **`soberano-hardware-menu-rs` (Popover CPU/RAM/Disco)**: Popover de telemetria em Rust + GTK4 que lê `/proc` e `statvfs` diretamente sem forks de subprocesso, com toggle via socket Unix e paleta do Matugen.
 - **`soberano-wallpaper-watcher-rs` (Auto-Mute Live Wallpaper)**: Daemon enxuto em Rust que monitora foco/fullscreen do Hyprland via `.socket.sock`/`.socket2.sock` e streams de áudio externos via `pactl` (ignorando o próprio wallpaper e chats ociosos), silencia/retoma o áudio do live wallpaper e pausa/retoma `mpvpaper` em fullscreen real sem polling de `hyprctl`.
@@ -173,7 +175,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 - **`soberano-cursors-gen-rs` (Motor de Cursores por Tema)**: Compilador paralelo em Rust (`librsvg` + Cairo + ZIP Deflate `.hlc`) que gera e aplica em milissegundos os 23 pacotes duais (`Hyprcursor` vetorial + `Xcursor` multi-DPI) adaptados a cada bundle.
 - **`soberano-sysup-rs` (Atualização & Compilação Nativa)**: Seletor gráfico (e `--cli`) que permite escolher em toda atualização entre modo rápido (`pacman`), recompilação AUR+Rust ou compilação máxima do código-fonte via `pkgctl`/`makepkg -march=native` (estilo Gentoo).
 - **Compilação Otimizada no Cliente (`target-cpu=native` + `mold`/`lld` + Anti-OOM)**: Durante a instalação via `install.sh` (perfis **Completo** ou **`--minimal`**, modo binário ou **`--source`**), os pacotes e as ferramentas são calibrados para a arquitetura/CPU real do usuário (`x86_64`, Zen 1–5, Intel, VMs ou `aarch64`) com limite seguro de threads por RAM.
-- **Organização Modular da Suíte Nativa**: Todo o código-fonte das **18 crates em Rust** (**16 binários**: `soberano-theme-rs`, `display-picker-rs`, `wallpaper-picker-rs`, `soberano-cockpit-bar-rs`, `soberano-draft-ruler-rs`, `soberano-theme-hud-rs`, `soberano-overview-rs`, `soberano-soundd-rs`, `soberano-sounds-gen-rs`, `soberano-power-rs`, `soberano-keybinds-rs`, `soberano-hardware-menu-rs`, `soberano-wallpaper-watcher-rs`, `soberano-dashboard-rs`, `soberano-cursors-gen-rs` e `soberano-sysup-rs`; biblioteca interna `soberano-theme-style`; e shared library `soberano-lwe-mouse-shim`) é mantido unificado em `tools/`, com `build.sh` único e um README por crate — o índice completo está em [`tools/README.md`](tools/README.md). Zero `jq` nos scripts ou atalhos de runtime.
+- **Organização Modular da Suíte Nativa**: Todo o código-fonte das **20 crates em Rust** (**18 binários**: `soberano-theme-rs`, `display-picker-rs`, `wallpaper-picker-rs`, `soberano-cockpit-bar-rs`, `soberano-draft-ruler-rs`, `soberano-theme-hud-rs`, `soberano-overview-rs`, `soberano-soundd-rs`, `soberano-sounds-gen-rs`, `soberano-power-rs`, `soberano-lock-rs`, `soberano-audiod-rs`, `soberano-keybinds-rs`, `soberano-hardware-menu-rs`, `soberano-wallpaper-watcher-rs`, `soberano-dashboard-rs`, `soberano-cursors-gen-rs` e `soberano-sysup-rs`; biblioteca interna `soberano-theme-style`; e shared library `soberano-lwe-mouse-shim`) é mantido unificado em `tools/`, com `build.sh` único e um README por crate — o índice completo está em [`tools/README.md`](tools/README.md). Zero `jq` nos scripts ou atalhos de runtime.
 - **Benchmarks Locais Reprodutíveis**: Rode `./bench/run.sh` (ou `./bench/run.sh --markdown`) para medir em tempo real Privado/PSS/RSS via `smaps_rollup`, CPU%, latência IPC do socket do Hyprland e tamanho dos binários na própria máquina.
 
 | Métrica | Tecnologias Obsoletas (Noctalia / AGS / Electron) | Arquitetura Soberano (Wayle + Rust Nativo) |
@@ -204,7 +206,7 @@ O Wayle é um projeto upstream — [`wayle-rs/wayle`](https://github.com/wayle-r
 
 ## Fluxo do Projeto (Arquitetura v2.2.3)
 
-Apenas **4 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs` e `soberano-wallpaper-watcher-rs`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
+Apenas **5 processos** permanecem residentes durante toda a sessão (`Hyprland`, `wayle`, `soberano-soundd-rs`, `soberano-wallpaper-watcher-rs` e `soberano-audiod`). Todo o restante (estúdio de temas, live wallpapers, overview, energia, menus e atualizações) sobe em binários nativos Rust sob demanda e devolve 100% da RAM ao fechar:
 
 ```mermaid
 flowchart LR
@@ -464,7 +466,7 @@ soberano/
 │   ├── KillActiveProcess.sh      # Shim compatível → soberano-power-rs --kill-active (sem jq)
 │   ├── GameMode.sh               # Shim compatível → soberano-power-rs --gamemode
 │   └── KeyBinds.sh               # HUD de atalhos interativo
-├── tools/                  # 18 crates Rust (16 binários + lib + cdylib, 0% Python) + tools/README.md
+├── tools/                  # 20 crates Rust (18 binários + lib + cdylib, 0% Python) + tools/README.md
 ├── migrations/             # Migrações versionadas, idempotentes, com estado por máquina (0001–0006)
 ├── sounds/
 │   └── themes/             # 23 packs × 10 eventos (.opus 48 kHz mono, loudnorm)
