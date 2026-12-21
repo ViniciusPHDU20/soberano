@@ -1002,6 +1002,10 @@ unauth_rc=0
 sudo -n /usr/local/libexec/soberano-sysup-helper --uninstall-auto-helper >/dev/null 2>&1 || unauth_rc=$?
 sync_rc=0
 sudo -n /usr/local/libexec/soberano-sysup-helper --helper-sync-schedule >/dev/null 2>&1 || sync_rc=$?
+status_user_ok=0
+if /home/soberano/dotfiles/scripts/soberano-sysup-rs --auto-status 2>/dev/null | grep -q "estado       : ATIVO"; then
+    status_user_ok=1
+fi
 
 # Gaming deferral guard test
 echo 1 > /tmp/soberano_gamemode.state
@@ -1026,12 +1030,12 @@ if [ ! -e /usr/local/libexec/soberano-sysup-helper ] \
     revoked_ok=1
 fi
 
-printf "DESKTOP=%s DEFAULT_OFF=%s PERM=%s VISUDO=%s TIMER=%s UNAUTH_RC=%s SYNC_RC=%s DEFER=%s RUN=%s LOG=%s REVOKED=%s\n" \
-    "$desktop_ok" "$default_off" "$perm" "$visudo_ok" "$timer_ok" "$unauth_rc" "$sync_rc" "$defer_st" "$run_st" "$log_ok" "$revoked_ok"
+printf "DESKTOP=%s DEFAULT_OFF=%s PERM=%s VISUDO=%s TIMER=%s UNAUTH_RC=%s SYNC_RC=%s STATUS_USER=%s DEFER=%s RUN=%s LOG=%s REVOKED=%s\n" \
+    "$desktop_ok" "$default_off" "$perm" "$visudo_ok" "$timer_ok" "$unauth_rc" "$sync_rc" "$status_user_ok" "$defer_st" "$run_st" "$log_ok" "$revoked_ok"
 
 [ "$desktop_ok" = "1" ] && [ "$default_off" = "1" ] && [ "$perm" = "0:0:755" ] \
     && [ "$visudo_ok" = "1" ] && [ "$timer_ok" = "1" ] \
-    && [ "$unauth_rc" -ne 0 ] && [ "$sync_rc" = "0" ] \
+    && [ "$unauth_rc" -ne 0 ] && [ "$sync_rc" = "0" ] && [ "$status_user_ok" = "1" ] \
     && [ "$defer_st" = "deferred_gaming" ] && [ "$run_st" = "ok" ] \
     && [ "$log_ok" = "1" ] && [ "$revoked_ok" = "1" ]
 ' 2>&1) && {

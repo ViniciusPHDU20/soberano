@@ -1134,9 +1134,29 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Verifies sudoers authorization without ever prompting for a password.
+/// Note: `/etc/sudoers.d` is `0750 root:root` on Arch, so unprivileged `Path::is_file()`
+/// always fails with `EACCES`. For non-root callers we query `sudo -n -l` directly.
+fn check_sudoers_authorized() -> bool {
+    if is_root() {
+        return Path::new(SUDOERS_PATH).is_file();
+    }
+    if !Path::new(HELPER_BIN).is_file() {
+        return false;
+    }
+    Command::new("/usr/bin/sudo")
+        .args(["-n", "-l", HELPER_BIN, "--helper-sync-schedule"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 pub fn probe_auto_status() -> AutoStatus {
     let helper_installed = Path::new(HELPER_BIN).is_file();
-    let sudoers_present = Path::new(SUDOERS_PATH).is_file();
+    let sudoers_present = check_sudoers_authorized();
     let config = fs::read_to_string(ROOT_CONF_PATH)
         .ok()
         .and_then(|s| parse_root_conf(&s));

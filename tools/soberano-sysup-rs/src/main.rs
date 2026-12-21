@@ -6,7 +6,7 @@ use gtk4::{
     Entry, EventControllerKey, GestureClick, Label, Orientation, Window,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -431,6 +431,7 @@ fn build_css() -> String {
             background-color: rgba(6, 8, 12, 0.44);
         }}
         .sysup-shell {{
+            background-image: none;
             background-color: {shell_bg};
             border: {shell_bw}px solid {shell_border};
             border-radius: {shell_radius}px;
@@ -457,6 +458,7 @@ fn build_css() -> String {
             letter-spacing: {letter_spacing};
         }}
         .sysup-stats, .sysup-card {{
+            background-image: none;
             background-color: alpha(@card_bg_color, 0.58);
             border: 1px solid alpha(@window_fg_color, 0.12);
             border-radius: {card_radius}px;
@@ -642,34 +644,108 @@ fn build_css() -> String {
     )
 }
 
-/// Zero-polling inotify watcher: reloads theme CSS immediately if the desktop theme changes.
-fn watch_theme_changes(provider: &CssProvider) -> Vec<gio::FileMonitor> {
+fn sync_gtk_color_scheme() {
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(
+            !soberano_theme_style::is_light_theme_active(),
+        );
+    }
+}
+
+fn install_fresh_provider(slot: &Rc<RefCell<Option<CssProvider>>>, window: Option<&Window>) {
+    sync_gtk_color_scheme();
+    let next = CssProvider::new();
+    next.load_from_string(&build_css());
+    if let Some(display) = gdk::Display::default() {
+        if let Some(prev) = slot.borrow_mut().take() {
+            gtk4::style_context_remove_provider_for_display(&display, &prev);
+        }
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &next,
+            gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+        );
+        *slot.borrow_mut() = Some(next);
+    }
+    if let Some(win) = window {
+        win.queue_draw();
+    }
+}
+
+/// Zero-polling directory inotify watcher: reloads theme CSS cleanly with trailing-edge debounce.
+fn watch_theme_changes(
+    provider_slot: Rc<RefCell<Option<CssProvider>>>,
+    window: Window,
+) -> Vec<gio::FileMonitor> {
     let home = home_dir();
-    let cache = std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| format!("{home}/.cache"));
-    let cfg = config_dir();
-    let watched = [
-        cfg.join("gtk-4.0/colors.css"),
-        PathBuf::from(&cache).join(soberano_theme_style::ACTIVE_THEME_FILE),
-        PathBuf::from(&cache).join(soberano_theme_style::ACTIVE_EXT_SLUG_FILE),
-        PathBuf::from(&cache).join(soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE),
-    ];
-    let queued = Rc::new(Cell::new(false));
-    let mut monitors = Vec::new();
-    for path in watched {
-        let file = gio::File::for_path(&path);
-        if let Ok(mon) = file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
-            let prov = provider.clone();
-            let q = queued.clone();
-            mon.connect_changed(move |_, _, _, _| {
-                if q.replace(true) {
+    let cache_dir = PathBuf::from(
+        std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| format!("{home}/.cache")),
+    );
+    let gtk4_dir = config_dir().join("gtk-4.0");
+    let colors_path = gtk4_dir.join("colors.css");
+
+    let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let schedule_reload = {
+        let pending = Rc::clone(&pending);
+        let slot = Rc::clone(&provider_slot);
+        let win = window.clone();
+        let colors_path = colors_path.clone();
+        Rc::new(move || {
+            if let Some(id) = pending.borrow_mut().take() {
+                id.remove();
+            }
+            let pending_inner = Rc::clone(&pending);
+            let slot_inner = Rc::clone(&slot);
+            let win_inner = win.clone();
+            let colors_inner = colors_path.clone();
+            let id = glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                *pending_inner.borrow_mut() = None;
+                let empty_colors = fs::metadata(&colors_inner)
+                    .map(|m| m.len() == 0)
+                    .unwrap_or(false);
+                if empty_colors {
+                    let slot_retry = Rc::clone(&slot_inner);
+                    let win_retry = win_inner.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(200), move || {
+                        install_fresh_provider(&slot_retry, Some(&win_retry));
+                    });
                     return;
                 }
-                let prov = prov.clone();
-                let q = q.clone();
-                glib::timeout_add_local_once(Duration::from_millis(80), move || {
-                    q.set(false);
-                    prov.load_from_string(&build_css());
-                });
+                install_fresh_provider(&slot_inner, Some(&win_inner));
+            });
+            *pending.borrow_mut() = Some(id);
+        })
+    };
+
+    let mut monitors = Vec::new();
+    let watched_dirs: [(PathBuf, &[&str]); 2] = [
+        (gtk4_dir, &["colors.css", "settings.ini"]),
+        (
+            cache_dir,
+            &[
+                soberano_theme_style::ACTIVE_THEME_FILE,
+                soberano_theme_style::ACTIVE_EXT_SLUG_FILE,
+                soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE,
+                soberano_theme_style::MATUGEN_LIGHT_FILE,
+            ],
+        ),
+    ];
+    for (dir, names) in watched_dirs {
+        let dir_file = gio::File::for_path(&dir);
+        if let Ok(mon) =
+            dir_file.monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+        {
+            let trigger = Rc::clone(&schedule_reload);
+            let allow: Vec<String> = names.iter().map(|s| (*s).to_string()).collect();
+            mon.connect_changed(move |_, file, other, _| {
+                let matches = |f: &gio::File| {
+                    f.basename()
+                        .and_then(|b| b.to_str().map(|s| allow.iter().any(|a| a == s)))
+                        .unwrap_or(false)
+                };
+                if matches(file) || other.is_some_and(matches) {
+                    trigger();
+                }
             });
             monitors.push(mon);
         }
@@ -889,26 +965,16 @@ fn run_cli() -> glib::ExitCode {
 }
 
 fn build_ui(app: &Application, sock_path: PathBuf) {
-    if let Some(settings) = gtk4::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(true);
-    }
     let init_conf = load_system_conf();
 
-    let provider = CssProvider::new();
-    provider.load_from_string(&build_css());
-    if let Some(display) = gdk::Display::default() {
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_USER,
-        );
-    }
-    let theme_monitors = Rc::new(watch_theme_changes(&provider));
+    let provider_slot: Rc<RefCell<Option<CssProvider>>> = Rc::new(RefCell::new(None));
+    install_fresh_provider(&provider_slot, None);
 
     let window = Window::builder()
         .application(app)
         .title("Soberano Update — Central de Atualização & Compilação")
         .build();
+    let theme_monitors = Rc::new(watch_theme_changes(Rc::clone(&provider_slot), window.clone()));
     window.init_layer_shell();
     window.set_layer(Layer::Overlay);
     window.set_keyboard_mode(KeyboardMode::OnDemand);

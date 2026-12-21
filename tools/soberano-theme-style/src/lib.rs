@@ -33,6 +33,15 @@ pub const ACTIVE_THEME_FILE: &str = "soberano_active_theme.txt";
 pub const ACTIVE_EXT_SLUG_FILE: &str = "soberano_active_ext_theme.txt";
 pub const ACTIVE_UI_OVERRIDE_FILE: &str = "soberano_active_theme_ui.toml";
 pub const ACTIVE_FONT_FILE: &str = "soberano_active_font.txt";
+pub const MATUGEN_LIGHT_FILE: &str = "soberano_matugen_light.txt";
+
+/// Returns `true` when the currently applied theme uses Matugen light mode.
+pub fn is_light_theme_active() -> bool {
+    fs::read_to_string(cache_dir().join(MATUGEN_LIGHT_FILE))
+        .ok()
+        .map(|s| s.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
 
 /// Reads the active Soberano theme ID (`1..=23`) from `~/.cache/soberano_active_theme.txt`.
 pub fn active_theme_id() -> u8 {

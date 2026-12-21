@@ -87,16 +87,32 @@ fn build_css() -> String {
         r#"{colors}
 window.audio-window {{
     background-color: {shell_bg};
+    color: @window_fg_color;
+    font-family: {font_family};
+}}
+window.audio-window headerbar {{
+    background-image: none;
+    background-color: @headerbar_bg_color;
+    color: @window_fg_color;
+    border-bottom: 1px solid alpha(@window_fg_color, 0.14);
+    box-shadow: none;
+}}
+window.audio-window headerbar title,
+window.audio-window headerbar windowcontrols button {{
+    color: @window_fg_color;
 }}
 .audio-shell {{
+    background-image: none;
     background-color: {shell_bg};
     border: {shell_bw}px solid {shell_border};
     border-radius: {shell_radius}px;
+    box-shadow: none;
     margin: 6px;
     padding: 14px 16px 16px 16px;
     font-family: {font_family};
 }}
 .audio-header {{
+    background-image: none;
     padding: 10px 12px;
     border: {shell_bw}px solid {shell_border};
     border-radius: {card_radius}px;
@@ -130,6 +146,7 @@ window.audio-window {{
     margin-top: 6px;
 }}
 .audio-card {{
+    background-image: none;
     background-color: alpha(@card_bg_color, 0.72);
     border: 1px solid alpha(@window_fg_color, 0.12);
     border-radius: {card_radius}px;
@@ -207,6 +224,44 @@ dropdown > button, entry, scale, notebook tab {{
     outline-width: 0px;
     outline-color: transparent;
 }}
+dropdown > button {{
+    background-image: none;
+    background-color: alpha(@card_bg_color, 0.88);
+    border: 1px solid alpha(@window_fg_color, 0.18);
+    color: @window_fg_color;
+    box-shadow: none;
+}}
+dropdown > button:hover {{
+    border-color: alpha(@accent_color, 0.70);
+}}
+popover > contents {{
+    background-image: none;
+    background-color: @window_bg_color;
+    color: @window_fg_color;
+    border: 1px solid alpha(@accent_color, 0.45);
+    border-radius: {card_radius}px;
+}}
+popover listview {{
+    background-color: transparent;
+    color: @window_fg_color;
+}}
+popover listview row:selected {{
+    background-color: alpha(@accent_color, 0.24);
+    color: @window_fg_color;
+}}
+entry {{
+    background-image: none;
+    background-color: alpha(@card_bg_color, 0.86);
+    border: 1px solid alpha(@window_fg_color, 0.18);
+    color: @window_fg_color;
+    box-shadow: none;
+}}
+entry:focus-within {{
+    border-color: @accent_color;
+}}
+scrolledwindow, scrolledwindow viewport {{
+    background-color: transparent;
+}}
 scale trough {{
     min-height: 6px;
     border-radius: {pill_radius}px;
@@ -224,14 +279,21 @@ scale slider {{
     background-color: @accent_color;
     border: 2px solid @accent_fg_color;
 }}
+notebook, notebook > stack, notebook > header, notebook > header tabs {{
+    background-image: none;
+    background-color: transparent;
+    border-color: alpha(@window_fg_color, 0.14);
+}}
 notebook tab {{
     padding: 6px 14px;
     font-size: 12px;
     font-weight: 700;
     color: alpha(@window_fg_color, 0.66);
+    background-color: transparent;
 }}
 notebook tab:checked {{
     color: @accent_color;
+    border-bottom: 2px solid @accent_color;
 }}
 {entry_sb}
 {texture}
@@ -247,35 +309,118 @@ notebook tab:checked {{
     )
 }
 
-/// Zero-polling inotify watcher: reloads Matugen + Soberano theme CSS immediately
-/// whenever the desktop theme or wallpaper changes while the Audio window is open.
-fn watch_theme_changes(provider: &CssProvider) -> Vec<gio::FileMonitor> {
+fn sync_gtk_color_scheme() {
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(
+            !soberano_theme_style::is_light_theme_active(),
+        );
+    }
+}
+
+fn install_fresh_provider(
+    slot: &Rc<RefCell<Option<CssProvider>>>,
+    window: Option<&ApplicationWindow>,
+) {
+    sync_gtk_color_scheme();
+    let next = CssProvider::new();
+    next.load_from_string(&build_css());
+    if let Some(display) = gdk::Display::default() {
+        if let Some(prev) = slot.borrow_mut().take() {
+            gtk4::style_context_remove_provider_for_display(&display, &prev);
+        }
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &next,
+            gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+        );
+        *slot.borrow_mut() = Some(next);
+    }
+    if let Some(win) = window {
+        win.queue_draw();
+    }
+}
+
+/// Zero-polling directory inotify watcher: watches `~/.config/gtk-4.0` and `~/.cache`
+/// (2 FDs total) so atomic renames, newly created external theme overrides, deletions,
+/// and `matugen` writes all trigger a clean trailing-edge CssProvider swap.
+fn watch_theme_changes(
+    provider_slot: Rc<RefCell<Option<CssProvider>>>,
+    window: ApplicationWindow,
+) -> Vec<gio::FileMonitor> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let cache = std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| format!("{home}/.cache"));
-    let cfg = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{home}/.config"));
-    let watched = [
-        PathBuf::from(&cfg).join("gtk-4.0/colors.css"),
-        PathBuf::from(&cache).join(soberano_theme_style::ACTIVE_THEME_FILE),
-        PathBuf::from(&cache).join(soberano_theme_style::ACTIVE_EXT_SLUG_FILE),
-        PathBuf::from(&cache).join(soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE),
-    ];
-    let queued = Rc::new(Cell::new(false));
-    let mut monitors = Vec::new();
-    for path in watched {
-        let file = gio::File::for_path(&path);
-        if let Ok(mon) = file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
-            let prov = provider.clone();
-            let q = queued.clone();
-            mon.connect_changed(move |_, _, _, _| {
-                if q.replace(true) {
+    let cache_dir = PathBuf::from(
+        std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| format!("{home}/.cache")),
+    );
+    let gtk4_dir = PathBuf::from(
+        std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{home}/.config")),
+    )
+    .join("gtk-4.0");
+    let colors_path = gtk4_dir.join("colors.css");
+
+    let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let schedule_reload = {
+        let pending = Rc::clone(&pending);
+        let slot = Rc::clone(&provider_slot);
+        let win = window.clone();
+        let colors_path = colors_path.clone();
+        Rc::new(move || {
+            if let Some(id) = pending.borrow_mut().take() {
+                id.remove();
+            }
+            let pending_inner = Rc::clone(&pending);
+            let slot_inner = Rc::clone(&slot);
+            let win_inner = win.clone();
+            let colors_inner = colors_path.clone();
+            let id = glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                *pending_inner.borrow_mut() = None;
+                // If matugen momentarily truncated colors.css, wait one extra beat.
+                let empty_colors = std::fs::metadata(&colors_inner)
+                    .map(|m| m.len() == 0)
+                    .unwrap_or(false);
+                if empty_colors {
+                    let slot_retry = Rc::clone(&slot_inner);
+                    let win_retry = win_inner.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(200), move || {
+                        install_fresh_provider(&slot_retry, Some(&win_retry));
+                    });
                     return;
                 }
-                let prov = prov.clone();
-                let q = q.clone();
-                glib::timeout_add_local_once(Duration::from_millis(80), move || {
-                    q.set(false);
-                    prov.load_from_string(&build_css());
-                });
+                install_fresh_provider(&slot_inner, Some(&win_inner));
+            });
+            *pending.borrow_mut() = Some(id);
+        })
+    };
+
+    let mut monitors = Vec::new();
+    let watched_dirs: [(PathBuf, &[&str]); 2] = [
+        (gtk4_dir, &["colors.css", "settings.ini"]),
+        (
+            cache_dir,
+            &[
+                soberano_theme_style::ACTIVE_THEME_FILE,
+                soberano_theme_style::ACTIVE_EXT_SLUG_FILE,
+                soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE,
+                soberano_theme_style::MATUGEN_LIGHT_FILE,
+            ],
+        ),
+    ];
+
+    for (dir, names) in watched_dirs {
+        let dir_file = gio::File::for_path(&dir);
+        if let Ok(mon) =
+            dir_file.monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+        {
+            let trigger = Rc::clone(&schedule_reload);
+            let allow: Vec<String> = names.iter().map(|s| (*s).to_string()).collect();
+            mon.connect_changed(move |_, file, other, _| {
+                let matches = |f: &gio::File| {
+                    f.basename()
+                        .and_then(|b| b.to_str().map(|s| allow.iter().any(|a| a == s)))
+                        .unwrap_or(false)
+                };
+                if matches(file) || other.is_some_and(matches) {
+                    trigger();
+                }
             });
             monitors.push(mon);
         }
@@ -1442,16 +1587,8 @@ fn spawn_event_watcher(socket: PathBuf, ui_tx: UiSender<UiMsg>) {
 }
 
 fn build_ui(app: &Application, socket: PathBuf) {
-    let provider = CssProvider::new();
-    provider.load_from_string(&build_css());
-    if let Some(display) = gdk::Display::default() {
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_USER,
-        );
-    }
-    let theme_monitors = watch_theme_changes(&provider);
+    let provider_slot: Rc<RefCell<Option<CssProvider>>> = Rc::new(RefCell::new(None));
+    install_fresh_provider(&provider_slot, None);
     let (width, height) = load_config(&Paths::from_env().config_file)
         .map(|c| (c.ui.window_width, c.ui.window_height))
         .unwrap_or((980, 640));
@@ -1463,6 +1600,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
         .default_height(height)
         .build();
     window.add_css_class("audio-window");
+    let theme_monitors = watch_theme_changes(Rc::clone(&provider_slot), window.clone());
 
     let shell = GtkBox::new(Orientation::Vertical, 10);
     shell.add_css_class("audio-shell");

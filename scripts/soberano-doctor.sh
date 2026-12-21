@@ -184,7 +184,7 @@ else
 fi
 
 # 4b. Optional Autonomous System Updater (opt-in; OK when off or fully active, WARN only if half-installed)
-if [ -x /usr/local/libexec/soberano-sysup-helper ] || [ -f /etc/sudoers.d/50-soberano-sysup ] || [ -f /etc/soberano/sysup-auto.conf ]; then
+if [ -x /usr/local/libexec/soberano-sysup-helper ] || [ -f /etc/soberano/sysup-auto.conf ] || [ -f /etc/systemd/system/soberano-sysup-auto.timer ]; then
     if [ -x /usr/local/libexec/soberano-sysup-helper ] && [ -f /etc/soberano/sysup-auto.conf ] \
         && timeout 2 sudo -n -l /usr/local/libexec/soberano-sysup-helper --helper-sync-schedule >/dev/null 2>&1; then
         AUTO_TMR="$(systemctl is-active soberano-sysup-auto.timer 2>/dev/null || echo inactive)"
