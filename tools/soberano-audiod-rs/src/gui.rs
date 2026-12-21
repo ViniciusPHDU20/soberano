@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc as std_mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const APP_ID: &str = "org.soberano.audiod";
 
@@ -27,11 +27,16 @@ enum UiMsg {
     Offline(String),
 }
 
+/// Local fader state: while a volume change is still in flight (or the user is dragging),
+/// incoming daemon snapshots must not overwrite the thumb position.
+type PendingVolume = Rc<Cell<Option<(f32, Instant)>>>;
+
 struct ChannelRow {
     id: String,
     scale: Scale,
     value_label: Label,
     mute: ToggleButton,
+    pending: PendingVolume,
 }
 
 struct AppRow {
@@ -39,6 +44,7 @@ struct AppRow {
     scale: Scale,
     value_label: Label,
     mute: ToggleButton,
+    pending: PendingVolume,
 }
 
 struct GuiState {
@@ -48,6 +54,8 @@ struct GuiState {
     known_scenes: Rc<RefCell<Vec<String>>>,
     updating: Rc<Cell<bool>>,
     refresh_scheduled: Rc<Cell<bool>>,
+    refresh_in_flight: Rc<Cell<bool>>,
+    refresh_again: Rc<Cell<bool>>,
     status_label: Label,
     status_dot: Label,
     start_btn: Button,
@@ -271,18 +279,110 @@ fn schedule_refresh(weak: &Weak<RefCell<GuiState>>) {
     let Some(st) = weak.upgrade() else {
         return;
     };
-    if st.borrow().refresh_scheduled.get() {
-        return;
+    {
+        let st = st.borrow();
+        if st.refresh_in_flight.get() {
+            // A refresh is already running: remember to run one more when it lands so the
+            // GUI converges on the latest state without piling up concurrent RPC batches.
+            st.refresh_again.set(true);
+            return;
+        }
+        if st.refresh_scheduled.get() {
+            return;
+        }
+        st.refresh_scheduled.set(true);
     }
-    st.borrow().refresh_scheduled.set(true);
     let socket = st.borrow().socket.clone();
     let ui_tx = st.borrow().ui_tx.clone();
     let weak2 = weak.clone();
     glib::timeout_add_local_once(Duration::from_millis(80), move || {
         if let Some(st) = weak2.upgrade() {
-            st.borrow().refresh_scheduled.set(false);
+            let s = st.borrow_mut();
+            s.refresh_scheduled.set(false);
+            if s.refresh_in_flight.get() {
+                s.refresh_again.set(true);
+                return;
+            }
+            s.refresh_in_flight.set(true);
         }
         refresh_async(socket.clone(), ui_tx.clone());
+    });
+}
+
+/// Called once a `UiMsg::Data`/`UiMsg::Offline` batch has been applied: release the
+/// in-flight gate and run a trailing refresh if something changed meanwhile.
+fn finish_refresh(weak: &Weak<RefCell<GuiState>>) {
+    let Some(st) = weak.upgrade() else {
+        return;
+    };
+    let again = {
+        let s = st.borrow_mut();
+        s.refresh_in_flight.set(false);
+        s.refresh_again.replace(false)
+    };
+    if again {
+        schedule_refresh(weak);
+    }
+}
+
+/// Wires a fader to a daemon volume RPC with coalescing: high-frequency drag events are
+/// collapsed into one RPC every ~60 ms carrying the latest value. Sending an RPC per
+/// pointer event flooded the single-actor daemon and made the thumb jump back to stale
+/// snapshots (the "sticky" drag).
+struct VolumeRpc {
+    socket: PathBuf,
+    ui_tx: std_mpsc::Sender<UiMsg>,
+    method: &'static str,
+    target_key: &'static str,
+    target_val: Value,
+}
+
+fn connect_volume_slider(
+    scale: &Scale,
+    value_label: &Label,
+    updating: &Rc<Cell<bool>>,
+    pending: &PendingVolume,
+    rpc: VolumeRpc,
+) {
+    let updating = updating.clone();
+    let pending = pending.clone();
+    let value_label = value_label.clone();
+    let scheduled = Rc::new(Cell::new(false));
+    let last_sent: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
+    scale.connect_value_changed(move |s| {
+        if updating.get() {
+            return;
+        }
+        let pct = s.value();
+        value_label.set_text(&format!("{pct:.0}%"));
+        pending.set(Some((pct as f32, Instant::now())));
+        if scheduled.replace(true) {
+            return;
+        }
+        let pending = pending.clone();
+        let scheduled = scheduled.clone();
+        let last_sent = last_sent.clone();
+        let socket = rpc.socket.clone();
+        let ui_tx = rpc.ui_tx.clone();
+        let method = rpc.method;
+        let target_key = rpc.target_key;
+        let target_val = rpc.target_val.clone();
+        glib::timeout_add_local_once(Duration::from_millis(60), move || {
+            scheduled.set(false);
+            let Some((pct, _)) = pending.get() else {
+                return;
+            };
+            if last_sent.get() == Some(pct) {
+                return;
+            }
+            last_sent.set(Some(pct));
+            let vol = (pct / 100.0).clamp(0.0, 1.5);
+            let mut params = json!({ "volume": vol });
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert(target_key.to_string(), target_val.clone());
+            }
+            spawn_rpc(socket.clone(), method, params, ui_tx.clone());
+        });
     });
 }
 
@@ -294,6 +394,27 @@ fn clear_box(b: &GtkBox) {
 
 fn sig_of(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_default()
+}
+
+/// Signature of the device data the GUI actually renders (sink selector labels).
+/// Deliberately excludes volume/mute/state: those change on every fader step and a full
+/// JSON signature would force `rebuild_channels` mid-drag, destroying the GtkScale and
+/// cancelling the drag (the "sticky" Principal fader).
+fn devices_ui_sig(devices: &Value) -> String {
+    let mut items: Vec<String> = Vec::new();
+    if let Some(arr) = devices.get("devices").and_then(|d| d.as_array()) {
+        for d in arr {
+            if d.get("kind").and_then(|v| v.as_str()) != Some("sink") {
+                continue;
+            }
+            items.push(format!(
+                "{}|{}",
+                d.get("node_name").and_then(|v| v.as_str()).unwrap_or(""),
+                d.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+            ));
+        }
+    }
+    items.join(";")
 }
 
 /// Human-friendly sink label derived from the node description instead of the raw
@@ -652,27 +773,20 @@ fn rebuild_channels(
         let value_label = Label::new(Some(&format!("{volume_pct:.0}%")));
         value_label.add_css_class("audio-value");
         value_label.set_width_chars(5);
-        {
-            let updating = updating.clone();
-            let socket = socket.clone();
-            let ui_tx = ui_tx.clone();
-            let id = id.clone();
-            let value_label = value_label.clone();
-            scale.connect_value_changed(move |s| {
-                if updating.get() {
-                    return;
-                }
-                let pct = s.value();
-                value_label.set_text(&format!("{pct:.0}%"));
-                let vol = (pct / 100.0).clamp(0.0, 1.5) as f32;
-                spawn_rpc(
-                    socket.clone(),
-                    "channel.set_volume",
-                    json!({ "id": id, "volume": vol }),
-                    ui_tx.clone(),
-                );
-            });
-        }
+        let pending: PendingVolume = Rc::new(Cell::new(None));
+        connect_volume_slider(
+            &scale,
+            &value_label,
+            &updating,
+            &pending,
+            VolumeRpc {
+                socket: socket.clone(),
+                ui_tx: ui_tx.clone(),
+                method: "channel.set_volume",
+                target_key: "id",
+                target_val: Value::String(id.clone()),
+            },
+        );
         bottom.append(&scale);
         bottom.append(&value_label);
 
@@ -706,6 +820,7 @@ fn rebuild_channels(
             scale,
             value_label,
             mute: mute_btn,
+            pending,
         });
     }
 }
@@ -803,26 +918,20 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
         let value_label = Label::new(Some(&format!("{volume_pct:.0}%")));
         value_label.add_css_class("audio-value");
         value_label.set_width_chars(5);
-        {
-            let updating = updating.clone();
-            let socket = socket.clone();
-            let ui_tx = ui_tx.clone();
-            let value_label = value_label.clone();
-            scale.connect_value_changed(move |s| {
-                if updating.get() {
-                    return;
-                }
-                let pct = s.value();
-                value_label.set_text(&format!("{pct:.0}%"));
-                let vol = (pct / 100.0).clamp(0.0, 1.5) as f32;
-                spawn_rpc(
-                    socket.clone(),
-                    "app.set_volume",
-                    json!({ "stream_id": stream_id, "volume": vol }),
-                    ui_tx.clone(),
-                );
-            });
-        }
+        let pending: PendingVolume = Rc::new(Cell::new(None));
+        connect_volume_slider(
+            &scale,
+            &value_label,
+            &updating,
+            &pending,
+            VolumeRpc {
+                socket: socket.clone(),
+                ui_tx: ui_tx.clone(),
+                method: "app.set_volume",
+                target_key: "stream_id",
+                target_val: Value::from(stream_id),
+            },
+        );
         card.append(&scale);
         card.append(&value_label);
 
@@ -892,6 +1001,7 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
             scale,
             value_label,
             mute: mute_btn,
+            pending,
         });
     }
 }
@@ -1031,6 +1141,24 @@ fn rebuild_scenes(st: &mut GuiState, scenes: &Value) {
     }
 }
 
+/// True while the fader holds an unconfirmed local value: the daemon snapshot is older
+/// than the user's drag, so overwriting the scale would yank the thumb backwards. The
+/// guard also holds for a short quiet period after the last local change because writing
+/// `set_value()` into a GtkScale mid-drag resets its drag baseline and makes the thumb
+/// crawl behind the pointer ("sticky" fader).
+fn fader_pending(pending: &PendingVolume, pct: f64) -> bool {
+    if let Some((local, at)) = pending.get() {
+        let quiet = at.elapsed();
+        if quiet < Duration::from_millis(350)
+            || ((f64::from(local) - pct).abs() > 0.6 && quiet < Duration::from_secs(2))
+        {
+            return true;
+        }
+        pending.set(None);
+    }
+    false
+}
+
 fn update_channels_in_place(st: &GuiState, channels: &Value) {
     let list = channels.as_array().cloned().unwrap_or_default();
     st.updating.set(true);
@@ -1042,14 +1170,17 @@ fn update_channels_in_place(st: &GuiState, channels: &Value) {
             continue;
         };
         let pct = c.get("volume_percent").and_then(|v| v.as_f64()).unwrap_or(100.0);
-        if (row.scale.value() - pct).abs() > 0.05 {
-            row.scale.set_value(pct);
-        }
-        row.value_label.set_text(&format!("{pct:.0}%"));
         let mute = c.get("mute").and_then(|v| v.as_bool()).unwrap_or(false);
         if row.mute.is_active() != mute {
             row.mute.set_active(mute);
         }
+        if fader_pending(&row.pending, pct) {
+            continue;
+        }
+        if (row.scale.value() - pct).abs() > 0.05 {
+            row.scale.set_value(pct);
+        }
+        row.value_label.set_text(&format!("{pct:.0}%"));
     }
     st.updating.set(false);
 }
@@ -1069,14 +1200,17 @@ fn update_apps_in_place(st: &GuiState, streams: &Value) {
             continue;
         };
         let pct = a.get("volume_percent").and_then(|v| v.as_f64()).unwrap_or(100.0);
-        if (row.scale.value() - pct).abs() > 0.05 {
-            row.scale.set_value(pct);
-        }
-        row.value_label.set_text(&format!("{pct:.0}%"));
         let mute = a.get("mute").and_then(|v| v.as_bool()).unwrap_or(false);
         if row.mute.is_active() != mute {
             row.mute.set_active(mute);
         }
+        if fader_pending(&row.pending, pct) {
+            continue;
+        }
+        if (row.scale.value() - pct).abs() > 0.05 {
+            row.scale.set_value(pct);
+        }
+        row.value_label.set_text(&format!("{pct:.0}%"));
     }
     st.updating.set(false);
 }
@@ -1147,10 +1281,11 @@ fn apply_data(state: &Rc<RefCell<GuiState>>, status: Value, devices: Value, stre
         "PipeWire {pw_version} · Cena: {scene_display}{}",
         if dirty { " · Alterações não salvas" } else { "" }
     );
+    let devices_sig = devices_ui_sig(&devices);
     let header_sig = format!(
         "{}|{}|{}|{}|{}",
         default_sink.clone().unwrap_or_default(),
-        sig_of(&devices),
+        devices_sig,
         sig_of(&scenes),
         active_scene,
         status_line
@@ -1160,32 +1295,38 @@ fn apply_data(state: &Rc<RefCell<GuiState>>, status: Value, devices: Value, stre
         if let Some(arr) = status.get("channels").and_then(|c| c.as_array()) {
             for c in arr {
                 items.push(format!(
-                    "{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}|{}",
                     c.get("id").and_then(|v| v.as_str()).unwrap_or(""),
                     c.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                    c.get("node_id").and_then(|v| v.as_u64()).unwrap_or(0),
                     c.get("target").and_then(|v| v.as_str()).unwrap_or(""),
                     c.get("resolved_target").and_then(|v| v.as_str()).unwrap_or(""),
                     c.get("routed").and_then(|v| v.as_bool()).unwrap_or(false),
                 ));
             }
         }
-        format!("{}|{}", sig_of(&devices), items.join(";"))
+        format!("{}|{}", devices_sig, items.join(";"))
     };
     let apps_sig = {
         let mut items: Vec<String> = Vec::new();
         if let Some(arr) = streams.get("streams").and_then(|s| s.as_array()) {
             for a in arr {
                 items.push(format!(
-                    "{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}|{}",
                     a.get("id").and_then(|v| v.as_u64()).unwrap_or(0),
                     a.get("app_name").and_then(|v| v.as_str()).unwrap_or(""),
+                    a.get("media_name").and_then(|v| v.as_str()).unwrap_or(""),
                     a.get("binary").and_then(|v| v.as_str()).unwrap_or(""),
                     a.get("channel").and_then(|v| v.as_str()).unwrap_or(""),
                     a.get("is_input").and_then(|v| v.as_bool()).unwrap_or(false),
                 ));
             }
         }
-        format!("{}|{}", channels_for_apps.len(), items.join(";"))
+        let channel_names: Vec<String> = channels_for_apps
+            .iter()
+            .map(|(id, name)| format!("{id}={name}"))
+            .collect();
+        format!("{}|{}", channel_names.join(","), items.join(";"))
     };
     let scenes_sig = sig_of(&scenes);
 
@@ -1199,7 +1340,7 @@ fn apply_data(state: &Rc<RefCell<GuiState>>, status: Value, devices: Value, stre
     st.start_btn.set_visible(false);
     st.status_label.set_text(&status_line);
     st.status_label.set_tooltip_text(Some(&format!(
-        "Cena ativa: {scene_display} ({active_scene})"
+        "{status_line}\nCena ativa: {scene_display} ({active_scene})"
     )));
     *st.known_channels.borrow_mut() = channel_ids_now;
     *st.known_scenes.borrow_mut() = scene_ids_now;
@@ -1323,6 +1464,10 @@ fn build_ui(app: &Application, socket: PathBuf) {
     title_row.append(&title);
     let status_label = Label::new(Some("Conectando ao serviço…"));
     status_label.set_xalign(0.0);
+    // Ellipsize so a narrow/tiled window never pushes the header actions off-screen; the
+    // full status is available in the tooltip.
+    status_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    status_label.set_max_width_chars(26);
     status_label.add_css_class("audio-sub");
     title_box.append(&title_row);
     title_box.append(&status_label);
@@ -1446,6 +1591,8 @@ fn build_ui(app: &Application, socket: PathBuf) {
         known_scenes: known_scenes.clone(),
         updating: Rc::new(Cell::new(false)),
         refresh_scheduled: Rc::new(Cell::new(false)),
+        refresh_in_flight: Rc::new(Cell::new(true)),
+        refresh_again: Rc::new(Cell::new(false)),
         status_label: status_label.clone(),
         status_dot: status_dot.clone(),
         start_btn: start_btn.clone(),
@@ -1463,6 +1610,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
         channel_rows: Vec::new(),
         app_rows: Vec::new(),
     }));
+    let weak = Rc::downgrade(&state);
 
     // Header actions
     {
@@ -1473,16 +1621,14 @@ fn build_ui(app: &Application, socket: PathBuf) {
         });
     }
     {
-        let socket = socket.clone();
-        let ui_tx = ui_tx.clone();
+        let weak = weak.clone();
         start_btn.connect_clicked(move |_| {
             let _ = std::process::Command::new("systemctl")
                 .args(["--user", "start", "soberano-audiod.service"])
                 .spawn();
-            let socket = socket.clone();
-            let ui_tx = ui_tx.clone();
+            let weak = weak.clone();
             glib::timeout_add_local_once(Duration::from_millis(1200), move || {
-                refresh_async(socket.clone(), ui_tx.clone());
+                schedule_refresh(&weak);
             });
         });
     }
@@ -1532,7 +1678,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
 
     // Main-thread pump: drains background messages and applies them to GTK widgets.
     {
-        let weak = Rc::downgrade(&state);
+        let weak = weak.clone();
         let state = state.clone();
         glib::timeout_add_local(Duration::from_millis(40), move || {
             while let Ok(msg) = ui_rx.try_recv() {
@@ -1540,8 +1686,12 @@ fn build_ui(app: &Application, socket: PathBuf) {
                     UiMsg::Refresh => schedule_refresh(&weak),
                     UiMsg::Data(status, devices, streams, scenes) => {
                         apply_data(&state, status, devices, streams, scenes);
+                        finish_refresh(&weak);
                     }
-                    UiMsg::Offline(e) => apply_offline(&state, &e),
+                    UiMsg::Offline(e) => {
+                        apply_offline(&state, &e);
+                        finish_refresh(&weak);
+                    }
                 }
             }
             glib::ControlFlow::Continue
@@ -1558,6 +1708,12 @@ pub fn run(socket: PathBuf) -> anyhow::Result<()> {
     let app = Application::builder().application_id(APP_ID).build();
     let sock = socket.clone();
     app.connect_activate(move |app| {
+        // Single-instance: a second `soberano-audio` invocation activates the existing
+        // process, which must present the open window instead of spawning another one.
+        if let Some(win) = app.windows().first() {
+            win.present();
+            return;
+        }
         build_ui(app, sock.clone());
     });
     // Ignore our own CLI arguments (`gui`, `--socket ...`): GApplication would otherwise
@@ -1603,5 +1759,44 @@ mod tests {
     fn plural_count_handles_singular_and_plural() {
         assert_eq!(plural_count(1, "canal", "canais"), "1 canal");
         assert_eq!(plural_count(2, "canal", "canais"), "2 canais");
+    }
+
+    #[test]
+    fn devices_ui_sig_ignores_volume_and_mute() {
+        let a = json!({"devices": [{
+            "kind": "sink", "node_name": "hdmi", "description": "HDMI", "volume": 1.0, "mute": false
+        }]});
+        let b = json!({"devices": [{
+            "kind": "sink", "node_name": "hdmi", "description": "HDMI", "volume": 0.4, "mute": true
+        }]});
+        assert_eq!(devices_ui_sig(&a), devices_ui_sig(&b));
+        let c = json!({"devices": [{
+            "kind": "sink", "node_name": "usb", "description": "USB", "volume": 1.0
+        }]});
+        assert_ne!(devices_ui_sig(&a), devices_ui_sig(&c));
+    }
+
+    #[test]
+    fn fader_pending_holds_local_value_until_confirmed_or_expired() {
+        let pending: PendingVolume = Rc::new(Cell::new(Some((63.7, Instant::now()))));
+        // Fresh local change: even a matching daemon snapshot must not call set_value()
+        // while the user may still be dragging.
+        assert!(fader_pending(&pending, 63.9));
+        assert!(pending.get().is_some());
+        // Stale daemon snapshot (still at 100%) must not yank the fader back either.
+        assert!(fader_pending(&pending, 100.0));
+        assert!(pending.get().is_some());
+        // Quiet period elapsed and daemon echoed the local value: guard clears.
+        let settled: PendingVolume = Rc::new(Cell::new(Some((
+            63.7,
+            Instant::now() - Duration::from_millis(500),
+        ))));
+        assert!(!fader_pending(&settled, 63.9));
+        assert!(settled.get().is_none());
+        // A failed RPC must not freeze the fader forever: the guard expires after 2 s.
+        let expired: PendingVolume =
+            Rc::new(Cell::new(Some((20.0, Instant::now() - Duration::from_secs(3)))));
+        assert!(!fader_pending(&expired, 100.0));
+        assert!(expired.get().is_none());
     }
 }
