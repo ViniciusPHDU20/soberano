@@ -995,16 +995,12 @@ fi
 pacman_install "${SYSTEM_STACK[@]}"
 
 # 8. AUR & Maximum Native Source Compilation
-info "[5/6] Configurando Wayle Shell e Matugen (${BUILD_MODE})..."
+info "[5/6] Configurando Soberano Shell (Rust) e Matugen (${BUILD_MODE})..."
 if [ "$BUILD_MODE" = "source" ]; then
-    info "Modo Compilação Máxima ativo: compilando Wayle, Matugen e núcleo selecionado na máquina ($CPU_ARCH)..."
+    info "Modo Compilação Máxima ativo: compilando Matugen e núcleo selecionado na máquina ($CPU_ARCH)..."
     # Matugen from official extra/AUR source or fallback
     if [ -x "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" ]; then
         bash "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" --bootstrap-source "${INSTALL_PROFILE}" || true
-    fi
-    # Wayle from source AUR (fallback to wayle-bin if AUR source recipe unavailable)
-    if ! command -v wayle >/dev/null 2>&1; then
-        $AUR_CMD -S --needed --noconfirm wayle || $AUR_CMD -S --needed --noconfirm wayle-git || $AUR_CMD -S --needed --noconfirm wayle-bin
     fi
     # Matugen from source or official repo fallback
     if ! command -v matugen >/dev/null 2>&1; then
@@ -1021,8 +1017,9 @@ else
     else
         AUR_PKGS+=(matugen-bin)
     fi
-    AUR_PKGS+=(wayle-bin)
-    $AUR_CMD -S --needed --noconfirm "${AUR_PKGS[@]}"
+    if [ ${#AUR_PKGS[@]} -gt 0 ]; then
+        $AUR_CMD -S --needed --noconfirm "${AUR_PKGS[@]}"
+    fi
     if [ "$INSTALL_LIVEWALLPAPER" = true ]; then
         info "Instalando Wallpaper Engine opcional direto do GitHub (sem proxy lento)..."
         $AUR_CMD -S --needed --noconfirm linux-wallpaperengine-git || warn "Falha opcional ao instalar linux-wallpaperengine-git — wallpapers estáticos awww continuam funcionando."
@@ -1320,6 +1317,8 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-polkitd" "$HOME/.local/bin/soberano-polk
 ln -sfn "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" "$HOME/.local/bin/soberano-setup-greeter" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-session-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-session" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-bar-rs" "$HOME/.local/bin/soberano-bar-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-bar-rs" "$HOME/.local/bin/soberano-bar" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
@@ -1333,8 +1332,12 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-quickshell.sh" "$HOME/.local/bin
 ln -sfn "$DOTFILES_DIR/scripts/soberano-migrate.sh" "$HOME/.local/bin/soberano-migrate" 2>/dev/null || true
 while IFS= read -r -d '' unit; do
     rel_unit="${unit#"$DOTFILES_DIR/config/systemd/user/"}"
-    mkdir -p "$CONFIG_DIR/systemd/user/$(dirname "$rel_unit")"
-    sed "s|%h/dotfiles|${DOTFILES_DIR}|g" "$unit" > "$CONFIG_DIR/systemd/user/$rel_unit"
+    dst_unit="$CONFIG_DIR/systemd/user/$rel_unit"
+    mkdir -p "$(dirname "$dst_unit")"
+    tmp_unit="$(mktemp)"
+    sed "s|%h/dotfiles|${DOTFILES_DIR}|g" "$unit" > "$tmp_unit"
+    rm -f "$dst_unit"
+    mv -f "$tmp_unit" "$dst_unit"
 done < <(find "$DOTFILES_DIR/config/systemd/user" -type f -print0)
 
 PIPEWIRE_DROPIN_SRC="$DOTFILES_DIR/config/pipewire/pipewire.conf.d/50-soberano-lowlatency.conf"
@@ -1486,16 +1489,18 @@ systemctl --user enable --now pipewire.service pipewire-pulse.service wireplumbe
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
     systemctl --user try-restart pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
     systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
+    systemctl --user disable --now wayle.service >/dev/null 2>&1 || true
     systemctl --user enable --now soberano-polkit.service >/dev/null 2>&1 || true
-    systemctl --user enable --now wayle.service >/dev/null 2>&1 || true
+    systemctl --user enable --now soberano-bar.service >/dev/null 2>&1 || true
     systemctl --user enable --now awww-daemon.service >/dev/null 2>&1 || true
     systemctl --user enable --now soberano-soundd.service >/dev/null 2>&1 || true
     systemctl --user enable --now soberano-audiod.service >/dev/null 2>&1 || true
 else
-    # Sem sessão gráfica ativa (SSH/TTY): apenas habilita para evitar processo zumbi GTK no D-Bus
+    # Sem sessão gráfica ativa (SSH/TTY): apenas habilita para evitar processo zumbi fora da sessão Wayland
     systemctl --user disable hyprpolkitagent.service >/dev/null 2>&1 || true
+    systemctl --user disable wayle.service >/dev/null 2>&1 || true
     systemctl --user enable soberano-polkit.service >/dev/null 2>&1 || true
-    systemctl --user enable wayle.service >/dev/null 2>&1 || true
+    systemctl --user enable soberano-bar.service >/dev/null 2>&1 || true
     systemctl --user enable awww-daemon.service >/dev/null 2>&1 || true
     systemctl --user enable soberano-soundd.service >/dev/null 2>&1 || true
     systemctl --user enable soberano-audiod.service >/dev/null 2>&1 || true
@@ -1538,7 +1543,7 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
     pgrep -x awww-daemon >/dev/null 2>&1 || (awww-daemon >/dev/null 2>&1 & sleep 0.4)
     "${DOTFILES_DIR}/scripts/WallpaperSelect.sh" --restore >/dev/null 2>&1 || true
     hyprctl reload >/dev/null 2>&1 || true
-    systemctl --user restart wayle.service >/dev/null 2>&1 || true
+    "$DOTFILES_DIR/scripts/soberano-bar-rs" reload >/dev/null 2>&1 || systemctl --user restart soberano-bar.service >/dev/null 2>&1 || true
 fi
 
 # 14. Finished Screen

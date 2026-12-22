@@ -54,6 +54,9 @@ pub const LEGACY_RETIRE_CANDIDATES: &[&str] = &[
     "swappy",
     "hyprpicker",
     "hyprpolkitagent",
+    "wayle",
+    "wayle-bin",
+    "wayle-git",
 ];
 
 const LOCK_EX: i32 = 2;
@@ -1070,6 +1073,11 @@ fn replacement_healthy_as_user(target_user: &str, uid: u32, home: &str, pkg: &st
                 && run_user_health_probe(target_user, uid, home, "soberano-polkitd", "--version")
                 && run_user_health_probe(target_user, uid, home, "soberano-polkit-rs", "--version")
         }
+        "wayle" | "wayle-bin" | "wayle-git" => {
+            let unit = PathBuf::from(home).join(".config/systemd/user/soberano-bar.service");
+            unit.is_file()
+                && run_user_health_probe(target_user, uid, home, "soberano-bar-rs", "--check")
+        }
         _ => false,
     }
 }
@@ -1975,7 +1983,7 @@ mod tests {
         assert!(!parse_pacman_qi_is_unneeded(qi_needed));
         assert!(!parse_pacman_qi_is_unneeded(qi_missing));
 
-        assert_eq!(LEGACY_RETIRE_CANDIDATES.len(), 12);
+        assert_eq!(LEGACY_RETIRE_CANDIDATES.len(), 15);
         for required_legacy in [
             "pavucontrol",
             "hyprlock",
@@ -1989,11 +1997,14 @@ mod tests {
             "swappy",
             "hyprpicker",
             "hyprpolkitagent",
+            "wayle",
+            "wayle-bin",
+            "wayle-git",
         ] {
             assert!(LEGACY_RETIRE_CANDIDATES.contains(&required_legacy));
         }
         // Must never touch display managers or core system packages autonomously
-        for forbidden in ["sddm", "gdm", "lightdm", "ly", "greetd", "tuigreet", "hyprland", "wayle", "kitty", "pacman"] {
+        for forbidden in ["sddm", "gdm", "lightdm", "ly", "greetd", "tuigreet", "hyprland", "kitty", "pacman"] {
             assert!(!LEGACY_RETIRE_CANDIDATES.contains(&forbidden));
         }
     }

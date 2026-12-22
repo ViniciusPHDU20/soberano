@@ -167,10 +167,10 @@ hl.bind("CONTROL + ALT + Delete",      hl.dsp.exec_cmd(scriptsDir .. "/soberano-
 ---- HARDWARE CONTROLS ----
 ---------------------------
 
-hl.bind("XF86AudioRaiseVolume",  hl.dsp.exec_cmd("wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+; " .. scriptsDir .. "/soberano-sound.sh volume"), { locked = true, repeating = true })
-hl.bind("XF86AudioLowerVolume",  hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-; " .. scriptsDir .. "/soberano-sound.sh volume"),        { locked = true, repeating = true })
-hl.bind("XF86AudioMute",         hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; " .. scriptsDir .. "/soberano-sound.sh mute"),           { locked = true })
-hl.bind("XF86AudioMicMute",      hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),     { locked = true })
+hl.bind("XF86AudioRaiseVolume",  hl.dsp.exec_cmd("wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+; v=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{printf \"%d %d\", $2*100+0.5, ($3==\"[MUTED]\"?1:0)}'); " .. scriptsDir .. "/soberano-bar-rs osd volume $v >/dev/null 2>&1; " .. scriptsDir .. "/soberano-sound.sh volume"), { locked = true, repeating = true })
+hl.bind("XF86AudioLowerVolume",  hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-; v=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{printf \"%d %d\", $2*100+0.5, ($3==\"[MUTED]\"?1:0)}'); " .. scriptsDir .. "/soberano-bar-rs osd volume $v >/dev/null 2>&1; " .. scriptsDir .. "/soberano-sound.sh volume"),        { locked = true, repeating = true })
+hl.bind("XF86AudioMute",         hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; v=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{printf \"%d %d\", $2*100+0.5, ($3==\"[MUTED]\"?1:0)}'); " .. scriptsDir .. "/soberano-bar-rs osd volume $v >/dev/null 2>&1; " .. scriptsDir .. "/soberano-sound.sh mute"),           { locked = true })
+hl.bind("XF86AudioMicMute",      hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle; v=$(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | awk '{printf \"%d %d\", $2*100+0.5, ($3==\"[MUTED]\"?1:0)}'); " .. scriptsDir .. "/soberano-bar-rs osd mic $v >/dev/null 2>&1"),     { locked = true })
 hl.bind(mainMod .. " + ALT + M",       hl.dsp.exec_cmd(scriptsDir .. "/soberano-sound-menu.sh"))
 hl.bind(mainMod .. " + ALT + O",       hl.dsp.exec_cmd(scriptsDir .. "/soberano-audiod-rs gui"))
 hl.bind(mainMod .. " + ALT + U",       hl.dsp.exec_cmd(scriptsDir .. "/soberano-sysup-rs"))
@@ -180,8 +180,8 @@ hl.bind("XF86AudioPause",        hl.dsp.exec_cmd("playerctl play-pause"), { lock
 hl.bind("XF86AudioNext",         hl.dsp.exec_cmd("playerctl next"),       { locked = true })
 hl.bind("XF86AudioPrev",         hl.dsp.exec_cmd("playerctl previous"),   { locked = true })
 
-hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("brightnessctl set 5%+"), { locked = true, repeating = true })
-hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl set 5%-"), { locked = true, repeating = true })
+hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("brightnessctl set 5%+; p=$(brightnessctl -m | cut -d, -f4 | tr -d '%'); " .. scriptsDir .. "/soberano-bar-rs osd brightness ${p:-50} >/dev/null 2>&1"), { locked = true, repeating = true })
+hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl set 5%-; p=$(brightnessctl -m | cut -d, -f4 | tr -d '%'); " .. scriptsDir .. "/soberano-bar-rs osd brightness ${p:-50} >/dev/null 2>&1"), { locked = true, repeating = true })
 
 -----------------------------------
 ---- SOBERANO ENGINE & THEMING ----
@@ -222,8 +222,8 @@ hl.bind(mainMod .. " + SHIFT + E",   hl.dsp.exec_cmd(scriptsDir .. "/soberano-po
 -- Visual Clipboard History (soberano-launcher-rs --clipboard + cliphist)
 hl.bind(mainMod .. " + V",           hl.dsp.exec_cmd(scriptsDir .. "/soberano-launcher-rs --clipboard"))
 
--- Refresh Wayle UI
-hl.bind(mainMod .. " + ALT + R",     hl.dsp.exec_cmd("systemctl --user restart wayle.service"))
+-- Refresh Soberano Shell Bar (instant live reload, fallback systemd restart)
+hl.bind(mainMod .. " + ALT + R",     hl.dsp.exec_cmd(scriptsDir .. "/soberano-bar-rs reload || systemctl --user restart soberano-bar.service"))
 
 -- Workspace Overview (nativo, GTK4)
 hl.bind(mainMod .. " + A",           hl.dsp.exec_cmd(scriptsDir .. "/soberano-overview.sh"))

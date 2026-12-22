@@ -11,7 +11,7 @@ use gtk4::glib;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::creative_fx;
-use crate::{active_font_or, draw_text, kanji_ws, HudState};
+use crate::{active_font_or, adaptive_hud_bg, draw_text, kanji_ws, HudState};
 
 pub(crate) fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
@@ -262,7 +262,8 @@ pub fn draw_viewfinder(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
 
     let draw_bracket_pod = |px: f64| {
         rounded_rect(cr, px, pod_y, pod_w, pod_h, 3.0);
-        cr.set_source_rgba(0.035, 0.045, 0.075, 0.80);
+        let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.82);
+        cr.set_source_rgba(hr, hg, hb, ha);
         let _ = cr.fill();
 
         rounded_rect(cr, px, pod_y, pod_w, pod_h, 3.0);
@@ -428,7 +429,8 @@ pub fn draw_telemetry_tower(cr: &cairo::Context, w: f64, h: f64, st: &HudState) 
 
     // Monolith basalt container
     rounded_rect(cr, 1.0, 0.5, w - 2.0, h - 1.0, 3.0);
-    cr.set_source_rgba(0.032, 0.035, 0.045, 0.88);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.88);
+    cr.set_source_rgba(hr, hg, hb, ha);
     let _ = cr.fill();
 
     // Sharp Matugen accent left spine
@@ -595,7 +597,8 @@ pub fn draw_lframe_rail(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     let hi = (ar * 0.55 + fr * 0.45, ag * 0.55 + fg_c * 0.45, ab * 0.55 + fb * 0.45);
 
     // Flush structural dark panel joining seamlessly with the Top Wayle bar
-    cr.set_source_rgba(0.032, 0.038, 0.062, 0.92);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.92);
+    cr.set_source_rgba(hr, hg, hb, ha);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
@@ -745,7 +748,8 @@ pub fn draw_bezel_pill(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     let r = (w * 0.5 - 1.5).max(16.0);
     // Urushi dark translucent pill capsule
     rounded_rect(cr, 1.5, 1.5, w - 3.0, h - 3.0, r);
-    cr.set_source_rgba(0.036, 0.045, 0.062, 0.84);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.86);
+    cr.set_source_rgba(hr, hg, hb, ha);
     let _ = cr.fill();
 
     // Outer Matugen bezel ring + delicate inner hairline
@@ -906,7 +910,8 @@ pub fn draw_editorial_ticker(cr: &cairo::Context, w: f64, h: f64, st: &HudState)
     let hi = (ar * 0.55 + fr * 0.45, ag * 0.55 + fg_c * 0.45, ab * 0.55 + fb * 0.45);
 
     // Matte editorial broadsheet footer
-    cr.set_source_rgba(0.030, 0.033, 0.042, 0.90);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.90);
+    cr.set_source_rgba(hr, hg, hb, ha);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 

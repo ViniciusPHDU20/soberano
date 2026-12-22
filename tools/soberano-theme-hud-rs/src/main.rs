@@ -325,6 +325,28 @@ pub(crate) fn is_light_bg(bg: (f64, f64, f64)) -> bool {
     0.299 * bg.0 + 0.587 * bg.1 + 0.114 * bg.2 > 0.45
 }
 
+/// Derives a Matugen-adaptive HUD panel fill from `st.bg` and `st.accent` so
+/// secondary HUD bars harmonize with the active theme/wallpaper instead of staying flat black.
+pub(crate) fn adaptive_hud_bg(st: &HudState, alpha: f64) -> (f64, f64, f64, f64) {
+    let (br, bg, bb) = st.bg;
+    let (ar, ag, ab) = st.accent;
+    if is_light_bg(st.bg) {
+        (
+            (br * 0.94 + ar * 0.06).clamp(0.0, 1.0),
+            (bg * 0.94 + ag * 0.06).clamp(0.0, 1.0),
+            (bb * 0.94 + ab * 0.06).clamp(0.0, 1.0),
+            alpha.max(0.92),
+        )
+    } else {
+        (
+            (br * 0.84 + ar * 0.16).clamp(0.0, 1.0),
+            (bg * 0.84 + ag * 0.16).clamp(0.0, 1.0),
+            (bb * 0.84 + ab * 0.16).clamp(0.0, 1.0),
+            alpha,
+        )
+    }
+}
+
 fn read_cpu_pair() -> (u64, u64) {
     if let Ok(stat) = fs::read_to_string("/proc/stat") {
         if let Some(line) = stat.lines().next() {
@@ -577,7 +599,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
         HudMode::Cyberpunk => {
             // Slanted Night-City bottom telemetry deck
             let ch = 10.0;
-            cr.set_source_rgba(0.03, 0.03, 0.07, 0.78);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.82);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.move_to(ch, 1.0);
             cr.line_to(w - ch, 1.0);
             cr.line_to(w - 1.0, h - 1.0);
@@ -697,7 +720,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
         }
         HudMode::Retro => {
             // Amber/Green CRT mainframe tty status strip
-            cr.set_source_rgba(0.03, 0.05, 0.03, 0.86);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.88);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.rectangle(0.0, 0.0, w, h);
             let _ = cr.fill();
 
@@ -730,7 +754,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
             // Split solar eclipse tactical corona rails at bottom corners (center open)
             let wing_w = (w * 0.28).clamp(240.0, 420.0);
             // Left wing
-            cr.set_source_rgba(0.07, 0.02, 0.03, 0.84);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.86);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.move_to(0.0, h - 1.0);
             cr.line_to(0.0, 1.0);
             cr.line_to(wing_w - 14.0, 1.0);
@@ -752,7 +777,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
             draw_text(cr, 12.0, 13.5, &ltxt, fr, fg_c, fb, 0.90, 9.2, true, true);
 
             // Right wing with thermal arc gauge + CPU/MEM
-            cr.set_source_rgba(0.07, 0.02, 0.03, 0.84);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.86);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.move_to(w, h - 1.0);
             cr.line_to(w, 1.0);
             cr.line_to(w - wing_w + 14.0, 1.0);
@@ -801,7 +827,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
         }
         HudMode::Zen => {
             // Minimal Washi Shoji footer strip with crimson Hanko seal (always visible below windows)
-            cr.set_source_rgba(0.07, 0.07, 0.06, 0.72);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.78);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.rectangle(0.5, 0.5, w - 1.0, h - 1.0);
             let _ = cr.fill();
             cr.set_source_rgba(fr, fg_c, fb, 0.24);
@@ -1291,7 +1318,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
             let hi = (ar * 0.52 + fr * 0.48, ag * 0.52 + fg_c * 0.48, ab * 0.52 + fb * 0.48);
 
             // Obsidian observatory lintel with chamfered lower corners
-            cr.set_source_rgba(0.03, 0.04, 0.07, 0.82);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.84);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.move_to(0.0, 0.0);
             cr.line_to(w, 0.0);
             cr.line_to(w - 14.0, h - 1.5);
@@ -1388,7 +1416,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
             let hi = (ar * 0.58 + fr * 0.42, ag * 0.58 + fg_c * 0.42, ab * 0.58 + fb * 0.42);
 
             // Dark abyssal submarine hull strip with chamfered upper corners
-            cr.set_source_rgba(0.02, 0.05, 0.07, 0.84);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.86);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.move_to(12.0, 1.0);
             cr.line_to(w - 12.0, 1.0);
             cr.line_to(w, h);
@@ -1482,7 +1511,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
             let hi = (ar * 0.45 + fr * 0.55, ag * 0.45 + fg_c * 0.55, ab * 0.45 + fb * 0.55);
 
             // Base folded paper vertical ribbon
-            cr.set_source_rgba(0.05, 0.05, 0.06, 0.84);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.86);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.rectangle(0.0, 0.0, w, h);
             let _ = cr.fill();
 
@@ -1590,7 +1620,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
             let hi = (ar * 0.55 + fr * 0.45, ag * 0.55 + fg_c * 0.45, ab * 0.55 + fb * 0.45);
 
             // Brushed anodized aluminum faceplate
-            cr.set_source_rgba(0.04, 0.03, 0.06, 0.88);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.88);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.rectangle(0.0, 0.0, w, h);
             let _ = cr.fill();
             cr.set_source_rgba(ar, ag, ab, 0.72);
@@ -1743,7 +1774,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
 
             // Translucent organic membrane pill capsules for left & right telemetry labels
             let ltxt = format!("{}  ·  {}m", bio.zone, bio.depth_m);
-            cr.set_source_rgba(0.02, 0.05, 0.10, 0.72);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.78);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.rectangle(12.0, 5.0, 158.0, h - 9.0);
             let _ = cr.fill();
             cr.set_source_rgba(ar, ag, ab, 0.42);
@@ -1759,7 +1791,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
             if let Ok(ext) = cr.text_extents(&rtxt) {
                 let rw = ext.width() + 20.0;
                 let rx = w - rw - 12.0;
-                cr.set_source_rgba(0.02, 0.05, 0.10, 0.72);
+                let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.78);
+                cr.set_source_rgba(hr, hg, hb, ha);
                 cr.rectangle(rx, 5.0, rw, h - 9.0);
                 let _ = cr.fill();
                 cr.set_source_rgba(ar, ag, ab, 0.42);

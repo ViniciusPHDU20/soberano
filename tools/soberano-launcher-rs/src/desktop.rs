@@ -142,12 +142,12 @@ pub fn builtin_actions() -> Vec<AppEntry> {
             "desligar reiniciar hibernar suspender sair poweroff reboot",
         ),
         action(
-            "soberano.action.reload-wayle",
-            "Recarregar Barra Wayle",
-            "Reiniciar serviço da barra Wayle ao vivo",
+            "soberano.action.reload-bar",
+            "Recarregar Barra Soberano",
+            "Recarregar o shell nativo Soberano Bar ao vivo",
             "view-refresh",
-            "systemctl --user restart wayle.service",
-            "wayle barra reload reiniciar refresh",
+            &format!("{scripts}/soberano-bar-rs reload || systemctl --user restart soberano-bar.service"),
+            "soberano bar wayle barra reload reiniciar refresh",
         ),
     ]
 }

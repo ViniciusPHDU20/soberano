@@ -12,16 +12,16 @@
 </p>
 
 <p align="center">
-  <img src="../../assets/screenshots/soberano-desktop.webp" alt="Soberano 桌面：Hyprland、Wayle 状态栏与 Matugen" width="100%">
+  <img src="../../assets/screenshots/soberano-desktop.webp" alt="Soberano 桌面：Hyprland、soberano-bar-rs 状态栏与 Matugen" width="100%">
 </p>
 
-专为 **Arch Linux** 与 **CachyOS** 打造的**独立自研 Rust Wayland 桌面生态**，基于 **Hyprland（原生 Lua）**、**Wayle Shell（Rust/GTK4 `wayle-bin`）**、**Matugen（Material Design 3）**、**awww** 以及 **24 个原生 Soberano Rust 二进制 + 1 个 `.so` 垫片**（24 个 crates，0% Python，运行时零 `jq`）。如今 Soberano 已为几乎每一层桌面组件提供自研工具 —— 取代 **11+ 第三方软件包**（`fuzzel`、`gnome-calculator`、`grim`、`slurp`、`swappy`、`hyprpicker`、`hyprpolkitagent`、`hyprlock`、`pavucontrol`、`sddm`、`quickshell`）并带来经实测验证的资源下降（Polkit 内存 **`-95.7%`**、HUD PSS **`-73%`**、18 个按需工具空闲 **`0 MB`**）。
+专为 **Arch Linux** 与 **CachyOS** 打造的**独立自研 Rust Wayland 桌面生态**，基于 **Hyprland（原生 Lua）**、**Soberano Native Shell（`soberano-bar-rs` — 零 GTK4、零 GPU FD）**、**Matugen（Material Design 3）**、**awww** 以及 **25 个原生 Soberano Rust 二进制 + 1 个 `.so` 垫片**（25 个 crates，0% Python，运行时零 `jq`）。如今 Soberano 已为几乎每一层桌面组件提供自研工具 —— 取代 **12+ 第三方软件包**（`wayle-bin`、`fuzzel`、`gnome-calculator`、`grim`、`slurp`、`swappy`、`hyprpicker`、`hyprpolkitagent`、`hyprlock`、`pavucontrol`、`sddm`、`quickshell`）并带来经实测验证的资源下降（Polkit 内存 **`-95.7%`**、HUD PSS **`-73%`**、18 个按需工具空闲 **`0 MB`**）。
 
 ---
 
 ## 视觉画廊与预设
 
-**Soberano** 内置深度集成 Material Design 3 的响应式主题引擎。切换主题时，Wayle 状态栏、仪表盘、Hyprland、Kitty、Fuzzel、Btop、GTK、双模式光标以及交互音效包会在毫秒内同步完成切换。
+**Soberano** 内置深度集成 Material Design 3 的响应式主题引擎。切换主题时，soberano-bar-rs 状态栏、仪表盘、Hyprland、Kitty、Fuzzel、Btop、GTK、双模式光标以及交互音效包会在毫秒内同步完成切换。
 
 | Nordic Slate（专注与代码） | Cyberpunk Glow（赛博霓虹） |
 | :---: | :---: |
@@ -73,7 +73,7 @@
 
 > [!TIP]
 > **23 套内置主题 + 官方 GitHub 商店（`ViniciusPHDU20/soberano-themes` · `v3.2.1`）25 套按需下载并经 SHA-256 校验的多边缘架构 —— 48 款不同的 Arch 官方字体、48 套专属矢量光标（`Hyprcursor` + `Xcursor`），零素材复用；所有截图均来自真实会话，无任何效果图。**
-> 按 **`Super + Ctrl + B`** 或在终端运行 **`soberano-theme`** 打开原生 GTK4 工作室（**主题**、**状态栏 · 26**、**菜单 · 8**［8 种启动器布局与 7 种材质］、**锁屏 · 23**［含**登录启用**］、**商店 · GitHub** 五大标签页），一键同步壁纸、26 种状态栏布局、字体、Matugen 配色、自适应 GLSL 300 es 着色器、动画曲线、双模式光标、SVG 徽章与 10 声道 Opus DSP 音效包，全程无常驻 Python。
+> 按 **`Super + Ctrl + B`** 或在终端运行 **`soberano-theme`** 打开原生 GTK4 工作室（**主题**、**状态栏 · 26**、**菜单 · 8**［8 种启动器布局与 7 种材质］、**锁屏 · 23**［含**登录启用**］、**商店 · GitHub** 五大标签页），一键同步壁纸、26 种状态栏预设、字体、Matugen 配色、自适应 GLSL 300 es 着色器、动画曲线、双模式光标、SVG 徽章与 10 声道 Opus DSP 音效包，全程无常驻 Python。
 
 ### 每套主题专属交互音效
 
@@ -84,7 +84,7 @@
 | `theme` | 切换主题 |
 | `open` / `close` | 打开 / 关闭窗口 |
 | `workspace` | 切换工作区 |
-| `notify` | Wayle 通知 |
+| `notify` | soberano-bar-rs 通知 |
 | `error` | 窗口请求注意 |
 | `volume` / `mute` | 音量按键 |
 | `shot` | 截图 |
@@ -164,27 +164,34 @@
 
 - **硬件自检 TUI 安装器（`dialog`）**：自动识别 GPU（NVIDIA/AMD/Intel/VM）、CPU 微架构（`znver5`、`alderlake`、`skylake` 等）与笔记本触控板，自动配置 `CFLAGS="-march=native -O3 -pipe -fno-plt"` 与防 OOM `MAKEFLAGS`。
 - **更新中心与自主模式（`soberano-sysup-rs`）**：统一 `~/.config/soberano/system.conf`（`fast`/`aur`/`source`），支持无 `sudo` 更新 Soberano、定时策略（`Manual`/`Auto 2h`/`Daily HH:MM`）与可选 **Headless 自主模式**。
-- **Wayle Shell + 48 套完整主题**：23 内置 + 25 商店（SHA-256）、26 状态栏预设、48 款 Arch 官方字体、48 双模式光标与 480 个 `.opus` DSP 音效。
-- **原生 PipeWire 音频与锁屏**：`soberano-audiod`（无头守护进程 `2.6 MB PSS`，0 个 GTK 库）+ GUI 取代 `pavucontrol`；`soberano-lock-rs` 取代 `hyprlock`；`soberano-cleanup-legacy.sh` 在验证替代品健康后才安全移除旧包。
+- **Soberano Native Shell（`soberano-bar-rs`）+ 48 套完整主题**：纯 Rust Wayland 状态栏与壳层（`13.8–22.4 MB PSS`、`0 GTK4 / 0 GPU FD`，较 `wayle-bin` 降低 `-87%` 至 `-92%`，主题切换 `~328 ms`），23 内置 + 25 商店（SHA-256）、26 状态栏预设、48 款 Arch 官方字体、48 双模式光标与 480 个 `.opus` DSP 音效。
+- **原生 PipeWire 音频与锁屏**：`soberano-audiod`（无头守护进程 `2.1–2.6 MB PSS`，0 个 GTK 库）+ GUI 取代 `pavucontrol`；`soberano-lock-rs` 取代 `hyprlock`；`soberano-cleanup-legacy.sh` 在验证替代品健康后才安全移除旧包。
 - **Matugen 配色与 GLSL 着色器**：实时 Material Design 3 提取（`Super + Alt + B`）、亮色同步（`matugen_light`）与 19 个 `#version 300 es` 着色器（`Super + Alt + S`）。
 
 ---
 
 ## 为何选择 Rust 而非 Electron 或 JavaScript
 
-基于 JS/GJS/Electron 的桌面外壳需要全天候运行虚拟机。在 Soberano 中，状态栏（[`wayle-rs/wayle`](https://github.com/wayle-rs/wayle)）及本仓库全部 **24 个 Rust crates**（**24 个原生二进制** + `soberano-theme-style` 库 + `libsoberano_lwe_mouse.so` 125 Hz / `eglSwapInterval(0)` 垫片，详见 [`tools/README.md`](../../tools/README.md)）均直接与 Wayland、Hyprland、PipeWire、D-Bus、`/sys` 和 `/proc` 通信，运行时零 `jq`，可通过 `./bench/run.sh` 随时在本机复现基准测试。
+基于 JS/GJS/Electron、Qt/QML 或重型 GTK4 GPU 状态栏的桌面外壳需要全天候运行完整运行时。在 Soberano 中，整个状态栏/壳层（`soberano-bar-rs`）及本仓库全部 **25 个 Rust crates**（**25 个原生二进制** + `soberano-theme-style` 库 + `libsoberano_lwe_mouse.so` 125 Hz / `eglSwapInterval(0)` 垫片，详见 [`tools/README.md`](../../tools/README.md)）均直接与 Wayland、Hyprland、PipeWire、D-Bus、`/sys` 和 `/proc` 通信，将 6 进程基础会话内存从 **`296.3 MB` 降至 `149.8 MB PSS`（`-49.4%`）**（4 个 Soberano 守护进程合计 `25.4 MB PSS`、`0 GPU FD`），**18 个按需工具空闲保持 `0.0 MB`**。
 
-### 实测功耗与内存降低证明（实测于 `2026-12-22 03:08`，`./bench/run.sh`，IPC `0.01 ms`）
+上游 `wayle-bin`（Rust/GTK4，`173.8 MB PSS`、`23 GPU FD`）已由自研纯 Rust Wayland 壳层（`tools/soberano-bar-rs`）取代，基于 `smithay-client-toolkit` + `wl_shm` + Cairo + PangoCairo + `librsvg-2` + `gio` D-Bus：
+- **零 GTK4、零 GPU FD**：彻底消除常驻 Vulkan/EGL/GL 上下文（`23 → 0 GPU FD`），将状态栏内存降低 **`-87.1%`（活跃）/ `-92.1%`（空闲）**（`173.8 MB → 13.8–22.4 MB PSS`），并具备 `SlotPool` 自动收缩与 `malloc_trim(0)`。
+- **完整 48 主题与 26 状态栏预设兼容**：直接解析 `~/.config/wayle/config.toml` 与 `_external_theme.scss`，渲染全部 23 种内置视觉 DNA 及水平/垂直轨道，经 `inotify` 在 `<5 ms` 内热重载，将完整主题切换从 `>3.5 s` 缩短至 **`~328 ms`**。
+- **全套桌面壳层服务**：内置 `org.freedesktop.Notifications` 服务端（通知气泡 + 历史 + 勿扰）、`org.kde.StatusNotifierWatcher` + SNI + `com.canonical.dbusmenu` 二级托盘（子菜单、Ayatana 左键菜单、Hyprland 跨工作区聚焦）、MPRIS2、浮动 OSD、提示框，以及 **4 字节 `wp_viewporter` 背景层**，点击外部即刻关闭任意弹窗。
 
-完整 6 个常驻进程会话合计：**`296.3 MB PSS`**（`244.4 MB` 私有、`399.5 MB` RSS）—— 3 个 Soberano Rust 守护进程（`soundd` `0.4 MB`、`audiod` `2.6 MB`、`polkitd` `1.09 MB`）总计仅 **`4.1 MB PSS`**；**18 个按需工具空闲 `0.0 MB`**。
+### 实测功耗与内存降低证明（实测于 `2026-12-22`）
+
+通过 `/proc/<pid>/smaps_rollup` 在 `AMD Ryzen 9 9950X`、`RTX 3060 Ti (620.85.02)`、`Kernel 7.3.9-2-cachyos`、`Hyprland 0.57.2` 上实测，Hyprland IPC 中位数 **`0.01 ms`**（`0.01–0.06 ms`）：
+- **完整 6 个常驻进程会话：** **`149.8 MB PSS`**（`134.4 MB` 私有、`210.7 MB` RSS —— 较 v2.4.5 的 `296.3 MB` 下降 **`-49.4%`**）—— `Hyprland` `124.2 MB`、`soberano-bar-rs` 活跃 `22.4 MB`（空闲 `13.8 MB`、`0 GPU FD`）、`awww-daemon` `0.3 MB`、`soberano-soundd-rs` `0.5 MB`、`soberano-audiod` `2.1 MB`、`soberano-polkitd` `0.4 MB`（峰值 `1.09 MB`）。**18 个按需工具空闲保持 `0.0 MB`**。
 
 | 桌面功能 | 之前（第三方传统方案） | 现在（Soberano 原生 Rust 生态） | 实测收益 |
 | :--- | :--- | :--- | ---: |
-| **常驻 Polkit 代理** | `hyprpolkitagent`（Qt6/QML · **25.1 MB** TotalPss） | `soberano-polkitd`（GIO 无头 · **1.09 MB PSS**，0 Qt/GTK） | **`-95.7%` 内存（`23×`）** |
+| **桌面壳层 / 状态栏** | `wayle`（`wayle-bin` GTK4 · **173.8 MB PSS**、**23 GPU FD**） | `soberano-bar-rs`（纯 Rust `wl_shm` + Cairo · **13.8–22.4 MB PSS**、**0 GPU FD**） | **`-87.1%` 至 `-92.1%` PSS · `0` GPU** |
+| **常驻 Polkit 代理** | `hyprpolkitagent`（Qt6/QML · **25.1 MB** TotalPss） | `soberano-polkitd`（GIO 无头 · **0.4–1.09 MB PSS**，0 Qt/GTK） | **`-95.7%` 内存（`23×`）** |
 | **主题 HUD（3×）** | 常驻 GPU 上下文的 GTK4 Vulkan/GL | `theme-hud` · `cockpit-bar` · `draft-ruler`（纯 Cairo 2D） | **`-73%` PSS · `0` GPU** |
 | **启动器 + 计算器 + 剪贴板** | `fuzzel` + `gnome-calculator`（**11.67 MiB** + libadwaita） | `soberano-launcher-rs`（**836 KB** · 8 布局 + 7 材质） | **`-93%` 磁盘 · `0 MB` 空闲** |
 | **截图 + 标注 + 取色** | `grim` + `slurp` + `swappy`（GTK3）+ `hyprpicker` | `soberano-shot-rs`（**752 KB** · 11×11 放大镜 + Cairo） | **`4→1` 文件 · `0 MB` 空闲** |
-| **PipeWire 音频** | `pavucontrol`（GTK4/gtkmm-4.0 + libpulse） | `soberano-audiod`（**2.6 MB PSS**，0 GTK）+ 按需 GUI | **`0` GTK · `0 MB` GUI** |
+| **PipeWire 音频** | `pavucontrol`（GTK4/gtkmm-4.0 + libpulse） | `soberano-audiod`（**2.1–2.6 MB PSS**，0 GTK）+ 按需 GUI | **`0` GTK · `0 MB` GUI** |
 | **总览与 Alt+Tab** | `quickshell`（**6.20 MiB** + 常驻 Qt6/QML） | `soberano-overview-rs` + `soberano-switcher`（**848 KB**） | **`0` Qt6 · `0 MB` 空闲** |
 | **登录与锁屏** | `sddm`（**5.35 MiB** + Qt6/Xorg）+ `hyprlock`（**0.86 MiB**） | `soberano-lock-rs` + `soberano-greeter`（单引擎 60 FPS） | **`0` Xorg · 登录后 `0 MB`** |
 
@@ -195,9 +202,9 @@
 | 组件 | 二进制 | 核心职责 |
 | :--- | :--- | :--- |
 | **合成器** | `Hyprland` (`hyprland.lua`) | 100% 原生 Lua 配置的 Wayland 窗口管理器（`144Hz`、VRR、Direct Scanout） |
-| **桌面栏** | `wayle` (`wayle-bin`) | 状态栏、通知中心、OSD、CAVA、音频、网络、天气与原生 Matugen |
+| **桌面栏** | `soberano-bar-rs` | 纯 Rust Wayland 状态栏（`0 GTK4 / 0 GPU FD`、`13.8–22.4 MB PSS`）、通知中心、SNI+DBusMenu 托盘、弹窗、OSD 与 Matugen（取代 `wayle-bin`） |
 | **总览** | `soberano-overview-rs` | 实时缩略图工作区网格与拖拽（GTK4 + layer-shell） |
-| **配色引擎** | `matugen` (`matugen-bin`) | Material Design 3 同步 Wayle、Hyprland、Kitty、Fuzzel、Btop 与 GTK3/4 |
+| **配色引擎** | `matugen` (`matugen-bin`) | Material Design 3 同步 soberano-bar-rs、Hyprland、Kitty、Fuzzel、Btop 与 GTK3/4 |
 | **启动器 / 计算器 / 剪贴板** | `soberano-launcher-rs` | 8 布局 + 7 材质、可视化剪贴板、科学计算器与 `--dmenu`（取代 `fuzzel` + `gnome-calculator`） |
 | **截图 / Polkit / 会话** | `soberano-shot-rs` · `soberano-polkitd` · `soberano-session-rs` | Cairo 标注 + 11×11 放大镜、`1.09 MB PSS` Polkit（`-95.7%`）、S4 会话浮层 |
 | **登录与锁屏** | `soberano-lock-rs` / `soberano-greeter` | 60 FPS WGSL 单引擎驱动 `ext-session-lock-v1` 与 `greetd`（取代 `hyprlock` + `sddm`） |
@@ -209,22 +216,22 @@
 
 ## 运行架构流（自研 Rust 生态系统）
 
-整个会话仅常驻 **6 个基础进程**（`Hyprland`、`wayle`、`awww-daemon`、`soberano-soundd-rs`、`soberano-audiod`、`soberano-polkitd` —— 合计 **`296.3 MB PSS`**），全部 **18 个交互工具**按需启动并在关闭后归还 100% 内存（`0.0 MB` 空闲）：
+整个会话仅常驻 **6 个基础进程**（`Hyprland`、`soberano-bar-rs`、`awww-daemon`、`soberano-soundd-rs`、`soberano-audiod`、`soberano-polkitd` —— 合计 **`149.8 MB PSS`**，`-49.4%`），全部 **18 个交互工具**按需启动并在关闭后归还 100% 内存（`0.0 MB` 空闲）：
 
 ```mermaid
 flowchart LR
-  subgraph S["01 - Boot & Resident Session (6 procs · 296.3 MB PSS)"]
-    Boot["greetd + soberano-greeter (tuigreet fallback)"] --> Hypr["Hyprland (Native Lua · 118.2 MB PSS)"]
-    Hypr --> Wayle["wayle (Bar, OSD, Notifications · 173.8 MB PSS)"]
-    Hypr --> Sound["soberano-soundd-rs (.socket2.sock · 0.4 MB PSS)"]
-    Hypr --> Audiod["soberano-audiod (PipeWire · 2.6 MB PSS)"]
-    Hypr --> Polkit["soberano-polkitd (GIO D-Bus · 1.09 MB PSS)"]
+  subgraph S["01 - Boot & Resident Session (6 procs · 149.8 MB PSS)"]
+    Boot["greetd + soberano-greeter (tuigreet fallback)"] --> Hypr["Hyprland (Native Lua · 124.2 MB PSS)"]
+    Hypr --> Bar["soberano-bar-rs (wl_shm + Cairo · 13.8-22.4 MB PSS · 0 GPU)"]
+    Hypr --> Sound["soberano-soundd-rs (.socket2.sock · 0.5 MB PSS)"]
+    Hypr --> Audiod["soberano-audiod (PipeWire · 2.1 MB PSS)"]
+    Hypr --> Polkit["soberano-polkitd (GIO D-Bus · 0.4-1.09 MB PSS)"]
   end
 
   subgraph T["02 - Themes, 8-Layout Menu, Live Wallpaper & Shaders"]
-    Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["Wayle SCSS, Launcher, Kitty, Btop, GTK, Cursors"]
+    Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["soberano-bar-rs, Launcher, Kitty, Btop, GTK, Cursors"]
     Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 8 Menus, 23 Locks, 25 Store)"] --> Matugen
-    Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (Cairo -73% PSS)"]
+    Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (adaptive Matugen Cairo -73% PSS)"]
     WP["wallpaper-picker-rs (awww + Steam Workshop QR + LWE 165 fps)"] --> Overlay["v3-hardlink Overlay + PKGV + 125 Hz Shim + EGL(0)"]
     WP --> Matugen
   end
@@ -235,7 +242,7 @@ flowchart LR
   end
 
   subgraph M["04 - Safe Upgrade, DM Migration, Autonomous Mode & QA"]
-    BootInstall["curl install | bash -> install.sh"] --> SysUpd["soberano-sysup-rs + soberano-setup-greeter.sh (keep / replace / remove + rollback)"]
+    BootInstall["curl install | bash -> install.sh"] --> SysUpd["soberano-sysup-rs + migrations/0009 + soberano-setup-greeter.sh"]
     SysUpd --> Builds["binary/partial/source profiles + Game/Battery Guard + Arch/CachyOS VM QA"]
   end
 
@@ -244,7 +251,8 @@ flowchart LR
   BootInstall --> Boot
 ```
 
-### 版本演进亮点（`v2.3.2` → `v2.1.4`）
+### 版本演进亮点（`v2.5.0` → `v2.1.4`）
+- **`v2.5.0`**: 自研纯 Rust Wayland 壳层 **`soberano-bar-rs`**（`wl_shm` + Cairo + GIO D-Bus，**`0 GTK4`**、**`0 GPU FD`**、**`13.8–22.4 MB PSS`**）取代 `wayle-bin`（`173.8 MB PSS`、`23 GPU FD`），完整兼容 48 套主题与 26 种状态栏预设，内置 D-Bus 通知、带子菜单的 SNI+DBusMenu 托盘、4 字节 `wp_viewporter` 点击外部关闭弹窗背景层，主题切换 **`~328 ms`**；`migrations/0009-wayle-to-soberano-bar.sh` 实现安全迁移，4 个 Soberano 守护进程均 `0 GPU FD`（基础会话 **`149.8 MB PSS`**、**`-49.4%`**）。
 - **`v2.3.2`**：`soberano-lock-rs` 升级为 **23 套 60 FPS GPU 实时锁屏架构**（12 层 WGSL、3D 视差 + `wl_pointer` 光标光效、32-tap Vogel 模糊、自动播放 **Wallpaper Engine** 视频或 3D/Web 帧）、**23 套专属 `.opus` DSP 音效**（`lock`/`key`/`error`/`open`，经 `pw-play -P` 播放）以及 Studio 新增 **`锁屏 · 23`** 标签页（23 个 1:1 Cairo 缩略图与独立 `Sound: ON/OFF` 开关）。
 - **`v2.3.1`**：可选 **Headless 自主模式**（`soberano-sysup-helper` + 无通配符 `visudo` + 游戏/电池保护）、全套 GTK4 面板 inotify 实时热更新，并通过纯净 **Arch Linux（`24/24 PASS`）** 与 **CachyOS（`26/26 PASS`）** KVM 虚拟机端到端验证。
 - **`v2.3.0`**：原生 `soberano-lock-rs`、`soberano-audiod`（`2.6 MB PSS`）+ `soberano-audiod-rs`、`soberano-sysup-rs`、`soberano-cleanup-legacy.sh`，以及 `eglSwapInterval(0)` 在 `165 Hz` 屏幕稳跑 `165 swaps/s`。
@@ -361,8 +369,8 @@ soberano-doctor --json          # 结构化 JSON 输出（零外部依赖，适�
 soberano-doctor --quiet         # 精简模式：仅显示 WARN/FAIL 与待执行的 sudo 操作
 ```
 
-- **二进制与滚动 ABI (`ldd`)**：在本地 CPU 探测全部 24 个 Rust 二进制，捕获滚动更新后缺失的 `.so`，校验 `libsoberano_lwe_mouse.so` 与 `soberano-lock-rs --check`。
-- **实时 Wayland 会话**：检查 `hyprctl configerrors`、`#version 300 es` 着色器、`wayle`、`awww-daemon`（`<defunct>` 僵尸检测）、`soberano-soundd-rs`、`soberano-audiod` IPC、`soberano-polkit.service`、录屏门户及 Cairo HUD `0 GPU FDs`。
+- **二进制与滚动 ABI (`ldd`)**：在本地 CPU 探测全部 25 个 Rust 二进制，捕获滚动更新后缺失的 `.so`，校验 `libsoberano_lwe_mouse.so` 与 `soberano-lock-rs --check`。
+- **实时 Wayland 会话**：检查 `hyprctl configerrors`、`#version 300 es` 着色器、`soberano-bar-rs`（`0 GPU FD`）、`awww-daemon`（`<defunct>` 僵尸检测）、`soberano-soundd-rs`、`soberano-audiod` IPC、`soberano-polkit.service`、录屏门户及 Cairo HUD `0 GPU FDs`。
 - **系统卫生与 root 助手**：检查磁盘空间、残留 `pacman`/Git 锁、`cmp -s` 过期 root 副本、自主更新错误、S4 休眠就绪状态与 12 个可安全移除的旧包。
 
 ---
@@ -375,9 +383,9 @@ soberano/
 ├── bench/run.sh            # 本地可复现基准测试（PSS/RSS/Private + IPC 延迟）
 ├── config/                 # hypr (Lua)、wayle、matugen、fuzzel、kitty、btop、systemd、fish
 ├── docs/i18n/              # 8 种语言 README 本地化文档
-├── scripts/                # 24 个原生 Rust 二进制、125 Hz LWE 垫片、soberano-setup-greeter.sh 与脚本
-├── tools/                  # 24 个 Rust crates（24 二进制 + lib + cdylib，0% Python）+ tools/README.md
-├── migrations/             # 版本化幂等迁移脚本（0001–0006）
+├── scripts/                # 25 个原生 Rust 二进制、125 Hz LWE 垫片、soberano-setup-greeter.sh 与脚本
+├── tools/                  # 25 个 Rust crates（25 二进制 + lib + cdylib，0% Python）+ tools/README.md
+├── migrations/             # 版本化幂等迁移脚本（0001–0009）
 ├── sounds/themes/          # 23 套主题 × 10+ 音效（.opus 48 kHz 单声道 loudnorm）
 ├── wallpapers/             # 精选动态配色壁纸库（.webp）
 └── install.sh              # 硬件自检交互式 TUI 安装器

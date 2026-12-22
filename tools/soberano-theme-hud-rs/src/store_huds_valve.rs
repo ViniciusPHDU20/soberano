@@ -9,7 +9,7 @@ use std::f64::consts::{PI, TAU};
 
 use crate::creative_fx;
 use crate::store_huds::{draw_radial_gauge, draw_text_centered, draw_text_right, rounded_rect};
-use crate::{draw_text, HudState};
+use crate::{adaptive_hud_bg, draw_text, HudState};
 
 fn hi_col(st: &HudState) -> (f64, f64, f64) {
     let (ar, ag, ab) = st.accent;
@@ -32,7 +32,8 @@ pub fn draw_combine_citadel(cr: &cairo::Context, w: f64, h: f64, st: &HudState) 
     let bh = (h - 8.0).max(40.0);
 
     rounded_rect(cr, bx, by, bw, bh, 2.0);
-    cr.set_source_rgba(0.030, 0.038, 0.052, 0.84);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.86);
+    cr.set_source_rgba(hr, hg, hb, ha);
     let _ = cr.fill();
 
     // Overwatch left/right heavy structural brackets
@@ -119,7 +120,8 @@ pub fn draw_aperture_overgrown(cr: &cairo::Context, w: f64, h: f64, st: &HudStat
     let bh = (h - 8.0).max(46.0);
 
     rounded_rect(cr, bx, by, bw, bh, 3.0);
-    cr.set_source_rgba(0.052, 0.064, 0.056, 0.84);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.86);
+    cr.set_source_rgba(hr, hg, hb, ha);
     let _ = cr.fill();
     cr.set_source_rgba(hi.0, hi.1, hi.2, 0.34);
     cr.set_line_width(1.1);
@@ -207,7 +209,8 @@ pub fn draw_hev_biosuit(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     let bh = (h - 8.0).max(46.0);
 
     rounded_rect(cr, bx, by, bw, bh, 4.0);
-    cr.set_source_rgba(0.062, 0.042, 0.022, 0.84);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.86);
+    cr.set_source_rgba(hr, hg, hb, ha);
     let _ = cr.fill();
     cr.set_source_rgba(ar, ag, ab, 0.48);
     cr.set_line_width(1.2);
@@ -265,7 +268,8 @@ pub fn draw_cs_tactical(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     let bh = (h - 8.0).max(52.0);
 
     rounded_rect(cr, bx, by, bw, bh, 4.0);
-    cr.set_source_rgba(0.036, 0.044, 0.060, 0.82);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.84);
+    cr.set_source_rgba(hr, hg, hb, ha);
     let _ = cr.fill();
     cr.set_source_rgba(ar, ag, ab, 0.36);
     cr.set_line_width(1.0);
@@ -347,7 +351,8 @@ pub fn draw_ancient_battle(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     let bh = (h - 8.0).max(46.0);
 
     rounded_rect(cr, bx, by, bw, bh, 3.0);
-    cr.set_source_rgba(0.056, 0.044, 0.042, 0.84);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.86);
+    cr.set_source_rgba(hr, hg, hb, ha);
     let _ = cr.fill();
     cr.set_source_rgba(ar, ag, ab, 0.40);
     cr.set_line_width(1.1);
@@ -408,7 +413,8 @@ pub fn draw_mannco_brass(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     let bh = (h - 8.0).max(46.0);
 
     rounded_rect(cr, bx, by, bw, bh, 4.0);
-    cr.set_source_rgba(0.088, 0.068, 0.048, 0.88);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.88);
+    cr.set_source_rgba(hr, hg, hb, ha);
     let _ = cr.fill();
     cr.set_source_rgba(ar, ag, ab, 0.56);
     cr.set_line_width(1.6);

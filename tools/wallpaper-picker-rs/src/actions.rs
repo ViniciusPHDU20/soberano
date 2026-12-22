@@ -1975,7 +1975,7 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
     // Persist path in Wayle config.toml
     update_wayle_config_wallpaper(&dotfiles, img);
 
-    // Apply smooth 144 FPS wallpaper transition via awww first, then sync Wayle shell state
+    // Apply smooth 144 FPS wallpaper transition via awww (zero blocking wayle D-Bus calls)
     run_quiet(
         "awww",
         &[
@@ -1987,7 +1987,6 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
             "144",
         ],
     );
-    run_quiet("timeout", &["2", "wayle", "wallpaper", "set", &img_str]);
 
     // Synchronous Matugen color extraction
     let scheme = fs::read_to_string(&scheme_file)
@@ -2010,9 +2009,8 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
 
     let scheme_arg = format!("scheme-{scheme}");
     let mode_flag = matugen_mode_flag(&cache);
-    run_quiet(
-        "matugen",
-        &[
+    if let Ok(out) = Command::new("matugen")
+        .args([
             "image",
             &img_str,
             "--source-color-index",
@@ -2025,8 +2023,25 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
             "saturation",
             "--contrast",
             &contrast,
-        ],
-    );
+            "-j",
+            "hex",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        if out.status.success() && !out.stdout.is_empty() {
+            let json_path = cache.join("wayle/matugen-colors.json");
+            if let Some(parent) = json_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            atomic_write_string(&json_path, &String::from_utf8_lossy(&out.stdout));
+        }
+    }
+    let bar_bin = dotfiles.join("scripts/soberano-bar-rs");
+    if bar_bin.is_file() {
+        run_quiet(&bar_bin.to_string_lossy(), &["reload"]);
+    }
 
     // Re-tint active themed GLSL screen shader to newly extracted Matugen palette
     refresh_adaptive_shader(&dotfiles);
@@ -2733,9 +2748,8 @@ pub fn sync_live_palette_async(
 
     kill_procs_by_name("matugen", SIGTERM);
     let prev_str = prev.to_string_lossy().into_owned();
-    run_quiet(
-        "matugen",
-        &[
+    if let Ok(out) = Command::new("matugen")
+        .args([
             "image",
             &prev_str,
             "--source-color-index",
@@ -2748,10 +2762,26 @@ pub fn sync_live_palette_async(
             "dominant",
             "--contrast",
             &contrast,
-        ],
-    );
+            "-j",
+            "hex",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        if out.status.success() && !out.stdout.is_empty() {
+            let json_path = cache.join("wayle/matugen-colors.json");
+            if let Some(parent) = json_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            atomic_write_string(&json_path, &String::from_utf8_lossy(&out.stdout));
+        }
+    }
     update_wayle_config_wallpaper(&dotfiles, &prev);
-    run_quiet("timeout", &["2", "wayle", "wallpaper", "set", &prev_str]);
+    let bar_bin = dotfiles.join("scripts/soberano-bar-rs");
+    if bar_bin.is_file() {
+        run_quiet(&bar_bin.to_string_lossy(), &["reload"]);
+    }
     refresh_adaptive_shader(&dotfiles);
     Ok(())
 }

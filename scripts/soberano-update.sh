@@ -559,6 +559,8 @@ DESKTOP_EOF
     ln -sfn "$DOTFILES_DIR/scripts/soberano-polkitd" "$HOME/.local/bin/soberano-polkitd" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-session-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-session" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-bar-rs" "$HOME/.local/bin/soberano-bar-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-bar-rs" "$HOME/.local/bin/soberano-bar" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
@@ -927,7 +929,7 @@ post_pull() {
     # 1. Selectively compile changed/missing/broken Rust crates FIRST so newly linked
     # tools and preset HUD daemons already run native code before restarting desktop UI.
     CRATES_TO_BUILD=()
-    for crate in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-session-rs; do
+    for crate in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-session-rs soberano-bar-rs; do
         bin_path="$DOTFILES_DIR/scripts/$crate"
         rc=0
         if [ -x "$bin_path" ]; then
@@ -1117,8 +1119,16 @@ post_pull() {
         pkill -x qs 2>/dev/null || true
     fi
 
-    if [ "$WAYLE_RELOADED" = false ] && printf '%s\n' "$CHANGED_FILES" | grep -qE "^(config/wayle/|config/systemd/user/wayle\.service\.d/)"; then
-        if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet wayle.service 2>/dev/null; then
+    if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-bar-rs$|tools/soberano-bar-rs/|config/systemd/user/soberano-bar\.service$)"; then
+        if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet soberano-bar.service 2>/dev/null; then
+            systemctl --user restart soberano-bar.service >/dev/null 2>&1 || true
+        fi
+    elif [ "$WAYLE_RELOADED" = false ] && printf '%s\n' "$CHANGED_FILES" | grep -qE "^(config/wayle/|config/systemd/user/wayle\.service\.d/)"; then
+        if [ -x "$DOTFILES_DIR/scripts/soberano-bar-rs" ] && "$DOTFILES_DIR/scripts/soberano-bar-rs" reload >/dev/null 2>&1; then
+            :
+        elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet soberano-bar.service 2>/dev/null; then
+            systemctl --user restart soberano-bar.service >/dev/null 2>&1 || true
+        elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet wayle.service 2>/dev/null; then
             systemctl --user restart wayle.service >/dev/null 2>&1 || true
         fi
     fi

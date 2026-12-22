@@ -154,18 +154,14 @@ pub fn apply_matugen_scheme(scheme: &str, dotfiles: &Path) -> Result<(), String>
 
     if img.is_file() {
         let img_s = img.to_string_lossy().into_owned();
-        if has_wayland() {
-            run_quiet("timeout", &["2", "wayle", "wallpaper", "set", &img_s]);
-        }
         let scheme_arg = format!("scheme-{scheme}");
         let is_light = fs::read_to_string(cache.join("soberano_matugen_light.txt"))
             .ok()
             .map(|s| s.trim().eq_ignore_ascii_case("true"))
             .unwrap_or(false);
         let mode_arg = if is_light { "light" } else { "dark" };
-        run_quiet(
-            "matugen",
-            &[
+        if let Ok(out) = Command::new("matugen")
+            .args([
                 "image",
                 &img_s,
                 "--source-color-index",
@@ -178,8 +174,23 @@ pub fn apply_matugen_scheme(scheme: &str, dotfiles: &Path) -> Result<(), String>
                 "saturation",
                 "--contrast",
                 &contrast,
-            ],
-        );
+                "-j",
+                "hex",
+            ])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if out.status.success() && !out.stdout.is_empty() {
+                let json_str = String::from_utf8_lossy(&out.stdout);
+                let _ = write_file_ensuring_dir(&cache.join("wayle/matugen-colors.json"), &json_str);
+            }
+        }
+        // Reload Soberano Bar live with updated Matugen palette (<5 ms)
+        let bar_bin = dotfiles.join("scripts/soberano-bar-rs");
+        if bar_bin.is_file() {
+            run_quiet(&bar_bin.to_string_lossy(), &["reload"]);
+        }
         // Re-tint active adaptive GLSL screen shader to the updated Matugen palette
         let _ = apply_shader("refresh", dotfiles);
     }
@@ -879,9 +890,10 @@ fn apply_icon_theme(requested: &str, dotfiles: &Path, is_light: bool) {
 
 fn stop_hud_companions() {
     let units = ["soberano-cockpit-bar", "soberano-draft-ruler", "soberano-theme-hud"];
-    let mut args = vec!["--user", "stop"];
-    args.extend_from_slice(&units);
-    run_quiet("systemctl", &args);
+    // Stop each unit individually: systemd aborts a batch stop if any listed unit is not loaded.
+    for u in units {
+        run_quiet("systemctl", &["--user", "stop", u]);
+    }
 
     // Kill any stray non-watch HUD processes directly via /proc
     if let Ok(entries) = fs::read_dir("/proc") {
@@ -903,8 +915,8 @@ fn stop_hud_companions() {
         }
     }
 
-    // Wait up to 1.5s for transient systemd units to unload cleanly
-    for _ in 0..30 {
+    // Wait briefly (up to 400 ms) for transient systemd units to unload cleanly
+    for _ in 0..20 {
         let mut busy = false;
         for u in units {
             let active = Command::new("systemctl")
@@ -927,12 +939,12 @@ fn stop_hud_companions() {
         if !busy {
             break;
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(20));
     }
 
-    let mut rf_args = vec!["--user", "reset-failed"];
-    rf_args.extend_from_slice(&units);
-    run_quiet("systemctl", &rf_args);
+    for u in units {
+        run_quiet("systemctl", &["--user", "reset-failed", u]);
+    }
 }
 
 fn start_hud_companion(companion: HudCompanion, dotfiles: &Path) {
@@ -1062,6 +1074,15 @@ pub fn restore_hud_companion(dotfiles: &Path) -> Result<(), String> {
 }
 
 pub fn apply_preset(preset: &PresetSpec, notify: bool) -> Result<(), String> {
+    apply_preset_inner(preset, notify, true, true)
+}
+
+fn apply_preset_inner(
+    preset: &PresetSpec,
+    notify: bool,
+    manage_hud: bool,
+    reload_bar: bool,
+) -> Result<(), String> {
     let dotfiles = dotfiles_dir();
     let wayle_cfg = dotfiles.join("config/wayle/config.toml");
     let wayle_runtime = dotfiles.join("config/wayle/runtime.toml");
@@ -1189,15 +1210,31 @@ pub fn apply_preset(preset: &PresetSpec, notify: bool) -> Result<(), String> {
     }
     let _ = write_file_ensuring_dir(&styles_dir.join("index.scss"), &index_scss);
 
-    // Manage secondary Cairo/GTK4 HUD companions
-    stop_hud_companions();
-    start_hud_companion(preset.hud_companion, &dotfiles);
+    // Manage secondary Cairo/GTK4 HUD companions (skipped when caller launches after Matugen)
+    if manage_hud {
+        stop_hud_companions();
+        start_hud_companion(preset.hud_companion, &dotfiles);
+    }
 
-    // Restart Wayle ONLY inside an active Wayland session or when already active (never headless SSH zombie)
-    let wayle_active = run_quiet("systemctl", &["--user", "is-active", "--quiet", "wayle.service"]);
-    if wayle_active || has_wayland() {
-        run_quiet("systemctl", &["--user", "reset-failed", "wayle.service"]);
-        run_quiet("systemctl", &["--user", "restart", "wayle.service"]);
+    // Reload Soberano Shell bar live (<5 ms, zero restart) or start soberano-bar.service in Wayland
+    if reload_bar {
+        let bar_bin = dotfiles.join("scripts/soberano-bar-rs");
+        let bar_bin_s = bar_bin.to_string_lossy().to_string();
+        let bar_reloaded = bar_bin.is_file() && run_quiet(&bar_bin_s, &["reload"]);
+        if !bar_reloaded {
+            let bar_active = run_quiet("systemctl", &["--user", "is-active", "--quiet", "soberano-bar.service"]);
+            let wayle_active = run_quiet("systemctl", &["--user", "is-active", "--quiet", "wayle.service"]);
+            if bar_active || has_wayland() {
+                if wayle_active {
+                    run_quiet("systemctl", &["--user", "stop", "wayle.service"]);
+                }
+                run_quiet("systemctl", &["--user", "reset-failed", "soberano-bar.service"]);
+                run_quiet("systemctl", &["--user", "restart", "soberano-bar.service"]);
+            } else if wayle_active {
+                run_quiet("systemctl", &["--user", "reset-failed", "wayle.service"]);
+                run_quiet("systemctl", &["--user", "restart", "wayle.service"]);
+            }
+        }
     }
 
     if notify {
@@ -1233,40 +1270,9 @@ pub fn apply_preset(preset: &PresetSpec, notify: bool) -> Result<(), String> {
 // Unified Soberano Theme Bundle Apply (replaces soberano-theme.sh)
 // ============================================================================
 
-fn sync_wayle_icons(dotfiles: &Path, dash_icon: &str) {
-    let icons_src = dotfiles.join("config/wayle/icons");
-    if !icons_src.is_dir() {
-        return;
-    }
-    let wayle_icon_dir = data_dir().join("wayle/icons/hicolor/scalable/actions");
-    let stamp = cache_dir().join("soberano_wayle_icons.stamp");
-    let mut needs_import = !wayle_icon_dir.join(format!("{dash_icon}.svg")).is_file()
-        || !wayle_icon_dir.join("cm-mod-cpu-symbolic.svg").is_file()
-        || !stamp.is_file();
-
-    if !needs_import {
-        if let Ok(stamp_mtime) = fs::metadata(&stamp).and_then(|m| m.modified()) {
-            if let Ok(entries) = fs::read_dir(&icons_src) {
-                for e in entries.flatten() {
-                    if e.path().extension().and_then(|s| s.to_str()) == Some("svg") {
-                        if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
-                            if m > stamp_mtime {
-                                needs_import = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if needs_import {
-        let src_s = icons_src.to_string_lossy().to_string();
-        run_quiet("wayle", &["icons", "import", &src_s]);
-        let _ = write_file_ensuring_dir(&stamp, "");
-    }
-    run_quiet("wayle", &["icons", "sync"]);
+fn sync_wayle_icons(_dotfiles: &Path, _dash_icon: &str) {
+    // soberano-bar-rs resolves SVG icons directly from dotfiles/config/wayle/icons/
+    // and ~/.local/share/wayle/icons/ without spawning external icon-cache daemons.
 }
 
 /// Synchronizes the active theme's unique typography across Cairo HUDs, Wayle SCSS,
@@ -1387,7 +1393,6 @@ fn import_store_svg_emblem(slug: &str, svg_path: &Path) -> Option<String> {
         .join("wayle/icons/hicolor/scalable/actions")
         .join(format!("{icon_name}.svg"));
     write_file_ensuring_dir(&dst, &body).ok()?;
-    run_quiet("wayle", &["icons", "sync"]);
     Some(icon_name)
 }
 
@@ -1462,11 +1467,11 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
     }
     sync_wayle_icons(&dotfiles, theme.dash_icon);
 
-    // 2. Apply Wayle Bar Preset + Hyprland gaps/blur + SCSS + HUD companion in-process (zero Python!)
+    // 2. Apply Bar Preset + Hyprland gaps/blur + SCSS (HUD & bar reload happen once after Matugen!)
     let preset = resolve_preset(&theme.wayle_preset.to_string())
         .or_else(|| PRESETS.get(1))
         .ok_or_else(|| format!("Preset {} não encontrado", theme.wayle_preset))?;
-    apply_preset(preset, false)?;
+    apply_preset_inner(preset, false, false, false)?;
 
     // 3. Sync Hyprland animation curve profile
     let anim_src = dotfiles
@@ -1508,19 +1513,34 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
         }
     }
 
-    // 6. Refresh open GTK3/GTK4 file manager windows + apply adaptive GLSL shader
+    // 6. Start target HUD companion once with fresh Matugen palette already written + reload bar if wallpaper absent
+    stop_hud_companions();
+    start_hud_companion(preset.hud_companion, &dotfiles);
+    if !wp_path.is_file() {
+        let bar_bin = dotfiles.join("scripts/soberano-bar-rs");
+        if bar_bin.is_file() {
+            run_quiet(&bar_bin.to_string_lossy(), &["reload"]);
+        }
+    }
+
+    // 7. Refresh open GTK3/GTK4 file manager windows + apply adaptive GLSL shader
     refresh_open_gtk_windows(false);
     let _ = apply_shader(theme.shader, &dotfiles);
 
-    // 7. Reload Hyprland + Kitty + sync system greeter cache if writable
+    // 8. Reload Hyprland + Kitty + sync system greeter cache if writable
     soberano_theme_style::write_external_launcher_defaults(None, None);
     if has_hyprland() {
         run_quiet("hyprctl", &["reload"]);
     }
-    run_quiet("killall", &["-SIGUSR1", "kitty"]);
+    let _ = Command::new("killall")
+        .args(["-SIGUSR1", "kitty"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
     sync_greeter_cache(&cache, Some(&wp_path));
 
-    // 8. Notification & summary line
+    // 9. Notification & summary line (detached so UI returns immediately)
     let anim_short = theme
         .anim_profile
         .split_once(". ")
@@ -1537,7 +1557,12 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
         anim_short,
         theme.shader
     );
-    run_quiet("notify-send", &["-u", "normal", "-a", "Soberano", &title, &body]);
+    let _ = Command::new("notify-send")
+        .args(["-u", "normal", "-a", "Soberano", &title, &body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 
     println!(
         "✓ Tema {} aplicado (Bar: {} • Ícones: {} • Cursor: {} • {} • {})",
@@ -1655,13 +1680,12 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
         let _ = fs::write(&wayle_cfg, next);
     }
 
-    // 2. Apply base Wayle preset + optional external Wayle/Hyprland/SCSS overrides
+    // 2. Apply base preset config/SCSS (defer HUD & bar reload until after external overrides + Matugen!)
     let preset = resolve_preset(&ext.base_preset.to_string())
         .or_else(|| PRESETS.get(1))
         .ok_or_else(|| format!("Preset base {} não encontrado", ext.base_preset))?;
-    apply_preset(preset, false)?;
+    apply_preset_inner(preset, false, false, false)?;
 
-    let mut needs_wayle_restart = false;
     if ext.wayle_location.is_some()
         || ext.wayle_layout.is_some()
         || !ext.wayle_bar_overrides.is_empty()
@@ -1671,7 +1695,6 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
             if let Some(ref loc) = ext.wayle_location {
                 let loc_val = format!("\"{loc}\"");
                 cfg = update_toml_table(&cfg, "bar", &[("location", &loc_val)]);
-                needs_wayle_restart = true;
             }
             if !ext.wayle_bar_overrides.is_empty() {
                 let pairs: Vec<(&str, &str)> = ext
@@ -1680,11 +1703,9 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
                     .map(|(k, v)| (k.as_str(), v.as_str()))
                     .collect();
                 cfg = update_toml_table(&cfg, "bar", &pairs);
-                needs_wayle_restart = true;
             }
             if let Some(ref layout) = ext.wayle_layout {
                 cfg = replace_bar_layout(&cfg, layout);
-                needs_wayle_restart = true;
             }
             for (mod_name, kvs) in &ext.wayle_module_overrides {
                 let tbl = format!("modules.{mod_name}");
@@ -1693,7 +1714,6 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
                     .map(|(k, v)| (k.as_str(), v.as_str()))
                     .collect();
                 cfg = update_toml_table(&cfg, &tbl, &pairs);
-                needs_wayle_restart = true;
             }
             // Always preserve native Rust dashboard click handlers
             cfg = update_toml_table(
@@ -1707,12 +1727,6 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
             );
             let _ = fs::write(&wayle_cfg, cfg);
         }
-    }
-
-    // Override HUD companion when external theme specifies a dedicated `hud_mode`
-    if let Some(ref hud_req) = ext.hud_mode {
-        stop_hud_companions();
-        start_hud_by_slug(hud_req, &dotfiles);
     }
 
     let styles_dir = dotfiles.join("config/wayle/styles");
@@ -1739,7 +1753,6 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
                 }
                 let _ = fs::write(styles_dir.join("index.scss"), idx);
             }
-            needs_wayle_restart = true;
         }
     } else {
         let _ = fs::remove_file(&ext_scss_dst);
@@ -1787,14 +1800,6 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
                 if blur_enabled { "true" } else { "false" },
             );
             run_quiet("hyprctl", &["eval", &eval_str]);
-        }
-    }
-
-    if needs_wayle_restart {
-        let wayle_active = run_quiet("systemctl", &["--user", "is-active", "--quiet", "wayle.service"]);
-        if wayle_active || has_wayland() {
-            run_quiet("systemctl", &["--user", "reset-failed", "wayle.service"]);
-            run_quiet("systemctl", &["--user", "restart", "wayle.service"]);
         }
     }
 
@@ -1862,7 +1867,21 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
         }
     }
 
-    // 5. Refresh open GTK3/GTK4 file manager windows + adaptive GLSL screen shader
+    // 5. Launch the single target HUD companion AFTER Matugen wrote fresh colors.css
+    stop_hud_companions();
+    if let Some(ref hud_req) = ext.hud_mode {
+        start_hud_by_slug(hud_req, &dotfiles);
+    } else {
+        start_hud_companion(preset.hud_companion, &dotfiles);
+    }
+    if !wp_path.is_file() {
+        let bar_bin = dotfiles.join("scripts/soberano-bar-rs");
+        if bar_bin.is_file() {
+            run_quiet(&bar_bin.to_string_lossy(), &["reload"]);
+        }
+    }
+
+    // 6. Refresh open GTK3/GTK4 file manager windows + adaptive GLSL screen shader
     refresh_open_gtk_windows(ext.matugen_light);
     if ext.shader.ends_with(".glsl") {
         let sh_abs = ext.dir.join(&ext.shader);
@@ -1873,7 +1892,7 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
         let _ = apply_shader(&ext.shader, &dotfiles);
     }
 
-    // 6. Reload Hyprland + Kitty + sync system greeter cache if writable
+    // 7. Reload Hyprland + Kitty + sync system greeter cache if writable
     soberano_theme_style::write_external_launcher_defaults(
         ext.launcher_layout.as_deref(),
         ext.launcher_material.as_deref(),
@@ -1881,7 +1900,12 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
     if has_hyprland() {
         run_quiet("hyprctl", &["reload"]);
     }
-    run_quiet("killall", &["-SIGUSR1", "kitty"]);
+    let _ = Command::new("killall")
+        .args(["-SIGUSR1", "kitty"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
     sync_greeter_cache(&cache, Some(&wp_path));
 
     let title = format!("󰏘 {} (Loja)", ext.name);
@@ -1889,7 +1913,12 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
         "Autor: {} • v{}\nBase: Preset #{} • Cursor: {} • {}",
         ext.author, ext.version, ext.base_preset, ext.cursor_theme, ext.matugen_scheme
     );
-    run_quiet("notify-send", &["-u", "normal", "-a", "Soberano Store", &title, &body]);
+    let _ = Command::new("notify-send")
+        .args(["-u", "normal", "-a", "Soberano Store", &title, &body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 
     println!(
         "✓ Tema externo '{}' ({}) aplicado com sucesso",

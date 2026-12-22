@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Soberano — aposentadoria segura dos 12 pacotes legados substituídos pela suíte Rust:
+# Soberano — aposentadoria segura dos 15 pacotes legados substituídos pela suíte Rust:
 #   pavucontrol, hyprlock, swaylock, swaylock-effects, quickshell, fuzzel,
-#   gnome-calculator, grim, slurp, swappy, hyprpicker, hyprpolkitagent
+#   gnome-calculator, grim, slurp, swappy, hyprpicker, hyprpolkitagent,
+#   wayle, wayle-bin, wayle-git
 # Só remove um pacote antigo quando:
 #   1. Ele está instalado e não é dependência de nenhum outro pacote (Required By = None).
 #   2. O substituto nativo em Rust do Soberano está instalado e verificado saudável.
@@ -30,7 +31,8 @@ soberano-cleanup-legacy — Remoção segura de legados substituídos pela suít
 Uso:
   soberano-cleanup-legacy [--list] [--yes] [--dry-run] [--only <pacote>|all]
 Pacotes elegíveis: pavucontrol, hyprlock, swaylock, swaylock-effects, quickshell,
-                   fuzzel, gnome-calculator, grim, slurp, swappy, hyprpicker, hyprpolkitagent
+                   fuzzel, gnome-calculator, grim, slurp, swappy, hyprpicker,
+                   hyprpolkitagent, wayle, wayle-bin, wayle-git
 EOF
             exit 0
             ;;
@@ -101,6 +103,15 @@ replacement_ready() {
             fi
             return 0
             ;;
+        wayle|wayle-bin|wayle-git)
+            [ -x "$DOTFILES_DIR/scripts/soberano-bar-rs" ] || return 1
+            WAYLAND_DISPLAY="" DISPLAY="" timeout 2 "$DOTFILES_DIR/scripts/soberano-bar-rs" --check >/dev/null 2>&1 || return 1
+            if command -v systemctl >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+                systemctl --user is-active --quiet soberano-bar.service 2>/dev/null \
+                    || [ -f "$CONFIG_DIR/systemd/user/soberano-bar.service" ] || return 1
+            fi
+            return 0
+            ;;
         *)
             return 1
             ;;
@@ -108,8 +119,8 @@ replacement_ready() {
 }
 
 case "$TARGET" in
-    all)        CANDIDATES=(pavucontrol hyprlock swaylock swaylock-effects quickshell fuzzel gnome-calculator grim slurp swappy hyprpicker hyprpolkitagent) ;;
-    pavucontrol|hyprlock|swaylock|swaylock-effects|quickshell|fuzzel|gnome-calculator|grim|slurp|swappy|hyprpicker|hyprpolkitagent) CANDIDATES=("$TARGET") ;;
+    all)        CANDIDATES=(pavucontrol hyprlock swaylock swaylock-effects quickshell fuzzel gnome-calculator grim slurp swappy hyprpicker hyprpolkitagent wayle wayle-bin wayle-git) ;;
+    pavucontrol|hyprlock|swaylock|swaylock-effects|quickshell|fuzzel|gnome-calculator|grim|slurp|swappy|hyprpicker|hyprpolkitagent|wayle|wayle-bin|wayle-git) CANDIDATES=("$TARGET") ;;
     *)          say "alvo desconhecido: $TARGET"; exit 2 ;;
 esac
 

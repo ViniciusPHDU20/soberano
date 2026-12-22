@@ -235,7 +235,7 @@ BINARIES=(
     soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs
     soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod
     soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd
-    soberano-session-rs
+    soberano-session-rs soberano-bar-rs
 )
 BAD_BINS=()
 MISSING_LINKS=()
@@ -524,17 +524,32 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
         fi
     fi
 
-    # Wayle bar service (skipped when GameMode intentionally paused it)
+    # Soberano Bar native shell service (skipped when GameMode intentionally paused it)
     if [ -f "$RUNTIME_DIR/hypr_gamemode.state" ] || [ -f /tmp/soberano_gamemode.state ]; then
-        rec_ok "wayle.service" "Pausado intencionalmente pelo GameMode ativo"
+        rec_ok "soberano-bar.service" "Pausado intencionalmente pelo GameMode ativo"
+    elif systemctl --user is-active --quiet soberano-bar.service 2>/dev/null; then
+        _bar_pid="$(pgrep -f '(^|/)soberano-bar-rs([[:space:]]|$)' | head -n1 || true)"
+        _bar_gfd="0"
+        [ -n "$_bar_pid" ] && _bar_gfd="$(ls -l "/proc/$_bar_pid/fd" 2>/dev/null | grep -icE 'nvidia|dri/render|dma_buf' || true)"
+        if [ "${_bar_gfd:-0}" -eq 0 ]; then
+            rec_ok "soberano-bar.service" "Ativo (0 GPU FDs — shell nativo Rust + wl_shm)"
+        else
+            rec_warn "soberano-bar.service" "Ativo com ${_bar_gfd} GPU FDs inesperados"
+        fi
     elif systemctl --user is-active --quiet wayle.service 2>/dev/null; then
-        rec_ok "wayle.service" "Ativo"
-    else
-        rec_warn "wayle.service" "Inativo durante sessão Hyprland"
+        rec_warn "soberano-bar.service" "Ainda rodando wayle.service legado (rode soberano-doctor --fix para migrar)"
         if [ "$DO_FIX" = true ]; then
-            systemctl --user reset-failed wayle.service >/dev/null 2>&1 || true
-            systemctl --user start wayle.service >/dev/null 2>&1 || true
-            rec_fix "wayle.service" "Reiniciado via systemd --user"
+            systemctl --user disable --now wayle.service >/dev/null 2>&1 || true
+            systemctl --user reset-failed soberano-bar.service >/dev/null 2>&1 || true
+            systemctl --user enable --now soberano-bar.service >/dev/null 2>&1 || true
+            rec_fix "soberano-bar.service" "Migrado de wayle.service para soberano-bar.service"
+        fi
+    else
+        rec_warn "soberano-bar.service" "Inativo durante sessão Hyprland"
+        if [ "$DO_FIX" = true ]; then
+            systemctl --user reset-failed soberano-bar.service >/dev/null 2>&1 || true
+            systemctl --user start soberano-bar.service >/dev/null 2>&1 || true
+            rec_fix "soberano-bar.service" "Reiniciado via systemd --user"
         fi
     fi
 
@@ -810,7 +825,7 @@ if [ "$DO_REPORT" = true ]; then
 
         if command -v journalctl >/dev/null 2>&1; then
             printf "\n## Journal (autoupdate, wayle, awww, polkit, audiod e soundd — últimas 60 linhas)\n\n\`\`\`log\n%s\n\`\`\`\n" \
-                "$(journalctl --user -u soberano-autoupdate.service -u wayle.service -u awww-daemon.service -u soberano-polkit.service -u soberano-audiod.service -u soberano-soundd.service -n 60 --no-pager 2>/dev/null || true)"
+                "$(journalctl --user -u soberano-autoupdate.service -u soberano-bar.service -u awww-daemon.service -u soberano-polkit.service -u soberano-audiod.service -u soberano-soundd.service -n 60 --no-pager 2>/dev/null || true)"
         fi
     } | sanitize > "$REPORT_PATH"
 

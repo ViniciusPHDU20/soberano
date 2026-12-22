@@ -389,10 +389,10 @@ else
 fi
 
 if [ "$DISTRO_TARGET" = "cachyos" ]; then
-    if vm_ssh "bash -lc 'pacman -Qq jack2 >/dev/null 2>&1 && grep -q \"ID=cachyos\" /etc/os-release && pacman -Qq hyprland wayle-bin >/dev/null 2>&1'"; then
-        pass "CachyOS: jack2 preservado sem conflito com pipewire-jack + hyprland/wayle-bin instalados"
+    if vm_ssh "bash -lc 'pacman -Qq jack2 >/dev/null 2>&1 && grep -q \"ID=cachyos\" /etc/os-release && pacman -Qq hyprland >/dev/null 2>&1 && ! pacman -Qq wayle-bin >/dev/null 2>&1 && test -x ~/dotfiles/scripts/soberano-bar-rs'"; then
+        pass "CachyOS: jack2 preservado sem conflito com pipewire-jack + hyprland e soberano-bar-rs ativos (0 wayle-bin)"
     else
-        fail "CachyOS: estado pós-instalação inesperado (jack2/hyprland/wayle-bin)"
+        fail "CachyOS: estado pós-instalação inesperado (jack2/hyprland/soberano-bar-rs)"
     fi
 fi
 
@@ -463,16 +463,16 @@ else
     fail "Falha no teste interativo de legados ou órfãos (soberano-cleanup-legacy.sh / soberano-cleanup-orphans.sh)"
 fi
 
-if vm_bash '[ "$(systemctl --user is-active wayle.service 2>/dev/null || true)" != "active" ]'; then
-    pass "wayle.service permaneceu inativo após install via SSH (zero processo zumbi GTK)"
+if vm_bash '[ "$(systemctl --user is-active soberano-bar.service 2>/dev/null || true)" != "active" ]'; then
+    pass "soberano-bar.service permaneceu inativo após install via SSH (zero processo zumbi fora do Wayland)"
 else
-    fail "wayle.service iniciou indevidamente durante instalação SSH!"
+    fail "soberano-bar.service iniciou indevidamente durante instalação SSH!"
 fi
 
-if vm_bash 'WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-launcher-rs --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-shot-rs --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-polkitd --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-polkit-rs --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-session-rs --version >/dev/null 2>&1 && systemctl --user is-enabled soberano-polkit.service 2>/dev/null | grep -qx enabled && grep -q "soberano-polkitd" ~/.config/systemd/user/soberano-polkit.service'; then
-    pass "Novas ferramentas nativas (launcher, shot, polkitd+polkit-rs, session) executam limpas e soberano-polkit.service usa soberano-polkitd"
+if vm_bash 'WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-launcher-rs --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-shot-rs --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-polkitd --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-polkit-rs --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-session-rs --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-bar-rs --check >/dev/null 2>&1 && systemctl --user is-enabled soberano-polkit.service 2>/dev/null | grep -qx enabled && systemctl --user is-enabled soberano-bar.service 2>/dev/null | grep -qx enabled && grep -q "soberano-polkitd" ~/.config/systemd/user/soberano-polkit.service'; then
+    pass "Ferramentas nativas (bar, launcher, shot, polkitd+polkit-rs, session) executam limpas e units systemd estão habilitadas"
 else
-    fail "Falha na verificação das novas ferramentas nativas (launcher/shot/polkitd/session)"
+    fail "Falha na verificação das novas ferramentas nativas (bar/launcher/shot/polkitd/session)"
 fi
 
 if vm_bash 'grep -q "no_hardware_cursors = 1" ~/dotfiles/config/hypr/config/hardware.lua && Hyprland --verify-config 2>&1 | grep -qx "config ok"'; then
@@ -507,7 +507,7 @@ for _ in $(seq 1 60); do
     wdisp=$(ls -1 "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -v "\.lock$" | head -n1 | xargs -r basename || true)
     if [ -n "$sig" ] && [ -n "$wdisp" ]; then
         export HYPRLAND_INSTANCE_SIGNATURE="$sig" WAYLAND_DISPLAY="$wdisp"
-        if hyprctl layers 2>/dev/null | grep -q "wayle-bar-"; then
+        if hyprctl layers 2>/dev/null | grep -q "soberano-bar-"; then
             exit 0
         fi
     fi
@@ -515,9 +515,9 @@ for _ in $(seq 1 60); do
 done
 echo "GREETD_HYPRLAND_BOOT_FAILED" >&2
 systemctl status greetd.service --no-pager >&2 || true
-systemctl --user status wayle.service --no-pager >&2 || true
+systemctl --user status soberano-bar.service --no-pager >&2 || true
 exit 1
-' && pass "Primeiro boot real via greetd -> start-hyprland -> autostart.lua subiu barra Wayle e awww sozinhos" || {
+' && pass "Primeiro boot real via greetd -> start-hyprland -> autostart.lua subiu Soberano Bar (Rust) e awww sozinhos" || {
     fail "Falha no boot gráfico real via greetd + start-hyprland"
     exit 1
 }
@@ -531,7 +531,7 @@ bad=0
 for t in $(seq 1 23); do
     systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-theme.sh "$t" >/dev/null 2>&1 || true
     sleep 1.0
-    bar_line=$(hyprctl layers 2>/dev/null | grep "wayle-bar-" | head -n1 || true)
+    bar_line=$(hyprctl layers 2>/dev/null | grep "soberano-bar-" | head -n1 || true)
     wh=$(echo "$bar_line" | sed -n "s/.*xywh: [0-9-]* [0-9-]* \([0-9]*\) \([0-9]*\).*/\1x\2/p")
     bw="${wh%x*}"; bh="${wh#*x}"
     errs=$(hyprctl configerrors 2>/dev/null | tr "\n" " " | xargs || true)
@@ -925,15 +925,15 @@ sudo -n /usr/local/libexec/soberano-power-helper --apply-hw bogus >/dev/null 2>&
 sleep 1.0
 gm_on_state=$(cat "$XDG_RUNTIME_DIR/hypr_gamemode.state" 2>/dev/null || true)
 gm_on_swap=$(cat /proc/sys/vm/swappiness)
-gm_on_wayle=$(systemctl --user is-active wayle.service 2>/dev/null || true)
+gm_on_wayle=$(systemctl --user is-active soberano-bar.service 2>/dev/null || true)
 gm_on_stuck=$(pgrep -c sudo 2>/dev/null || true)
 gm_on_stuck="${gm_on_stuck:-0}"
 
-# 2. GameMode OFF -> restores Wayle + vm.swappiness=60
+# 2. GameMode OFF -> restores Soberano Bar + vm.swappiness=60
 ~/dotfiles/scripts/GameMode.sh
 sleep 1.5
 gm_off_swap=$(cat /proc/sys/vm/swappiness)
-gm_off_wayle=$(systemctl --user is-active wayle.service 2>/dev/null || true)
+gm_off_wayle=$(systemctl --user is-active soberano-bar.service 2>/dev/null || true)
 gm_off_stuck=$(pgrep -c sudo 2>/dev/null || true)
 gm_off_stuck="${gm_off_stuck:-0}"
 
@@ -993,6 +993,26 @@ hud_pid=$(pgrep -f "soberano-theme-hud-rs --hud" | head -n1 || true)
 if [ -n "$hud_pid" ]; then
     hud_gpu_fds=$(ls -l "/proc/$hud_pid/fd" 2>/dev/null | grep -icE "nvidia|dri/render|dma_buf" || true)
 fi
+bar_gpu_fds=99
+bar_pss_kb=999999
+bar_pid=$(pgrep -f "(^|/)soberano-bar-rs([[:space:]]|$)" | head -n1 || true)
+if [ -n "$bar_pid" ]; then
+    bar_gpu_fds=$(ls -l "/proc/$bar_pid/fd" 2>/dev/null | grep -icE "nvidia|dri/render|dma_buf" || true)
+    bar_pss_kb=$(awk "/^Pss:/{print \$2; exit}" "/proc/$bar_pid/smaps_rollup" 2>/dev/null || echo 999999)
+    if [ "${bar_pss_kb:-999999}" -ge 25600 ]; then
+        awk "/^[0-9a-f]+-[0-9a-f]+/{m=(\$6!=\"\"?\$6:\"[anon]\")} /^Pss:/{a[m]+=\$2} END{for(k in a) if(a[k]>=256) printf \"BAR_SMAPS %6d KB %s\\n\", a[k], k}" "/proc/$bar_pid/smaps" 2>/dev/null | sort -rn | head -n 12 >&2 || true
+    fi
+fi
+bar_osd_ok=0
+if ~/dotfiles/scripts/soberano-bar-rs osd volume 77 >/dev/null 2>&1; then
+    sleep 0.25
+    hyprctl layers 2>/dev/null | grep -q "soberano-osd" && bar_osd_ok=1
+fi
+bar_notif_ok=0
+if notify-send -t 1500 -a "QA" "Soberano Bar" "Toast OK" >/dev/null 2>&1; then
+    sleep 0.3
+    hyprctl layers 2>/dev/null | grep -q "soberano-notify" && bar_notif_ok=1
+fi
 soundd_svc_ok=0
 if systemctl --user is-active --quiet soberano-soundd.service 2>/dev/null; then
     soundd_svc_ok=1
@@ -1023,15 +1043,17 @@ if grep -q "colors\.css" ~/.config/gtk-3.0/gtk.css 2>/dev/null \
 fi
 dir_mime=$(xdg-mime query default inode/directory 2>/dev/null || echo NONE)
 
-printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM_OFF(swap=%s wayle=%s stuck=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s SOUNDD_SVC=%s AUDIOD_SVC=%s LOCK_CHK=%s LEGACY_CLEAN=%s SND_CTL=%s SCHEME=%s ANIM=%s KILL_CLI=%s HUD_RESTORE=%s AWWW_Z=%s HUD_GPU_FDS=%s AU_TO=%s GTK_DARK=%s MIME=%s IPC=(%s)\n" \
+printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s bar=%s stuck=%s) GM_OFF(swap=%s bar=%s stuck=%s) BAR(pss_kb=%s gpu_fds=%s osd=%s notif=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s SOUNDD_SVC=%s AUDIOD_SVC=%s LOCK_CHK=%s LEGACY_CLEAN=%s SND_CTL=%s SCHEME=%s ANIM=%s KILL_CLI=%s HUD_RESTORE=%s AWWW_Z=%s HUD_GPU_FDS=%s AU_TO=%s GTK_DARK=%s MIME=%s IPC=(%s)\n" \
     "$generic_sudo_rc" "$bad_rc" \
     "$gm_on_state" "$gm_on_swap" "$gm_on_wayle" "$gm_on_stuck" \
     "$gm_off_swap" "$gm_off_wayle" "$gm_off_stuck" \
+    "$bar_pss_kb" "$bar_gpu_fds" "$bar_osd_ok" "$bar_notif_ok" \
     "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt" "$snd_log_ok" "$soundd_svc_ok" "$audiod_svc_ok" "$lock_chk_ok" "$legacy_clean_ok" "$snd_ctl_ok" "$scheme_ok" "$anim_ok" "$kill_cli_ok" "$hud_restore_ok" "$awww_z" "$hud_gpu_fds" "$au_timeout" "$gtk_ok" "$dir_mime" "$ipc_bench"
 
 [ "$generic_sudo_rc" -ne 0 ] && [ "$bad_rc" -ne 0 ] \
     && [ "$gm_on_state" = "1" ] && [ "$gm_on_swap" = "10" ] && [ "$gm_on_wayle" != "active" ] && [ "$gm_on_stuck" = "0" ] \
     && [ "$gm_off_swap" = "60" ] && [ "$gm_off_wayle" = "active" ] && [ "$gm_off_stuck" = "0" ] \
+    && [ "$bar_gpu_fds" = "0" ] && [ "${bar_pss_kb:-999999}" -lt 25600 ] && [ "$bar_osd_ok" = "1" ] && [ "$bar_notif_ok" = "1" ] \
     && [ "$sh_v" = "vibrance" ] && [ "$sh_off" = "off" ] && [ "$sh_back" = "vibrance" ] \
     && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" -ge 11 ] \
     && [ "$snd_log_ok" = "1" ] && [ "$soundd_svc_ok" = "1" ] && [ "$audiod_svc_ok" = "1" ] && [ "$lock_chk_ok" = "1" ] && [ "$legacy_clean_ok" = "1" ] && [ "$snd_ctl_ok" = "1" ] && [ "$scheme_ok" = "1" ] && [ "$anim_ok" = "1" ] && [ "$kill_cli_ok" = "1" ] && [ "$hud_restore_ok" = "1" ] && [ "$awww_z" = "0" ] && [ "$hud_gpu_fds" = "0" ] \

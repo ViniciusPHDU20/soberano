@@ -1,9 +1,10 @@
 # Suíte Nativa Soberano (`tools/`)
 
-Vinte e quatro crates em Rust (**24 binários nativos**, **1 crate lib** `soberano-theme-style` e **1 shared library** `soberano-lwe-mouse-shim`, **30,70 MiB** somados com LTO + strip, **0% Python**, **0 `jq` em runtime nos scripts/configs**) que consolidam o Soberano em um ecossistema Wayland próprio e aposentam **11+ pacotes legados** (`fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`), além de scripts pesados em runtime. Nenhum deles carrega runtime JavaScript, QML ou Python: são artefatos nativos falando direto com Wayland, Hyprland, PipeWire, D-Bus, `greetd`, `/sys` e `/proc`.
+Vinte e cinco crates em Rust (**25 binários nativos**, **1 crate lib** `soberano-theme-style` e **1 shared library** `soberano-lwe-mouse-shim`, **32,32 MiB** somados com LTO + strip, **0% Python**, **0 `jq` em runtime nos scripts/configs**) que consolidam o Soberano em um ecossistema Wayland 100% próprio e aposentam **12+ pacotes legados** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`), além de scripts pesados em runtime. Nenhum deles carrega runtime JavaScript, QML ou Python: são artefatos nativos falando direto com Wayland, Hyprland, PipeWire, D-Bus, `greetd`, `/sys` e `/proc`.
 
 | Crate | O que faz | Como é disparado | Binário publicado |
 | :--- | :--- | :--- | :--- |
+| [`soberano-bar-rs`](soberano-bar-rs/README.md) | **Shell Wayland nativo** em Rust puro (`wl_shm` + Cairo + PangoCairo + `librsvg-2` + GIO D-Bus, **0 GTK4 / 0 GPU FDs**, **`13,8–22,4 MB PSS`** = **`-87%` a `-92%`** vs `wayle`): barra horizontal/vertical nos 48 temas e 26 presets, `org.freedesktop.Notifications` (toasts + histórico + DND), systray SNI + `DBusMenu` com submenus, MPRIS2, OSD, tooltips e backdrop transparente de 4 bytes via `wp_viewporter` | `soberano-bar.service` (`autostart.lua`, migração `0009`) | `scripts/soberano-bar-rs` |
 | [`soberano-overview-rs`](soberano-overview-rs/README.md) | Grid de workspaces com miniaturas ao vivo + **Switcher Alt+Tab visual** (`--switcher` / `soberano-switcher`, ordem MRU com previews ao vivo) | `Super + A` / `Alt + Tab` → `scripts/soberano-overview-rs` | `scripts/soberano-overview-rs` |
 | [`wallpaper-picker-rs`](wallpaper-picker-rs/README.md) | Cofre GTK4 + motor nativo estático (`awww` + Matugen), **Oficina Steam** online (`AppID 431960` + parser SSR 1 round-trip + cache TTL + QR Code Steam Mobile + filtros SFW/`18+`/período/resolução/gênero + aba Inscritos + onda priorizada HTTP/2 em qualidade nativa com despejo por viewport) e live (`linux-wallpaperengine` sem janela preta, overlay `v3-hardlink`, `PKGV`, deduplicação, propriedades por cena / `mpvpaper`) | `Super + W` / `--workshop` / `WallpaperSelect.sh` / `soberano-livewallpaper.sh` | `scripts/wallpaper-picker-rs` |
 | [`display-picker-rs`](display-picker-rs/README.md) | Resolução, Hz, VRR, escala e posição por monitor, com arrasto 1:1 | `Super + M` | `scripts/display-picker-rs` |
@@ -38,7 +39,7 @@ Vinte e quatro crates em Rust (**24 binários nativos**, **1 crate lib** `sobera
 ./tools/build.sh --force --no-sudo                # força, sem pedir senha
 ./tools/qa-vm.sh --static-only                    # gates estáticos (sintaxe, GLSL, SCSS, x86-64, pacman -T)
 ./tools/qa-vm.sh --distro both                    # QA completo em VM limpa Arch puro + CachyOS real
-soberano-doctor --fix --report                    # auditoria forense em ~1s (24 binários + ABI ldd + daemons + dossiê local sanitizado)
+soberano-doctor --fix --report                    # auditoria forense em ~1s (25 binários + ABI ldd + daemons + dossiê local sanitizado)
 ```
 
 O `build.sh` detecta a microarquitetura da CPU, seleciona automaticamente o linker mais rápido disponível (`mold` → `lld` → `ld`), exporta `RUSTFLAGS="-C target-cpu=native..."`, compila em `target/release/` (`lto=true`, `codegen-units=1`, `panic=abort`, `strip=true`) e copia o resultado para `scripts/<crate>` — que é o caminho que os binds e o `install.sh` usam.
@@ -51,21 +52,22 @@ O `build.sh` detecta a microarquitetura da CPU, seleciona automaticamente o link
 
 ## Memória medida
 
-Números reais medidos via `./bench/run.sh` em `/proc/<pid>/smaps_rollup` (`2026-12-22 03:08`, Ryzen 9 9950X, RTX 3060 Ti `620.85.02`, Kernel `7.3.9-2-cachyos`, Hyprland `0.57.2`, Wayle `0.7.1`, IPC mediano `0,01 ms`):
+Números reais medidos em `/proc/<pid>/smaps_rollup` (`2026-12-22`, Ryzen 9 9950X, RTX 3060 Ti `620.85.02`, Kernel `7.3.9-2-cachyos`, Hyprland `0.57.2`, IPC mediano `0,01 ms`):
 
 | Processo | Estado | Privado (anon) | PSS | RSS |
 | :--- | :--- | ---: | ---: | ---: |
-| `Hyprland` | compositor residente | 113,3 MB | 118,2 MB | 139,8 MB |
-| `wayle` | barra/shell residente | 127,6 MB | 173,8 MB | 242,2 MB |
-| `awww-daemon` | wallpaper residente | 0,2 MB | 0,2 MB | 2,2 MB |
-| `soberano-soundd-rs` | daemon de som (event-push) | 0,4 MB | 0,4 MB | 2,6 MB |
-| `soberano-audiod` | daemon PipeWire (0 GTK) | 2,4 MB | 2,6 MB | 5,9 MB |
-| `soberano-polkitd` | daemon Polkit (D-Bus isolado, 0 GTK/Qt/GPU) | 0,5 MB | 1,1 MB | 6,8 MB |
+| `Hyprland` | compositor residente | 118,1 MB | 124,2 MB | 145,3 MB |
+| `soberano-bar-rs` | shell/barra nativa (0 GTK4, 0 GPU FDs · 13,8 MB idle) | 13,5 MB | 22,4 MB | 49,4 MB |
+| `awww-daemon` | wallpaper residente | 0,3 MB | 0,3 MB | 2,3 MB |
+| `soberano-soundd-rs` | daemon de som (event-push) | 0,4 MB | 0,5 MB | 2,7 MB |
+| `soberano-audiod` | daemon PipeWire (0 GTK) | 2,0 MB | 2,1 MB | 5,5 MB |
+| `soberano-polkitd` | daemon Polkit (D-Bus isolado, 0 GTK/Qt/GPU) | 0,2 MB | 0,4 MB | 5,5 MB |
 | **18 ferramentas sob demanda** (`launcher`, `shot`, `session`, `polkit-rs`, `lock/greeter`, `audiod-rs`, `sysup`, `overview`, `dashboard`, etc.) | fechadas / idle | **0,0 MB** | **0,0 MB** | **0,0 MB** |
-| **Total 6 processos residentes** | sessão ativa | **244,4 MB** | **296,3 MB** | **399,5 MB** |
+| **Total 6 processos residentes** | sessão ativa | **134,4 MB** | **149,8 MB** | **210,7 MB** |
 
 Reduções comprovadas frente ao stack legado:
-- **Polkit (`-95,7%` RAM / `23×` menos)**: `soberano-polkitd` (`1,09 MB PSS`, 14 `.so`) substitui `hyprpolkitagent` Qt6/QML/Kirigami (`25,1 MB TotalPss`: `6,0 MB` PSS + `19,1 MB` SwapPss).
+- **Shell / Barra (`-87,1%` ativo / `-92,1%` idle PSS · `0 GPU FDs`)**: `soberano-bar-rs` (`13,8–22,4 MB PSS`, `0 GPU FDs`) substitui `wayle` (`173,8 MB PSS`, `23 GPU FDs`), cortando o PSS total da sessão base pela metade (`296,3 → 149,8 MB PSS`, `-49,4%`) e acelerando a troca de temas para `~328 ms`.
+- **Polkit (`-95,7%` RAM / `23×` menos)**: `soberano-polkitd` (`0,4–1,09 MB PSS`, 14 `.so`) substitui `hyprpolkitagent` Qt6/QML/Kirigami (`25,1 MB TotalPss`: `6,0 MB` PSS + `19,1 MB` SwapPss).
 - **HUDs de tema (`-73%` PSS / 0 GPU FDs)**: `theme-hud`, `cockpit-bar` e `draft-ruler` em Cairo 2D puro.
 - **Lançador + Calc + Clipboard (`-93%` disco, `0 MB` idle)**: `soberano-launcher-rs` (`836 KB`, `37,3 MB RssAnon` aberto, `1–9 ms/tecla`) substitui `fuzzel` + `gnome-calculator` (`11,67 MiB` + `libadwaita`/`gtksourceview5`).
 - **Overview & Picker**: `soberano-overview-rs` (~38 MB priv / 79 MB PSS aberto) encerra após `SOBERANO_OVERVIEW_IDLE` s (padrão 120) com partida fria em ~330 ms; `wallpaper-picker-rs` mantém texturas apenas na viewport ativa.

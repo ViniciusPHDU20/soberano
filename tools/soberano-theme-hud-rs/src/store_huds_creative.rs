@@ -14,7 +14,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::creative_fx;
 use crate::store_huds::{draw_sparkline, draw_text_centered, draw_text_right, rounded_rect};
-use crate::{draw_text, is_light_bg, HudState};
+use crate::{adaptive_hud_bg, draw_text, is_light_bg, HudState};
 
 fn hi_col(st: &HudState) -> (f64, f64, f64) {
     let (ar, ag, ab) = st.accent;
@@ -24,9 +24,14 @@ fn hi_col(st: &HudState) -> (f64, f64, f64) {
 
 fn paper_or_dark_bg(st: &HudState, light_alpha: f64, dark_alpha: f64) -> (f64, f64, f64, f64) {
     if is_light_bg(st.bg) {
-        (0.992, 0.990, 0.985, light_alpha)
+        (
+            (st.bg.0 * 0.96 + 0.04).clamp(0.0, 1.0),
+            (st.bg.1 * 0.96 + 0.04).clamp(0.0, 1.0),
+            (st.bg.2 * 0.96 + 0.04).clamp(0.0, 1.0),
+            light_alpha,
+        )
     } else {
-        (0.055, 0.062, 0.078, dark_alpha)
+        adaptive_hud_bg(st, dark_alpha)
     }
 }
 
@@ -45,7 +50,8 @@ pub fn draw_yamanote_station(cr: &cairo::Context, w: f64, h: f64, st: &HudState)
     if light {
         cr.set_source_rgba(0.985, 0.985, 0.980, 0.98);
     } else {
-        cr.set_source_rgba(0.08, 0.09, 0.11, 0.94);
+        let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.94);
+        cr.set_source_rgba(hr, hg, hb, ha);
     }
     cr.rectangle(0.0, 0.0, w, h - 2.0);
     let _ = cr.fill();
@@ -369,7 +375,8 @@ pub fn draw_eink_folio(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     if light {
         cr.set_source_rgba(0.955, 0.949, 0.935, 0.98);
     } else {
-        cr.set_source_rgba(0.09, 0.09, 0.09, 0.96);
+        let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.96);
+        cr.set_source_rgba(hr, hg, hb, ha);
     }
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
@@ -436,7 +443,8 @@ pub fn draw_celadon_seal(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     if light {
         cr.set_source_rgba(0.925, 0.955, 0.940, 0.94);
     } else {
-        cr.set_source_rgba(0.06, 0.10, 0.09, 0.88);
+        let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.88);
+        cr.set_source_rgba(hr, hg, hb, ha);
     }
     let _ = cr.fill();
     cr.set_source_rgba(ar, ag, ab, 0.54);
@@ -570,7 +578,8 @@ pub fn draw_cassette_deck(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     let (er, eg, eb) = st.err;
     let hi = hi_col(st);
 
-    cr.set_source_rgba(0.06, 0.055, 0.05, 0.94);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.94);
+    cr.set_source_rgba(hr, hg, hb, ha);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
@@ -649,7 +658,8 @@ pub fn draw_cad_schematic(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     let (fr, fg_c, fb) = st.fg;
     let hi = hi_col(st);
 
-    cr.set_source_rgba(0.032, 0.105, 0.195, 0.94);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.94);
+    cr.set_source_rgba(hr, hg, hb, ha);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
@@ -711,7 +721,8 @@ pub fn draw_vfd_spectrum(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     let (fr, fg_c, fb) = st.fg;
     let (er, eg, eb) = st.err;
 
-    cr.set_source_rgba(0.025, 0.042, 0.048, 0.96);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.96);
+    cr.set_source_rgba(hr, hg, hb, ha);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
@@ -787,7 +798,8 @@ pub fn draw_copper_astrolabe(cr: &cairo::Context, w: f64, h: f64, st: &HudState)
     let bh = (h - 8.0).max(58.0);
 
     rounded_rect(cr, bx, by, bw, bh, 5.0);
-    cr.set_source_rgba(0.048, 0.115, 0.110, 0.88);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.88);
+    cr.set_source_rgba(hr, hg, hb, ha);
     let _ = cr.fill();
     cr.set_source_rgba(ar, ag, ab, 0.56);
     cr.set_line_width(1.3);
@@ -874,7 +886,8 @@ pub fn draw_acrylic_rings(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
     if light {
         cr.set_source_rgba(0.97, 0.98, 1.0, 0.68);
     } else {
-        cr.set_source_rgba(0.08, 0.10, 0.14, 0.66);
+        let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.70);
+        cr.set_source_rgba(hr, hg, hb, ha);
     }
     let _ = cr.fill();
     cr.set_source_rgba(ink.0, ink.1, ink.2, 0.18);
@@ -1096,7 +1109,8 @@ pub fn draw_hydrophone_strip(cr: &cairo::Context, w: f64, h: f64, st: &HudState)
     let (fr, fg_c, fb) = st.fg;
     let hi = hi_col(st);
 
-    cr.set_source_rgba(0.028, 0.072, 0.125, 0.92);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.92);
+    cr.set_source_rgba(hr, hg, hb, ha);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 

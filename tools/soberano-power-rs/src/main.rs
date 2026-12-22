@@ -383,10 +383,10 @@ fn toggle_gamemode(dry_run: bool) {
             false
         };
         if !restored_live {
-            run_quiet("systemctl", &["--user", "reset-failed", "awww-daemon.service", "wayle.service"]);
+            run_quiet("systemctl", &["--user", "reset-failed", "awww-daemon.service"]);
+            run_quiet("systemctl", &["--user", "reset-failed", "soberano-bar.service"]);
             run_quiet("systemctl", &["--user", "start", "awww-daemon.service"]);
-            // Wait for systemd-owned awww-daemon socket + Wayland outputs before starting Wayle
-            // so Wayle never spawns a competing awww-daemon child that becomes <defunct>.
+            // Wait for systemd-owned awww-daemon socket + Wayland outputs before starting Soberano Bar
             for _ in 0..40 {
                 if let Ok(out) = Command::new("awww")
                     .arg("query")
@@ -402,7 +402,7 @@ fn toggle_gamemode(dry_run: bool) {
             }
             spawn_restore_static_wallpaper();
         }
-        run_quiet("systemctl", &["--user", "start", "wayle.service"]);
+        run_quiet("systemctl", &["--user", "start", "soberano-bar.service"]);
         run_quiet("pw-metadata", &["-n", "settings", "0", "clock.force-quantum", "0"]);
 
         // 2. Restore hardware & kernel VM tuning
@@ -417,16 +417,16 @@ fn toggle_gamemode(dry_run: bool) {
         set_user_nvidia_powermizer(0, false);
 
         let wall_label = if restored_live {
-            "Wayle & Live Wallpaper Restaurados"
+            "Soberano Shell & Live Wallpaper Restaurados"
         } else {
-            "Wayle & Wallpaper Estático Restaurados"
+            "Soberano Shell & Wallpaper Estático Restaurados"
         };
         let mut body = format!("{cpu} & GPU Dinâmicos • {wall_label} • Efeitos ON");
         if !hw_ok {
             body.push_str(HELPER_HINT);
         }
 
-        // Wayle just started: retry briefly until org.freedesktop.Notifications is up.
+        // Soberano Bar just started: retry briefly until org.freedesktop.Notifications is up.
         for _ in 0..6 {
             if notify("normal", "GameMode", "🚀 GameMode: DESATIVADO", &body, false) {
                 break;
@@ -436,13 +436,15 @@ fn toggle_gamemode(dry_run: bool) {
     } else {
         // ---- ENABLE GAMEMODE ----
         if dry_run {
-            eprintln!("  [dry] Ativar GameMode (parar Wayle/awww, Hyprland bare-metal + hardware)");
+            eprintln!("  [dry] Ativar GameMode (parar Soberano Bar/awww, Hyprland bare-metal + hardware)");
             apply_hw_action(HwAction::GameOn, true);
             return;
         }
         let _ = fs::write(&state, "1\n");
 
         // 1. Visual & compositor strip FIRST — never depends on root privileges.
+        // Stop units individually: systemd aborts the whole batch if any listed unit is not loaded.
+        run_quiet("systemctl", &["--user", "stop", "soberano-bar.service"]);
         run_quiet("systemctl", &["--user", "stop", "wayle.service"]);
         run_quiet("systemctl", &["--user", "stop", "soberano-wallpaper-watcher"]);
         run_quiet("systemctl", &["--user", "reset-failed", "soberano-wallpaper-watcher"]);
@@ -503,7 +505,7 @@ fn toggle_gamemode(dry_run: bool) {
         set_user_powerprofilesctl("performance", false);
         set_user_nvidia_powermizer(1, false);
 
-        let mut body = format!("{cpu} Performance • Clocks GPU Travados • Wayle OFF • Tearing ON");
+        let mut body = format!("{cpu} Performance • Clocks GPU Travados • Soberano Bar OFF • Tearing ON");
         if !hw_ok {
             body.push_str(HELPER_HINT);
         }

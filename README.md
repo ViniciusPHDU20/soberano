@@ -12,16 +12,16 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/soberano-desktop.webp" alt="Soberano Desktop: Hyprland, Wayle bar, and Matugen" width="100%">
+  <img src="assets/screenshots/soberano-desktop.webp" alt="Soberano Desktop: Hyprland, soberano-bar-rs bar, and Matugen" width="100%">
 </p>
 
-A lean, self-contained **Wayland desktop ecosystem in Rust** for **Arch Linux** and **CachyOS**, built on **Hyprland (Native Lua)**, **Wayle Shell (`wayle-bin` in Rust/GTK4)**, **Matugen (Material Design 3)**, **awww**, and **24 native Soberano Rust binaries + 1 `.so` shim** (24 crates, 0% Python, 0 runtime `jq`). Today Soberano provides its own native tool for almost every desktop layer — retiring **11+ third-party packages** (`fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) with proven consumption reductions (`-95.7%` Polkit RAM, `-73%` HUD PSS, `0 MB` idle across 18 on-demand tools) — and continues to expand.
+A lean, self-contained **Wayland desktop ecosystem in Rust** for **Arch Linux** and **CachyOS**, built on **Hyprland (Native Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FDs)**, **Matugen (Material Design 3)**, **awww**, and **25 native Soberano Rust binaries + 1 `.so` shim** (25 crates, 0% Python, 0 runtime `jq`). Today Soberano provides its own native Rust binary for every desktop layer — retiring **12+ third-party packages** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) with proven consumption reductions (`-87%` to `-92%` Shell PSS with `0 GPU FDs`, `-49.4%` total session RAM, `-95.7%` Polkit RAM, `-73%` HUD PSS, `0 MB` idle across 18 on-demand tools).
 
 ---
 
 ## Visual Gallery & Presets
 
-**Soberano** is built around a responsive theming engine integrated with Material Design 3. When you switch themes, every component of the ecosystem (Wayle bar, Launcher, Dashboard, Lockscreen & Login Greeter, Hyprland, Kitty, Btop, GTK, the dual cursor theme, and the interaction sound pack) adapts in harmony within milliseconds.
+**Soberano** is built around a responsive theming engine integrated with Material Design 3. When you switch themes, every component of the ecosystem (soberano-bar-rs bar, Launcher, Dashboard, Lockscreen & Login Greeter, Hyprland, Kitty, Btop, GTK, the dual cursor theme, and the interaction sound pack) adapts in harmony within milliseconds.
 
 | Nordic Slate (Focus & Code) | Cyberpunk Glow (Cyberpunk Neon) |
 | :---: | :---: |
@@ -73,7 +73,7 @@ A lean, self-contained **Wayland desktop ecosystem in Rust** for **Arch Linux** 
 
 > [!TIP]
 > **23 built-in bundles + official GitHub Store (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) with 25 on-demand multi-edge architectures verified by SHA-256 — 48 distinct official Arch fonts, 48 exclusive vector cursor packs (`Hyprcursor` + `Xcursor`), and zero recycled assets; every screenshot comes from a live session with no mockups.**
-> Switch with **`Super + Ctrl + B`** or **`soberano-theme`** in the terminal (native GTK4 studio `soberano-theme-rs`, **5 tabs**: **Themes**, **Bars · 26**, **Menu · 8** for the 8 launcher layouts & 7 materials, **Lock · 23** with **Enable at Login**, and **Store · GitHub**). Each theme applies its wallpaper, Wayle bar geometry (26 presets + custom borders), dedicated typography synced across bar/GTK4/Launcher/HUD/Kitty, dashboard and Matugen scheme, adaptive GLSL 300 es shaders, animation curve, vector cursor (`Hyprcursor` + `Xcursor`), SVG emblem, and a 10-sound DSP Opus pack — all at once, with zero resident Python.
+> Switch with **`Super + Ctrl + B`** or **`soberano-theme`** in the terminal (native GTK4 studio `soberano-theme-rs`, **5 tabs**: **Themes**, **Bars · 26**, **Menu · 8** for the 8 launcher layouts & 7 materials, **Lock · 23** with **Enable at Login**, and **Store · GitHub**). Each theme applies its wallpaper, bar geometry (26 presets + custom borders), dedicated typography synced across bar/GTK4/Launcher/HUD/Kitty, dashboard and Matugen scheme, adaptive GLSL 300 es shaders, animation curve, vector cursor (`Hyprcursor` + `Xcursor`), SVG emblem, and a 10-sound DSP Opus pack — all at once, with zero resident Python.
 
 ### Interactive Sound per Theme
 
@@ -84,7 +84,7 @@ Each bundle ships its own set of 10 synthesized sounds — not the same sample p
 | `theme` | bundle switch |
 | `open` / `close` | window opened / closed |
 | `workspace` | workspace switch |
-| `notify` | Wayle notification |
+| `notify` | soberano-bar-rs notification |
 | `error` | window requesting attention |
 | `volume` / `mute` | audio keys |
 | `shot` | screenshot |
@@ -168,22 +168,22 @@ Every screen below is a native Rust binary (GTK4 + `gtk4-layer-shell` or `wgpu` 
 
 - **Hardware-probing TUI installer (`dialog`)**: detects GPU (hybrid/dedicated NVIDIA, AMD, Intel, or VM), exact CPU microarchitecture (`znver5`, `alderlake`, `skylake`, etc.), vector extensions, and chassis (enables touchpad gestures on laptops). Calibrates `CFLAGS="-march=native -O3 -pipe -fno-plt"` and anti-OOM `MAKEFLAGS` in `/etc/makepkg.conf.d/`.
 - **Update Center & Autonomous Mode (`soberano-sysup-rs`)**: unifies the profile chosen during install (`fast` binary, `aur` partial, or Gentoo-style `source`), syncs Soberano without `sudo`, provides scheduling (`Manual`, `Auto 2h`, `Daily HH:MM`), and offers an opt-in **Headless Autonomous Mode** that updates official repositories + Soberano without repeated password prompts while deferring during games, fullscreen, or battery power.
-- **Wayle Shell + 48 Complete Themes**: 23 built-in bundles + 25 SHA-256-verified GitHub Store packages, 26 bar presets with live Cairo previews, 48 official Arch fonts, 48 dual cursors (`Hyprcursor` + `Xcursor`), and 480 DSP `.opus` sounds.
-- **Native Wayland Ecosystem (24 Rust Binaries + 1 Shim)**: replaces **11+ legacy packages** with first-party Rust tools (`soberano-launcher-rs` with 8 layouts & 7 materials, `soberano-shot-rs` + 11×11 Color Picker, `soberano-polkitd` at `1.09 MB PSS`, `soberano-session-rs`, `soberano-switcher`, `soberano-audiod` at `2.6 MB PSS`, and `soberano-lock-rs`/`soberano-greeter` at 60 FPS); `soberano-setup-greeter.sh` and `soberano-cleanup-legacy.sh` migrate existing login/lock screens safely with explicit user confirmation and automatic rollback.
+- **Soberano Native Shell (`soberano-bar-rs`) + 48 Complete Themes**: pure-Rust Wayland shell (`wl_shm` + Cairo + GIO D-Bus, `0 GTK4`, `0 GPU FDs`, `~13.8–22.4 MB PSS`) replacing `wayle-bin` (`173.8 MB PSS`, `23 GPU FDs`) with full 48-theme and 26-bar-preset parity, `~328 ms` theme switching, notifications, SNI+DBusMenu systray with submenus, 4-byte `wp_viewporter` click-outside popup dismissal, 48 official Arch fonts, 48 dual cursors (`Hyprcursor` + `Xcursor`), and 480 DSP `.opus` sounds.
+- **Native Wayland Ecosystem (25 Rust Binaries + 1 Shim)**: replaces **12+ legacy packages** with first-party Rust tools (`soberano-bar-rs` at `13.8–22.4 MB PSS` / `0 GPU FDs`, `soberano-launcher-rs` with 8 layouts & 7 materials, `soberano-shot-rs` + 11×11 Color Picker, `soberano-polkitd` at `0.4–1.09 MB PSS`, `soberano-session-rs`, `soberano-switcher`, `soberano-audiod` at `2.1–2.6 MB PSS`, and `soberano-lock-rs`/`soberano-greeter` at 60 FPS); `migrations/0009-wayle-to-soberano-bar.sh`, `soberano-setup-greeter.sh`, and `soberano-cleanup-legacy.sh` migrate existing setups safely with automatic rollback.
 - **Matugen Palette & GLSL Shaders**: real-time Material Design 3 extraction (`Super + Alt + B`) with neutral fallback for monochrome wallpapers, light-theme syncing (`matugen_light`), and 19 `#version 300 es` shaders (`Super + Alt + S`).
 
 ---
 
 ## Why Rust Instead of Electron or JavaScript
 
-Shells built on JavaScript, GJS, Electron, or Qt/QML keep heavy runtimes alive in your session 24/7. In Soberano, both the bar (Wayle) and all **24 first-party tools** (plus 1 `cdylib` shim) are native Rust binaries talking directly to Wayland, Hyprland, PipeWire, D-Bus, `greetd`, `/sys`, and `/proc` — keeping total resident memory across the entire 6-process base session at **`296.3 MB PSS`** (`4.1 MB PSS` combined for all 3 Soberano daemons) while **18 on-demand tools sit at `0.0 MB` idle**.
+Shells built on JavaScript, GJS, Electron, Qt/QML, or even heavy GTK4 GPU bars keep large runtimes alive in your session 24/7. In Soberano, the entire bar/shell (`soberano-bar-rs`) and all **25 first-party tools** (plus 1 `cdylib` shim) are native Rust binaries talking directly to Wayland, Hyprland, PipeWire, D-Bus, `greetd`, `/sys`, and `/proc` — slashing total resident memory across the entire 6-process base session from **`296.3 MB` down to `149.8 MB PSS` (`-49.4%`)** (`25.4 MB PSS` combined across all 4 Soberano daemons with `0 GPU FDs`) while **18 on-demand tools sit at `0.0 MB` idle**.
 
-### 1. Wayle Shell (`wayle` in Rust)
+### 1. Soberano Native Shell (`soberano-bar-rs` in pure Rust)
 
-Wayle is an upstream project — [`wayle-rs/wayle`](https://github.com/wayle-rs/wayle) — adopted here as the desktop bar; the utilities in the next section belong to this repository.
-- **No Garbage Collector pauses**: native code without V8/SpiderMonkey prevents micro-stutters on 144Hz–360Hz displays.
-- **Contained memory**: the entire bar (notifications, OSD, CAVA, weather, audio, and network in one process) sits around **~56 MB private (~154 MB PSS)**, compared to 300–800 MB in JS/Electron shells.
-- **Direct protocols**: native communication with `wlr-layer-shell`, `xdg-shell`, PipeWire, and D-Bus.
+Replaced upstream `wayle-bin` (Rust/GTK4, `173.8 MB PSS`, `23 GPU FDs`) with our own pure-Rust Wayland shell (`tools/soberano-bar-rs`) built directly on `smithay-client-toolkit` + `wl_shm` + Cairo + PangoCairo + `librsvg-2` + headless `gio` D-Bus:
+- **Zero GTK4, Zero GPU FDs**: completely eliminates the permanent Vulkan/EGL/GL context (`23 → 0 GPU FDs`) and cuts bar RAM by **`-87.1%` active / `-92.1%` idle** (`173.8 MB → 13.8–22.4 MB PSS`), with automatic `SlotPool` shrinking and `malloc_trim(0)`.
+- **Full 48-Theme & 26-Preset Parity**: reads `~/.config/wayle/config.toml` and `_external_theme.scss` directly, renders all 23 built-in visual DNAs + horizontal/vertical rails, live-reloads via `inotify` in `<5 ms` with zero restart, and accelerates full theme switches from `>3.5 s` to **`~328 ms`**.
+- **Complete Desktop Shell Services**: built-in `org.freedesktop.Notifications` server (toasts + history + DND), `org.kde.StatusNotifierWatcher` + SNI + `com.canonical.dbusmenu` depth-2 systray (with submenus, Ayatana left-click menus, and Hyprland cross-workspace window focusing), MPRIS2 media controls, floating OSD, clamped tooltips, and a **4-byte `wp_viewporter` click-outside backdrop** dismissing any open popup instantaneously.
 
 ### 2. Native Soberano Utilities (`tools/` in Rust + GTK4)
 - **`soberano-overview-rs` (Super + A)**: Workspace overview in GTK4 + `wlr-layer-shell`, featuring live thumbnails via `ext-image-copy-capture`, drag-and-drop between workspaces, and automatic snap-back when dropped outside the grid.
@@ -201,7 +201,7 @@ Wayle is an upstream project — [`wayle-rs/wayle`](https://github.com/wayle-rs/
 - **`soberano-polkitd` + `soberano-polkit-rs` (Split Native Polkit Agent)**: Headless pure-`gio` System D-Bus daemon (`388 KB`, `14` `.so` libs, `0` GTK/Qt/GPU, **`1.09 MB PSS`** idle — **`-95.7%` RAM (`23×` less)** than `hyprpolkitagent` Qt6/QML at `25.1 MB TotalPss`) that spawns `soberano-polkit-rs --dialog` themed across all 48 themes only when privilege elevation is requested.
 - **`soberano-session-rs` (`Super + X` / `Ctrl + Alt + Delete` — Session & S4 Overlay)**: Native GTK4 layer-shell power overlay (Lock, Suspend, S4 Hibernate with swap/`resume=` check, Reboot, Shutdown, Logout) with safe confirmation (`480 KB`, `0 MB` idle).
 - **`soberano-lock-rs` & `soberano-greeter` (`Super + L` / `greetd` Boot — Unified Lockscreen & Login Screen)**: Single Rust engine (`wgpu` + `glyphon`, `ext-session-lock-v1` + `wlr-layer-shell` `--greeter`) with **23 layouts, materials, 60 FPS GPU-reactive animations, and exclusive per-theme DSP `.opus` audio** (`lock`/`key`/`error`/`open` via `pw-play -P` + 9 GitHub Store material presets: 12 WGSL layers), **3D parallax + cursor spotlight via `wl_pointer`**, 32-tap Vogel blur, automatic **Wallpaper Engine** integration, fail-closed PAM/`greetd` IPC, and safe DM/lockscreen migration via `scripts/soberano-setup-greeter.sh` (automatic rollback + permanent `tuigreet` fallback). Retires `hyprlock` and `sddm`.
-- **`soberano-audiod-rs` (Super + Alt + O / `soberano-audio` — Audio Manager)**: Native PipeWire/WirePlumber control plane with virtual channels and virtual microphones (`soberano.channel.*`, `soberano.mic.*` with mixing), per-application mixer (priority rules, persistent override, opt-in last channel), automatic profiles per default sink/source, native link routing, TOML scenes, systemd user JSON-RPC daemon, `watch --json`, and themed GTK4 GUI; replaces `pavucontrol` and powers the cockpit/Wayle audio surface.
+- **`soberano-audiod-rs` (Super + Alt + O / `soberano-audio` — Audio Manager)**: Native PipeWire/WirePlumber control plane with virtual channels and virtual microphones (`soberano.channel.*`, `soberano.mic.*` with mixing), per-application mixer (priority rules, persistent override, opt-in last channel), automatic profiles per default sink/source, native link routing, TOML scenes, systemd user JSON-RPC daemon, `watch --json`, and themed GTK4 GUI; replaces `pavucontrol` and powers the cockpit/soberano-bar-rs audio surface.
 - **`soberano-keybinds-rs` (Super + K / H / ?)**: Interactive keybind HUD in Rust + GTK4 + `gtk4-layer-shell`, replacing the old PyQt6 + Chromium WebEngine layer with instant search, category tabs, and close on `Esc` or outside click.
 - **`soberano-hardware-menu-rs` (CPU/RAM/Disk Popover)**: Rust + GTK4 telemetry popover reading `/proc` and `statvfs` directly with zero subprocess forks, Unix-socket toggle, and live Matugen colors.
 - **`soberano-wallpaper-watcher-rs` (Live Wallpaper Auto-Mute)**: Lean Rust daemon watching Hyprland focus/fullscreen via `.socket.sock`/`.socket2.sock` and external audio streams via `pactl` (ignoring the wallpaper itself and idle voice chats), muting/unmuting live wallpaper audio and pausing/resuming `mpvpaper` on true fullscreen with zero `hyprctl` polling.
@@ -209,17 +209,18 @@ Wayle is an upstream project — [`wayle-rs/wayle`](https://github.com/wayle-rs/
 - **`soberano-cursors-gen-rs` (Per-Theme Cursor Compiler)**: Parallel Rust compiler (`librsvg` + Cairo + Deflate ZIP `.hlc`) that generates and applies all 48 dual cursor packs (23 native + 25 Store: vector `Hyprcursor` + multi-DPI `Xcursor`) in milliseconds.
 - **`soberano-sysup-rs` (Update Center, Scheduler, Native Builds & Autonomous Mode)**: GTK4 (`layer-shell`) update hub with full visual parity across all 48 themes via `soberano-theme-style` + live `gio::FileMonitor` (opened via left-click on the bar update button, `Super + Alt + U`, or the native Launcher) plus `--cli`, unifying the build profile in `~/.config/soberano/system.conf` (`fast`/`binary`, `aur`/`partial`, `source` via `pkgctl`/`makepkg -march=native`), supporting **Soberano Only** (no `sudo`) or **Update All**, configurable scheduling (`Manual`, `Auto (2h)`, or `Daily HH:MM`), opt-in **Headless Autonomous Mode** (1× password on enable to install `/usr/local/libexec/soberano-sysup-helper` + wildcard-free `visudo` rule + `soberano-sysup-auto.timer`, with gaming/fullscreen/battery guards and 1-click revoke), and safe legacy package retirement (`pavucontrol`/`hyprlock`/`quickshell`).
 - **Client-side optimized builds (`target-cpu=native` + `mold`/`lld` + Anti-OOM)**: During `install.sh` (**Full** or **`--minimal`** profile, binary or **`--source`** mode), packages and tools are calibrated to the client's real CPU (`x86_64`, Zen 1–5, Intel, VMs, or `aarch64`) with RAM-aware thread caps.
-- **Modular native suite layout**: Source code for all **24 Rust crates** (**24 native binaries** + internal library `soberano-theme-style` + `cdylib` shim `libsoberano_lwe_mouse.so`, totaling **`30.70 MiB`** with LTO + strip, 0% Python, 0 runtime `jq`) lives cleanly in `tools/` with a single `build.sh` and per-crate READMEs — see the full index in [`tools/README.md`](tools/README.md).
+- **Modular native suite layout**: Source code for all **25 Rust crates** (**25 native binaries** + internal library `soberano-theme-style` + `cdylib` shim `libsoberano_lwe_mouse.so`, totaling **`32.32 MiB`** with LTO + strip, 0% Python, 0 runtime `jq`) lives cleanly in `tools/` with a single `build.sh` and per-crate READMEs — see the full index in [`tools/README.md`](tools/README.md).
 - **Reproducible local benchmarks**: Run `./bench/run.sh` (or `./bench/run.sh --markdown`) to measure live Private/PSS/RSS via `/proc/<pid>/smaps_rollup`, CPU%, Hyprland socket IPC latency, and binary sizes on your own hardware.
 
-### Proven Consumption Reduction (Measured `2026-12-22 03:08`)
+### Proven Consumption Reduction (Measured `2026-12-22`)
 
-Measured live via `./bench/run.sh` on `AMD Ryzen 9 9950X`, `RTX 3060 Ti (620.85.02)`, `Kernel 7.3.9-2-cachyos`, `Hyprland 0.57.2`, `Wayle 0.7.1`, median Hyprland IPC **`0.01 ms`** (`0.01–0.06 ms`):
-- **Entire 6-process resident session:** **`296.3 MB PSS`** (`244.4 MB` Private, `399.5 MB` RSS) — `Hyprland` `118.2 MB`, `wayle` `173.8 MB`, `awww-daemon` `0.2 MB`, plus all **3 Soberano Rust daemons totaling only `4.1 MB PSS`** (`soberano-soundd-rs` `0.4 MB`, `soberano-audiod` `2.6 MB`, `soberano-polkitd` `1.09 MB`). All **18 on-demand tools stay at `0.0 MB` idle**.
+Measured live via `/proc/<pid>/smaps_rollup` on `AMD Ryzen 9 9950X`, `RTX 3060 Ti (620.85.02)`, `Kernel 7.3.9-2-cachyos`, `Hyprland 0.57.2`, median Hyprland IPC **`0.01 ms`** (`0.01–0.06 ms`):
+- **Entire 6-process resident session:** **`149.8 MB PSS`** (`134.4 MB` Private, `210.7 MB` RSS — **`-49.4%` vs `v2.4.5`'s `296.3 MB PSS`**) — `Hyprland` `124.2 MB`, `soberano-bar-rs` `22.4 MB` active (`13.8 MB` idle, `0 GPU FDs`), `awww-daemon` `0.3 MB`, `soberano-soundd-rs` `0.5 MB`, `soberano-audiod` `2.1 MB`, and `soberano-polkitd` `0.4 MB` (`1.09 MB` peak). All **18 on-demand tools stay at `0.0 MB` idle**.
 
 | Desktop Layer | Before (Legacy Third-Party Stack) | Today (Soberano Native Rust Ecosystem) | Measured Gain |
 | :--- | :--- | :--- | ---: |
-| **Resident Polkit Agent** | `hyprpolkitagent` (Qt6/QML/Kirigami · **25.1 MB** TotalPss) | `soberano-polkitd` (GIO headless · **1.09 MB PSS**, 0 Qt/GTK) + ephemeral GUI | **`-95.7%` RAM (`23×`)** |
+| **Desktop Shell / Bar** | `wayle` (`wayle-bin` GTK4 · **173.8 MB PSS**, **23 GPU FDs**) | `soberano-bar-rs` (pure Rust `wl_shm` + Cairo · **13.8–22.4 MB PSS**, **0 GPU FDs**) | **`-87.1%` to `-92.1%` PSS · `0` GPU** |
+| **Resident Polkit Agent** | `hyprpolkitagent` (Qt6/QML/Kirigami · **25.1 MB** TotalPss) | `soberano-polkitd` (GIO headless · **0.4–1.09 MB PSS**, 0 Qt/GTK) + ephemeral GUI | **`-95.7%` RAM (`23×`)** |
 | **Theme HUDs (3×)** | GTK4 Vulkan/GL with persistent GPU context | `theme-hud` · `cockpit-bar` · `draft-ruler` (pure 2D Cairo) | **`-73%` PSS · `0` GPU FDs** |
 | **Launcher + Calc + Clipboard** | `fuzzel` + `gnome-calculator` (**11.67 MiB** + libadwaita/gtksourceview5) | `soberano-launcher-rs` (**836 KB** · 8 layouts + 7 materials · `1–9 ms`) | **`-93%` disk · `0 MB` idle** |
 | **Screenshot + Editor + Picker** | 4 packages: `grim` + `slurp` + `swappy` (GTK3) + `hyprpicker` | `soberano-shot-rs` (**752 KB** · 1 binary, 11×11 loupe + Cairo) | **`4→1` bin · `0 MB` idle** |
@@ -234,7 +235,7 @@ Measured live via `./bench/run.sh` on `AMD Ryzen 9 9950X`, `RTX 3060 Ti (620.85.
 | Component | Binary | Primary Role |
 | :--- | :--- | :--- |
 | **Compositor** | `Hyprland` (`hyprland.lua`) | Wayland window manager configured 100% in native Lua (`144Hz`, VRR, Direct Scanout) |
-| **Desktop Shell** | `wayle` (`wayle-bin`) | Bar, Notification Center, OSD, CAVA, Audio, Network, Weather, and Native Matugen Integration |
+| **Desktop Shell** | `soberano-bar-rs` | Pure-Rust Wayland Bar (`0 GTK4 / 0 GPU FDs`, `13.8–22.4 MB PSS`), Notifications, SNI+DBusMenu Systray, Popups, OSD, CAVA & Matugen (retires `wayle-bin`) |
 | **Launcher / Calc / Clip** | `soberano-launcher-rs` | 8 structural layouts + 7 materials, fuzzy apps, visual clipboard, scientific calc & `--dmenu` (retires `fuzzel` + `gnome-calculator`) |
 | **Screenshot & Picker** | `soberano-shot-rs` | Frozen `zwlr-screencopy`, Cairo annotation editor, floating pin & 11×11 loupe (retires `grim`/`slurp`/`swappy`/`hyprpicker`) |
 | **Overview & Alt+Tab** | `soberano-overview-rs` | Workspace grid with live thumbnails + visual MRU `soberano-switcher` (retires `quickshell`) |
@@ -248,22 +249,22 @@ Measured live via `./bench/run.sh` on `AMD Ryzen 9 9950X`, `RTX 3060 Ti (620.85.
 
 ## Project Flow (Self-Contained Rust Ecosystem)
 
-Only **6 base processes** stay resident throughout the session (`Hyprland`, `wayle`, `awww-daemon`, `soberano-soundd-rs`, `soberano-audiod`, and `soberano-polkitd` — **`296.3 MB PSS` total**, with the 3 Soberano daemons totaling **`4.1 MB PSS`**). All **18 interactive tools** launch on demand as native Rust binaries and return 100% of their RAM (`0.0 MB` idle) on exit:
+Only **6 base processes** stay resident throughout the session (`Hyprland`, `soberano-bar-rs`, `awww-daemon`, `soberano-soundd-rs`, `soberano-audiod`, and `soberano-polkitd` — **`149.8 MB PSS` total**, down **`-49.4%`** from `v2.4.5`, with all 4 Soberano daemons running at **`0 GPU FDs`**). All **18 interactive tools** launch on demand as native Rust binaries and return 100% of their RAM (`0.0 MB` idle) on exit:
 
 ```mermaid
 flowchart LR
-  subgraph S["01 - Boot & Resident Session (6 procs · 296.3 MB PSS)"]
-    Boot["greetd + soberano-greeter (tuigreet fallback)"] --> Hypr["Hyprland (Native Lua · 118.2 MB PSS)"]
-    Hypr --> Wayle["wayle (Bar, OSD, Notifications · 173.8 MB PSS)"]
-    Hypr --> Sound["soberano-soundd-rs (.socket2.sock · 0.4 MB PSS)"]
-    Hypr --> Audiod["soberano-audiod (PipeWire · 2.6 MB PSS)"]
-    Hypr --> Polkit["soberano-polkitd (GIO D-Bus · 1.09 MB PSS)"]
+  subgraph S["01 - Boot & Resident Session (6 procs · 149.8 MB PSS)"]
+    Boot["greetd + soberano-greeter (tuigreet fallback)"] --> Hypr["Hyprland (Native Lua · 124.2 MB PSS)"]
+    Hypr --> Bar["soberano-bar-rs (wl_shm + Cairo · 13.8-22.4 MB PSS · 0 GPU)"]
+    Hypr --> Sound["soberano-soundd-rs (.socket2.sock · 0.5 MB PSS)"]
+    Hypr --> Audiod["soberano-audiod (PipeWire · 2.1 MB PSS)"]
+    Hypr --> Polkit["soberano-polkitd (GIO D-Bus · 0.4-1.09 MB PSS)"]
   end
 
   subgraph T["02 - Themes, 8-Layout Menu, Live Wallpaper & Shaders"]
-    Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["Wayle SCSS, Launcher, Kitty, Btop, GTK, Cursors"]
+    Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["soberano-bar-rs, Launcher, Kitty, Btop, GTK, Cursors"]
     Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 8 Menus, 23 Locks, 25 Store)"] --> Matugen
-    Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (Cairo -73% PSS)"]
+    Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (adaptive Matugen Cairo -73% PSS)"]
     WP["wallpaper-picker-rs (awww + Steam Workshop QR + LWE 165 fps)"] --> Overlay["v3-hardlink Overlay + PKGV + 125 Hz Shim + EGL(0)"]
     WP --> Matugen
   end
@@ -274,7 +275,7 @@ flowchart LR
   end
 
   subgraph M["04 - Safe Upgrade, DM Migration, Autonomous Mode & QA"]
-    BootInstall["curl install | bash -> install.sh"] --> SysUpd["soberano-sysup-rs + soberano-setup-greeter.sh (keep / replace / remove + rollback)"]
+    BootInstall["curl install | bash -> install.sh"] --> SysUpd["soberano-sysup-rs + migrations/0009 + soberano-setup-greeter.sh"]
     SysUpd --> Builds["binary/partial/source profiles + Game/Battery Guard + Arch/CachyOS VM QA"]
   end
 
@@ -282,6 +283,12 @@ flowchart LR
   Hypr -->|Super + D / P / X / A / K / G / L / Alt+O / Alt+U| O
   BootInstall --> Boot
 ```
+
+- **`v2.5.0` Highlights — Native Rust Wayland Shell (`soberano-bar-rs`) Retiring `wayle-bin` (`-49.4%` Total Session RAM, `0 GPU FDs`, `328 ms` Theme Switch)**:
+  - **Zero-GTK4 Pure-Rust Shell (`tools/soberano-bar-rs`)**: replaces `wayle-bin` (`173.8 MB PSS`, `23 GPU FDs`) with a native `smithay-client-toolkit` + `wl_shm` + Cairo + PangoCairo + `librsvg-2` + GIO D-Bus shell running at **`13.8 MB` idle / `22.4 MB` active PSS (`-87.1%` to `-92.1%` RAM)** and **`0 GPU FDs`**, cutting total 6-process base session RAM from `296.3 MB` down to **`149.8 MB PSS` (`-49.4%`)**.
+  - **Full 48-Theme & 26-Bar-Preset Parity**: parses `~/.config/wayle/config.toml` and `_external_theme.scss`, renders all 23 built-in visual DNAs with asymmetric corner radii and horizontal/vertical rails, adapts all 28+ secondary Cairo HUD modes (`soberano-theme-hud-rs`) to Matugen dynamically, and cuts full theme-switch latency from `>3.5 s` down to **`~328 ms`**.
+  - **Complete Interactive Desktop Shell**: built-in `org.freedesktop.Notifications` daemon (toasts, history, DND), `org.kde.StatusNotifierWatcher` + SNI + `com.canonical.dbusmenu` depth-2 systray (PNG/ARGB32 icons, nested submenus with `‹ Voltar`, Ayatana left-click menus, Hyprland Lua cross-workspace window focusing), MPRIS2 media popup, Calendar, Network, OSD, `wp_cursor_shape_v1` hand pointers, and a **4-byte `wp_viewporter` full-screen backdrop** that closes any popup on outside click.
+  - **Seamless Migration (`migrations/0009-wayle-to-soberano-bar.sh`)**: safely transitions existing systems from `wayle.service` to `soberano-bar.service` and retires `wayle-bin` through `soberano-cleanup-legacy.sh`, validated end-to-end on clean Arch Linux and CachyOS KVM VMs.
 
 - **`v2.3.2` Highlights — Live 60 FPS Lockscreen (23 WGSL Architectures + `wl_pointer` Parallax + `Lock · 23` Tab + Wallpaper Engine)**:
   - `soberano-lock-rs` now renders **23 distinct structures/layouts, materials, and 60 FPS GPU-reactive animations** (one for every native theme + 9 Store material presets `24..=32`), 100% tinted by the active wallpaper's Matugen palette (zero hardcoded hex) with smooth **32-tap Vogel disk blur**.
@@ -378,7 +385,7 @@ cd ~/dotfiles
 ```
 
 ### 3. Automated Clean VM QA (Arch + CachyOS)
-The repository includes a disposable KVM harness (`tools/qa-vm.sh`) validating static invariants, clean installation, live `greetd` → `start-hyprland` → Wayle sessions, all 23 themes (0 GLSL errors), and Matugen adaptation on both **pure Arch Linux** and **real CachyOS** (`cachyos-v3` + `jack2` + `fish`):
+The repository includes a disposable KVM harness (`tools/qa-vm.sh`) validating static invariants, clean installation, live `greetd` → `start-hyprland` → soberano-bar-rs sessions, all 23 themes (0 GLSL errors), and Matugen adaptation on both **pure Arch Linux** and **real CachyOS** (`cachyos-v3` + `jack2` + `fish`):
 
 ```bash
 ./tools/qa-vm.sh --static-only        # local static checks (no VM)
@@ -393,7 +400,7 @@ The repository includes a disposable KVM harness (`tools/qa-vm.sh`) validating s
 
 **Soberano Update** (`Super + Alt + U`, left-click the bar update button, or `Soberano Update` in the Launcher) brings system and project updates together in one native GTK4 panel (`soberano-sysup-rs`):
 
-- **Unified profiles (`~/.config/soberano/system.conf`)**: honors what you chose at install — `fast` (portable binaries), `aur` (AUR + 24 natively compiled Rust binaries), or `source` (official packages via `pkgctl`/`makepkg -march=native`).
+- **Unified profiles (`~/.config/soberano/system.conf`)**: honors what you chose at install — `fast` (portable binaries), `aur` (AUR + 25 natively compiled Rust binaries), or `source` (official packages via `pkgctl`/`makepkg -march=native`).
 - **Soberano Only (no `sudo`) vs Update All**: sync just the Soberano project without a password, or run the full cycle (Arch/CachyOS + AUR + Soberano).
 - **Configurable schedule**: **Manual**, **Auto (2h)** (`soberano-autoupdate.timer`), or **Daily at `HH:MM`** via systemd drop-ins — always passwordless for the Soberano repo, with discreet notifications for pending Arch/AUR packages.
 - **Headless Autonomous Mode (opt-in, 1× password)**: off by default; if you want the scheduler to handle official system updates too without repeated password prompts, click **Enable (1× password)** in the panel. It installs `/usr/local/libexec/soberano-sysup-helper` (`root:root 0755`), a wildcard-free `/etc/sudoers.d/50-soberano-sysup` rule validated via `visudo -cf`, and `soberano-sysup-auto.timer`. Each headless cycle automatically defers during games/GameMode/fullscreen or battery power, never uses `--overwrite`, never auto-reboots, and can be revoked in 1 click (**Revoke**).
@@ -512,8 +519,8 @@ soberano-doctor --quiet         # compact view showing only WARN/FAIL items and 
 ```
 
 **What it audits & protects:**
-- **Binaries & rolling ABI (`ldd`)**: probes all 24 Rust binaries on the host CPU, catches missing `.so` libraries after Arch/CachyOS rolling updates (auto-rebuilds with `tools/build.sh --if-broken` on `--fix`), verifies `libsoberano_lwe_mouse.so`, and runs `soberano-lock-rs --check`.
-- **Live Wayland session**: checks `hyprctl configerrors`, active `#version 300 es` shader, `wayle`, `awww-daemon` (`<defunct>` zombie detector), `soberano-soundd-rs`, `soberano-audiod` IPC, `soberano-polkit.service` (auto-retires conflicting `hyprpolkitagent`), `xdg-desktop-portal-hyprland`, `0 GPU FDs` on Cairo HUDs, and stale live-wallpaper state.
+- **Binaries & rolling ABI (`ldd`)**: probes all 25 Rust binaries on the host CPU, catches missing `.so` libraries after Arch/CachyOS rolling updates (auto-rebuilds with `tools/build.sh --if-broken` on `--fix`), verifies `libsoberano_lwe_mouse.so`, and runs `soberano-lock-rs --check`.
+- **Live Wayland session**: checks `hyprctl configerrors`, active `#version 300 es` shader, `soberano-bar-rs` (`0 GPU FDs`), `awww-daemon` (`<defunct>` zombie detector), `soberano-soundd-rs`, `soberano-audiod` IPC, `soberano-polkit.service` (auto-retires conflicting `hyprpolkitagent`), `xdg-desktop-portal-hyprland`, `0 GPU FDs` on Cairo HUDs, and stale live-wallpaper state.
 - **System hygiene & root helpers**: flags low disk space, stale `pacman`/Git locks, outdated root copies via `cmp -s` (`soberano-power-helper`, `soberano-sysup-helper`, `soberano-greeter`), last autonomous update failures, S4 hibernation readiness, and all 12 safely removable legacy packages.
 - **Zero-leak local dossier (`--report`)**: records live PSS/RSS memory via `/proc/<pid>/smaps_rollup`, hardware/S4 probes, autonomous status, and core service journals while automatically redacting `$HOME`, GitHub/Steam tokens, JWTs, and passwords.
 
@@ -529,7 +536,7 @@ soberano/
 │   └── run.sh              # Reproducible local benchmark (PSS/RSS/Private + IPC latency)
 ├── config/
 │   ├── hypr/               # Modular native Lua configuration (hyprland.lua)
-│   ├── wayle/              # Wayle Shell config (schema 0.7.0) + custom icons (Beastie)
+│   ├── wayle/              # Shell config (schema 0.7.0, read by soberano-bar-rs) + custom icons (Beastie)
 │   ├── matugen/            # Material Design 3 templates
 │   ├── kitty/              # GPU-accelerated terminal
 │   ├── btop/               # Dynamically themed resource monitor
@@ -546,20 +553,21 @@ soberano/
 │   ├── soberano-overview.sh      # Native overview launcher (auto-recovers binary)
 │   ├── soberano-setup-greeter.sh # Safe DM/lockscreen migration (keep/replace/remove + automatic rollback)
 │   ├── soberano-cleanup-legacy.sh # Safe legacy retirement (pavucontrol, hyprlock, swaylock, quickshell, etc.)
+│   ├── soberano-bar-rs           # Native Wayland shell/bar (0 GTK4, 0 GPU FDs, 13.8–22.4 MB PSS = -87% vs wayle)
 │   ├── soberano-launcher-rs      # Unified launcher (8 layouts + 7 materials, clipboard, calc, --dmenu)
 │   ├── soberano-shot-rs          # Native frozen screenshot + Cairo vector editor + 11×11 Color Picker
-│   ├── soberano-polkitd          # Headless GIO Polkit daemon (1.09 MB PSS, 0 GTK/Qt/GPU = -95.7% RAM)
+│   ├── soberano-polkitd          # Headless GIO Polkit daemon (0.4–1.09 MB PSS, 0 GTK/Qt/GPU = -95.7% RAM)
 │   ├── soberano-polkit-rs        # Ephemeral themed GTK4 Polkit auth dialog
 │   ├── soberano-session-rs       # Native session, power & S4 hibernation overlay
 │   ├── soberano-lock-rs          # Unified 60 FPS wgpu lockscreen + greetd login greeter (--greeter)
-│   ├── soberano-audiod           # Headless PipeWire daemon/CLI (2.6 MB PSS, 0 GTK libs)
+│   ├── soberano-audiod           # Headless PipeWire daemon/CLI (2.1–2.6 MB PSS, 0 GTK libs)
 │   ├── soberano-audiod-rs        # Soberano Audio Manager GTK4 GUI + CLI
 │   ├── soberano-sysup-rs         # Unified update, schedule, and native build hub
 │   ├── soberano-theme-rs         # Native engine + 5-tab GTK4 Studio (Themes, Bars, Menu, Lock, Store)
 │   ├── libsoberano_lwe_mouse.so  # Rust LD_PRELOAD shim (125 Hz + eglSwapInterval(0))
-│   └── ...                       # 24 native Rust binaries total + compatibility shims
-├── tools/                  # 24 Rust crates (24 binaries + lib + cdylib, 0% Python) + tools/README.md
-├── migrations/             # Versioned, idempotent, per-machine stateful migrations (0001–0008)
+│   └── ...                       # 25 native Rust binaries total + compatibility shims
+├── tools/                  # 25 Rust crates (25 binaries + lib + cdylib, 0% Python) + tools/README.md
+├── migrations/             # Versioned, idempotent, per-machine stateful migrations (0001–0009)
 ├── sounds/
 │   └── themes/             # 23 packs × 10+ events (.opus 48 kHz mono, loudnorm)
 ├── wallpapers/             # Curated dynamic wallpaper vault (.webp)

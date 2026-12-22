@@ -1,0 +1,30 @@
+[package]
+name = "soberano-bar-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Soberano Shell — native Wayland layer-shell bar, notification daemon, systray, popups and OSD in pure Rust + wl_shm + Cairo (0 GTK4, 0 GPU FDs)"
+license = "MIT"
+
+[[bin]]
+name = "soberano-bar-rs"
+path = "src/main.rs"
+
+[dependencies]
+smithay-client-toolkit = { version = "0.21.1", features = ["system"] }
+wayland-client = "0.31"
+cairo-rs = { version = "0.22", features = ["v1_18"] }
+pango = "0.22"
+gio = "0.22"
+glib = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
