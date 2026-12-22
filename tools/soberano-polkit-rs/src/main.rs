@@ -522,6 +522,11 @@ fn spawn_helper(
 }
 
 fn apply_live_css() {
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(
+            !soberano_theme_style::is_light_theme_active(),
+        );
+    }
     let css = build_css();
     let provider = CssProvider::new();
     provider.load_from_string(&css);

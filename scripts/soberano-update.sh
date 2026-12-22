@@ -977,11 +977,16 @@ post_pull() {
         fi
         _prebuilt_arrived=false
         if [ "$crate" = "soberano-audiod-rs" ]; then
-            if printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/soberano-audiod-rs$" && printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/soberano-audiod$"; then
+            # The companion headless daemon can be bit-identical across patch releases;
+            # the GUI binary alone changing still means prebuilt artifacts arrived.
+            # Missing/broken companion files were already caught by _bin_broken above.
+            if printf '%s\n' "$CHANGED_FILES" | grep -qE "^scripts/soberano-audiod(-rs)?$"; then
                 _prebuilt_arrived=true
             fi
         elif [ "$crate" = "soberano-polkit-rs" ]; then
-            if printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/soberano-polkit-rs$" && printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/soberano-polkitd$"; then
+            # Same split-binary rule as soberano-audiod-rs: GUI dialog or headless
+            # daemon changing independently is enough when both current files work.
+            if printf '%s\n' "$CHANGED_FILES" | grep -qE "^scripts/soberano-polkit(d|-rs)$"; then
                 _prebuilt_arrived=true
             fi
         elif printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/$crate$"; then

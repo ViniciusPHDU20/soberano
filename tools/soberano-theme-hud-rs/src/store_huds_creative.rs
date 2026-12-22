@@ -1028,6 +1028,7 @@ pub fn draw_terracotta_sundial(cr: &cairo::Context, w: f64, h: f64, st: &HudStat
     let (ar, ag, ab) = st.accent;
     let (fr, fg_c, fb) = st.fg;
     let hi = hi_col(st);
+    let light = is_light_bg(st.bg);
 
     let bx = 4.0;
     let by = 4.0;
@@ -1035,7 +1036,11 @@ pub fn draw_terracotta_sundial(cr: &cairo::Context, w: f64, h: f64, st: &HudStat
     let bh = (h - 8.0).max(52.0);
 
     rounded_rect(cr, bx, by, bw, bh, 6.0);
-    cr.set_source_rgba(0.145, 0.085, 0.062, 0.88);
+    if light {
+        cr.set_source_rgba(0.95, 0.90, 0.84, 0.94);
+    } else {
+        cr.set_source_rgba(0.145, 0.085, 0.062, 0.88);
+    }
     let _ = cr.fill();
     cr.set_source_rgba(ar, ag, ab, 0.44);
     cr.set_line_width(1.2);

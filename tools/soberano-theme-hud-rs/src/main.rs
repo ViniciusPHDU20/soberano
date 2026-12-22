@@ -875,7 +875,8 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
             let mix = |a: f64, b: f64, t: f64| (a * (1.0 - t) + b * t).clamp(0.0, 1.0);
             let hi = (mix(ar, fr, 0.45), mix(ag, fg_c, 0.45), mix(ab, fb, 0.45));
             let comp = (mix(ab, fr, 0.25), mix(ar, fg_c, 0.25), mix(ag, fb, 0.25));
-            cr.set_source_rgba(ar * 0.06, ag * 0.06, ab * 0.08, 0.72);
+            let (hr, hg, hb, ha) = adaptive_hud_bg(st, 0.72);
+            cr.set_source_rgba(hr, hg, hb, ha);
             cr.rectangle(0.0, 2.0, w, h - 2.0);
             let _ = cr.fill();
 

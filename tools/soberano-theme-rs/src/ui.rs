@@ -925,7 +925,9 @@ pub fn launch_picker(initial_tab: PickerTab) -> glib::ExitCode {
 
 fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf) {
     if let Some(settings) = gtk4::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(true);
+        settings.set_gtk_application_prefer_dark_theme(
+            !soberano_theme_style::is_light_theme_active(),
+        );
     }
 
     let dotfiles = dotfiles_dir();

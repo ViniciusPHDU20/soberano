@@ -1785,6 +1785,7 @@ pub fn draw_launcher_preview(
     let _ = cr.fill();
 
     // Material visual properties applied live to every miniature
+    let is_light_palette = pal.window_bg.luminance() > 0.45;
     let (surf_rgb, surf_alpha, border_rgb, border_alpha, border_w, radius, draw_grid, draw_glow, draw_paper) =
         match material_key {
             "glass" => (pal.window_bg, 0.72, pal.window_fg, 0.36, 1.0, 10.0, false, false, false),
@@ -1792,6 +1793,7 @@ pub fn draw_launcher_preview(
             "brutalist" => (pal.window_bg, 0.96, pal.accent, 0.94, 1.8, 0.0, true, false, false),
             "neon" => (pal.window_bg, 0.88, pal.accent, 0.96, 1.6, 7.0, false, true, false),
             "paper" => (pal.card_bg.mix(pal.window_fg, 0.08), 0.97, pal.window_fg, 0.28, 1.0, 3.0, false, false, true),
+            "oled" if is_light_palette => (pal.window_bg, 0.99, pal.accent, 0.40, 1.2, 6.0, false, false, false),
             "oled" => (Rgb::new(0.0, 0.0, 0.0), 0.98, pal.accent, 0.78, 1.2, 6.0, false, false, false),
             _ => (pal.card_bg.mix(pal.window_bg, 0.45), 0.92, pal.accent, 0.55, 1.2, 8.0, false, false, false),
         };

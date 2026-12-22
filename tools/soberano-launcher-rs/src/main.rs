@@ -453,6 +453,11 @@ fn max_apps_for_layout(layout: LauncherLayout) -> usize {
 }
 
 fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Option<String>>>) {
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(
+            !soberano_theme_style::is_light_theme_active(),
+        );
+    }
     let layout = if opts.mode == Mode::Dmenu {
         LauncherLayout::Spotlight
     } else {

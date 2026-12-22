@@ -40,11 +40,49 @@ pub const LAUNCHER_SOUND_FILE: &str = "soberano_launcher_sound.txt";
 pub const LAUNCHER_EXT_DEFAULTS_FILE: &str = "soberano_launcher_ext_defaults.txt";
 
 /// Returns `true` when the currently applied theme uses Matugen light mode.
+///
+/// The cache marker written by `soberano-theme-rs` is authoritative; when it is
+/// missing (e.g. `~/.cache` was cleared), fall back to the luminance of the
+/// applied GTK palette so light themes keep light-adaptive surfaces.
 pub fn is_light_theme_active() -> bool {
-    fs::read_to_string(cache_dir().join(MATUGEN_LIGHT_FILE))
-        .ok()
-        .map(|s| s.trim().eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+    if let Ok(raw) = fs::read_to_string(cache_dir().join(MATUGEN_LIGHT_FILE)) {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("true") {
+            return true;
+        }
+        if trimmed.eq_ignore_ascii_case("false") {
+            return false;
+        }
+    }
+    let config_dir = env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".config"));
+    let css = match fs::read_to_string(config_dir.join("gtk-4.0/colors.css")) {
+        Ok(css) => css,
+        Err(_) => return false,
+    };
+    css_window_bg_is_light(&css).unwrap_or(false)
+}
+
+/// Parses `@define-color window_bg_color #rrggbb;` and classifies its perceived
+/// luminance using the same 0.45 threshold as the dashboard and cockpit.
+fn css_window_bg_is_light(css: &str) -> Option<bool> {
+    for line in css.lines() {
+        let rest = match line.trim().strip_prefix("@define-color window_bg_color ") {
+            Some(rest) => rest,
+            None => continue,
+        };
+        let hex = rest.trim().trim_end_matches(';');
+        let hex = match hex.strip_prefix('#') {
+            Some(hex) if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => hex,
+            _ => return None,
+        };
+        let channel = |start: usize| u8::from_str_radix(&hex[start..start + 2], 16).ok();
+        let (r, g, b) = (channel(0)?, channel(2)?, channel(4)?);
+        let luminance = (0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64) / 255.0;
+        return Some(luminance > 0.45);
+    }
+    None
 }
 
 /// Reads the active Soberano theme ID (`1..=23`) from `~/.cache/soberano_active_theme.txt`.
@@ -1218,12 +1256,25 @@ impl LauncherMaterial {
     }
 
     /// Morphs surface parameters and produces pure Matugen-tokenized material CSS
-    /// (zero hardcoded theme `#rrggbb` hex values).
+    /// (zero hardcoded theme `#rrggbb` hex values). Adapts automatically to the
+    /// active Matugen light/dark mode.
     pub fn apply_to_style(
+        self,
+        st: ThemeUiStyle,
+        shell_sel: &str,
+        card_sel: &str,
+    ) -> (ThemeUiStyle, String) {
+        self.apply_to_style_with_mode(st, shell_sel, card_sel, is_light_theme_active())
+    }
+
+    /// Explicit light/dark variant of [`Self::apply_to_style`] used by tests and
+    /// callers that already resolved the active color scheme.
+    pub fn apply_to_style_with_mode(
         self,
         mut st: ThemeUiStyle,
         shell_sel: &str,
         card_sel: &str,
+        is_light: bool,
     ) -> (ThemeUiStyle, String) {
         match self {
             Self::Glass => {
@@ -1341,17 +1392,35 @@ impl LauncherMaterial {
                 st.shell_bw = 1;
                 st.shell_radius = st.shell_radius.clamp(6, 14);
                 st.card_radius = st.card_radius.clamp(4, 10);
-                let css = format!(
-                    "{shell_sel} {{ \
-                        background-color: rgba(0, 0, 0, 0.97); \
-                        background-image: none; \
-                        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.92), 0 0 0 1px alpha(@accent_color, 0.45); \
-                    }}\n\
-                    {card_sel} {{ \
-                        background-color: rgba(12, 12, 14, 0.94); \
-                        border-color: alpha(@window_fg_color, 0.12); \
-                    }}"
-                );
+                let css = if is_light {
+                    // Pure-black OLED surfaces would leave dark `@window_fg_color`
+                    // text unreadable on a light Matugen palette; keep the crisp
+                    // high-contrast silhouette but derive every surface from the
+                    // active light tokens instead.
+                    format!(
+                        "{shell_sel} {{ \
+                            background-color: alpha(@window_bg_color, 0.99); \
+                            background-image: none; \
+                            box-shadow: 0 20px 54px rgba(0, 0, 0, 0.24), 0 0 0 1px alpha(@accent_color, 0.40); \
+                        }}\n\
+                        {card_sel} {{ \
+                            background-color: alpha(@card_bg_color, 0.94); \
+                            border-color: alpha(@window_fg_color, 0.14); \
+                        }}"
+                    )
+                } else {
+                    format!(
+                        "{shell_sel} {{ \
+                            background-color: rgba(0, 0, 0, 0.97); \
+                            background-image: none; \
+                            box-shadow: 0 24px 70px rgba(0, 0, 0, 0.92), 0 0 0 1px alpha(@accent_color, 0.45); \
+                        }}\n\
+                        {card_sel} {{ \
+                            background-color: rgba(12, 12, 14, 0.94); \
+                            border-color: alpha(@window_fg_color, 0.12); \
+                        }}"
+                    )
+                };
                 (st, css)
             }
         }
@@ -1641,9 +1710,54 @@ mod tests {
         for m in LAUNCHER_MATERIALS {
             assert!(m_slugs.insert(m.slug));
             assert_eq!(LauncherMaterial::from_slug(m.slug), Some(m.material));
-            let (_, css) = m.material.apply_to_style(base, ".launcher-shell", ".launcher-row");
-            assert!(!css.is_empty());
-            assert!(!css.contains('#'), "material {} leaked hex: {css}", m.slug);
+            for is_light in [false, true] {
+                let (_, css) = m.material.apply_to_style_with_mode(
+                    base,
+                    ".launcher-shell",
+                    ".launcher-row",
+                    is_light,
+                );
+                assert!(!css.is_empty());
+                assert!(
+                    !css.contains('#'),
+                    "material {} (light={is_light}) leaked hex: {css}",
+                    m.slug
+                );
+            }
         }
+    }
+
+    #[test]
+    fn oled_material_uses_light_tokens_in_light_mode_and_pitch_black_in_dark() {
+        let base = ThemeUiStyle::for_theme(1);
+        let (_, light_css) = LauncherMaterial::Oled.apply_to_style_with_mode(
+            base,
+            ".launcher-shell",
+            ".launcher-row",
+            true,
+        );
+        assert!(light_css.contains("@window_bg_color"));
+        assert!(light_css.contains("@card_bg_color"));
+        assert!(!light_css.contains("rgba(0, 0, 0, 0.97)"));
+        assert!(!light_css.contains("rgba(12, 12, 14"));
+
+        let (_, dark_css) = LauncherMaterial::Oled.apply_to_style_with_mode(
+            base,
+            ".launcher-shell",
+            ".launcher-row",
+            false,
+        );
+        assert!(dark_css.contains("rgba(0, 0, 0, 0.97)"));
+        assert!(dark_css.contains("rgba(12, 12, 14, 0.94)"));
+    }
+
+    #[test]
+    fn gtk_palette_fallback_classifies_light_and_dark_surfaces() {
+        let light = "@define-color window_bg_color #f5fafd;\n@define-color window_fg_color #171c1f;\n";
+        let dark = "@define-color window_bg_color #101418;\n@define-color window_fg_color #e2e6ea;\n";
+        assert_eq!(css_window_bg_is_light(light), Some(true));
+        assert_eq!(css_window_bg_is_light(dark), Some(false));
+        assert_eq!(css_window_bg_is_light("@define-color accent_color #005d76;\n"), None);
+        assert_eq!(css_window_bg_is_light("@define-color window_bg_color #zzzzzz;\n"), None);
     }
 }

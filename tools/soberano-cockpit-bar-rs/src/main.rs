@@ -51,6 +51,7 @@ struct CockpitTelemetry {
     temp_c: Option<f64>,
     accent: (f64, f64, f64),
     fg: (f64, f64, f64),
+    bg: (f64, f64, f64),
 }
 
 fn parse_rgb_hex(hex: &str) -> Option<(f64, f64, f64)> {
@@ -64,11 +65,12 @@ fn parse_rgb_hex(hex: &str) -> Option<(f64, f64, f64)> {
     Some((r, g, b))
 }
 
-fn read_cockpit_palette() -> ((f64, f64, f64), (f64, f64, f64)) {
+fn read_cockpit_palette() -> ((f64, f64, f64), (f64, f64, f64), (f64, f64, f64)) {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let p = PathBuf::from(home).join(".config/gtk-4.0/colors.css");
     let mut accent = (0.95, 0.28, 0.28);
     let mut fg = (0.91, 0.92, 0.95);
+    let mut bg = (0.06, 0.07, 0.10);
     if let Ok(txt) = fs::read_to_string(p) {
         for line in txt.lines() {
             if let Some(v) = line.strip_prefix("@define-color accent_color ") {
@@ -79,10 +81,14 @@ fn read_cockpit_palette() -> ((f64, f64, f64), (f64, f64, f64)) {
                 if let Some(c) = parse_rgb_hex(v.trim_end_matches(';')) {
                     fg = c;
                 }
+            } else if let Some(v) = line.strip_prefix("@define-color window_bg_color ") {
+                if let Some(c) = parse_rgb_hex(v.trim_end_matches(';')) {
+                    bg = c;
+                }
             }
         }
     }
-    (accent, fg)
+    (accent, fg, bg)
 }
 
 fn read_cpu_pair_sys() -> (u64, u64) {
@@ -143,8 +149,15 @@ fn draw_rog_wing(cr: &cairo::Context, width: i32, height: i32, st: &CockpitTelem
     let (fr, fg_c, fb) = st.fg;
     let ch = 12.0;
 
-    // Angled ROG trapezoid cockpit chassis
-    cr.set_source_rgba(0.06, 0.06, 0.09, 0.88);
+    // Angled ROG trapezoid cockpit chassis (derived from the active Matugen surface
+    // so dark `window_fg_color` text stays legible in light themes).
+    let (br, bg_c, bb) = st.bg;
+    cr.set_source_rgba(
+        (br * 0.94 + ar * 0.06).clamp(0.0, 1.0),
+        (bg_c * 0.94 + ag * 0.06).clamp(0.0, 1.0),
+        (bb * 0.94 + ab * 0.06).clamp(0.0, 1.0),
+        0.92,
+    );
     cr.move_to(ch, 1.0);
     cr.line_to(w - ch, 1.0);
     cr.line_to(w - 1.0, h - 1.0);
@@ -344,6 +357,11 @@ fn fetch_notifications() -> Vec<NotificationItem> {
 }
 
 fn build_ui(app: &Application) {
+    if let Some(settings) = gtk4::Settings::default() {
+        let (_, _, bg) = read_cockpit_palette();
+        let light = 0.299 * bg.0 + 0.587 * bg.1 + 0.114 * bg.2 > 0.45;
+        settings.set_gtk_application_prefer_dark_theme(!light);
+    }
     let window = gtk4::ApplicationWindow::builder()
         .application(app)
         .title("Soberano Cockpit Bottom Bar")
@@ -722,7 +740,7 @@ fn build_ui(app: &Application) {
     // CENTRO CAIRO (Telemetria Core ROG com medidores segmentados CPU/RAM/CORE)
     // -------------------------------------------------------------------------
     let prev_cpu = Rc::new(RefCell::new(read_cpu_pair_sys()));
-    let (accent0, fg0) = read_cockpit_palette();
+    let (accent0, fg0, bg0) = read_cockpit_palette();
     let (ram_g0, ram_p0) = read_ram_sys();
     let wing_state = Rc::new(RefCell::new(CockpitTelemetry {
         cpu_pct: 0.0,
@@ -731,6 +749,7 @@ fn build_ui(app: &Application) {
         temp_c: read_temp_sys(),
         accent: accent0,
         fg: fg0,
+        bg: bg0,
     }));
     let wing = DrawingArea::new();
     wing.set_content_width(430);
@@ -757,7 +776,7 @@ fn build_ui(app: &Application) {
             let cpu = if dt > 0 { ((dt.saturating_sub(di)) as f64 / dt as f64) * 100.0 } else { 0.0 };
             *pc.borrow_mut() = cur;
             let (rg, rp) = read_ram_sys();
-            let (acc, fgc) = read_cockpit_palette();
+            let (acc, fgc, bgc) = read_cockpit_palette();
             let cur_mtime = std::fs::metadata(&colors_watch).and_then(|m| m.modified()).ok();
             if cur_mtime != *last_mtime.borrow() {
                 *last_mtime.borrow_mut() = cur_mtime;
@@ -770,6 +789,7 @@ fn build_ui(app: &Application) {
             st.temp_c = read_temp_sys();
             st.accent = acc;
             st.fg = fgc;
+            st.bg = bgc;
             drop(st);
             da.queue_draw();
             ControlFlow::Continue

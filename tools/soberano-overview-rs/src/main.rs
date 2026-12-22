@@ -191,6 +191,11 @@ fn stylesheet(palette: &Palette) -> String {
         &palette.on_surface_variant,
     );
     let tooltip_r = st.pill_radius.min(12);
+    let (bg_r, bg_g, bg_b) = rgb(&palette.background);
+    let is_light = (0.299 * bg_r as f64 + 0.587 * bg_g as f64 + 0.114 * bg_b as f64) / 255.0 > 0.45;
+    // In light mode the same low alpha used on dark glass turns workspace numbers
+    // nearly invisible on pale cards; raise contrast while keeping the hierarchy.
+    let (ws_dim_alpha, ws_active_alpha) = if is_light { (0.58, 0.86) } else { (0.18, 0.45) };
     format!(
         r#"
 window {{ background: transparent; }}
@@ -266,8 +271,8 @@ tooltip label {{ font-size: 12px; }}
         surface_low_hover = mix(&palette.surface_low, &palette.on_surface_variant, 0.92),
         tile_border = rgba(&palette.outline_variant, 0.28),
         tile_border_hover = mix(&palette.surface, &palette.on_surface_variant, 0.90),
-        on_surface_dim = rgba(&palette.on_surface_variant, 0.18),
-        on_surface_active = rgba(&palette.on_surface_variant, 0.45),
+        on_surface_dim = rgba(&palette.on_surface_variant, ws_dim_alpha),
+        on_surface_active = rgba(&palette.on_surface_variant, ws_active_alpha),
         primary_soft = rgba(&palette.primary, 0.07),
         active_border = rgba(&palette.secondary, 0.85),
         scrim = rgba(&mix(&palette.surface, &palette.on_surface_variant, 0.90), 0.30),
@@ -1122,7 +1127,9 @@ fn capture_worker(jobs: mpsc::Receiver<CaptureJob>) {
 
 fn build_ui(app: &Application) {
     if let Some(settings) = gtk4::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(true);
+        settings.set_gtk_application_prefer_dark_theme(
+            !soberano_theme_style::is_light_theme_active(),
+        );
     }
     let palette = load_palette();
     let provider = CssProvider::new();

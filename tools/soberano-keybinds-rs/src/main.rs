@@ -665,7 +665,9 @@ fn create_key_combo_widget(keys: &[(&str, &str)]) -> GtkBox {
 
 fn build_ui(app: &Application, sock_path: PathBuf) {
     if let Some(settings) = gtk4::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(true);
+        settings.set_gtk_application_prefer_dark_theme(
+            !soberano_theme_style::is_light_theme_active(),
+        );
     }
     let provider = CssProvider::new();
     provider.load_from_string(&build_css());

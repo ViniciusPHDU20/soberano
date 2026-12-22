@@ -37,6 +37,9 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     let preset_id = read_active_preset_id();
     let meta = theme_meta(theme_id);
     let (colors_css, accent_hex, accent_rgb, fg_rgb) = load_matugen_colors();
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(!metrics::palette_is_light(&colors_css));
+    }
 
     let provider = CssProvider::new();
     provider.load_from_string(&build_css(meta, &colors_css));

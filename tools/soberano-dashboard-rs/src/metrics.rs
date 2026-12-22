@@ -132,6 +132,18 @@ fn extract_rgba_hex(line: &str) -> Option<String> {
 
 pub type MatugenColors = (String, String, (f64, f64, f64), (f64, f64, f64));
 
+/// Returns `true` when the resolved Matugen `window_bg_color` is a light surface.
+pub fn palette_is_light(colors_css: &str) -> bool {
+    colors_css
+        .lines()
+        .find_map(|line| {
+            let rest = line.trim().strip_prefix("@define-color window_bg_color ")?;
+            parse_hex_rgb(rest.trim().trim_end_matches(';'))
+        })
+        .map(|(r, g, b)| 0.299 * r + 0.587 * g + 0.114 * b > 0.45)
+        .unwrap_or(false)
+}
+
 pub fn load_matugen_colors() -> MatugenColors {
     let home = home_dir();
     let gtk_colors = Path::new(&home).join(".config/gtk-4.0/colors.css");
