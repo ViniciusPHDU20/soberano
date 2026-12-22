@@ -38,6 +38,24 @@ const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck";
 const GAMEMODE_STATE: &str = "/tmp/soberano_gamemode.state";
 const MAX_LOG_BYTES: u64 = 512 * 1024;
 
+/// Static root-owned whitelist of retired legacy desktop utility packages replaced by Soberano's
+/// native Rust suite. Display managers (SDDM/GDM/LightDM/Ly/tuigreet) are intentionally excluded
+/// so autonomous mode never changes the login manager without interactive user consent.
+pub const LEGACY_RETIRE_CANDIDATES: &[&str] = &[
+    "pavucontrol",
+    "hyprlock",
+    "swaylock",
+    "swaylock-effects",
+    "quickshell",
+    "fuzzel",
+    "gnome-calculator",
+    "grim",
+    "slurp",
+    "swappy",
+    "hyprpicker",
+    "hyprpolkitagent",
+];
+
 const LOCK_EX: i32 = 2;
 const LOCK_NB: i32 = 4;
 
@@ -65,6 +83,7 @@ pub struct LastRunInfo {
     pub reboot_recommended: bool,
     pub official_updated: usize,
     pub aur_pending: usize,
+    pub legacy_removed: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -286,13 +305,15 @@ pub fn render_last_run(info: &LastRunInfo) -> String {
          LAST_RUN_SUMMARY=\"{}\"\n\
          REBOOT_RECOMMENDED=\"{}\"\n\
          OFFICIAL_UPDATED=\"{}\"\n\
-         AUR_PENDING=\"{}\"\n",
+         AUR_PENDING=\"{}\"\n\
+         LEGACY_REMOVED=\"{}\"\n",
         info.epoch,
         sanitize_single_line(&info.status),
         sanitize_single_line(&info.summary),
         if info.reboot_recommended { "true" } else { "false" },
         info.official_updated,
         info.aur_pending,
+        sanitize_single_line(&info.legacy_removed.join(",")),
     )
 }
 
@@ -303,6 +324,7 @@ pub fn parse_last_run(raw: &str) -> Option<LastRunInfo> {
     let mut reboot_recommended = false;
     let mut official_updated = 0usize;
     let mut aur_pending = 0usize;
+    let mut legacy_removed = Vec::new();
 
     for line in raw.lines() {
         let clean = line.trim();
@@ -318,6 +340,13 @@ pub fn parse_last_run(raw: &str) -> Option<LastRunInfo> {
                 "REBOOT_RECOMMENDED" => reboot_recommended = val == "true",
                 "OFFICIAL_UPDATED" => official_updated = val.parse().unwrap_or(0),
                 "AUR_PENDING" => aur_pending = val.parse().unwrap_or(0),
+                "LEGACY_REMOVED" => {
+                    legacy_removed = val
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
                 _ => {}
             }
         }
@@ -332,6 +361,7 @@ pub fn parse_last_run(raw: &str) -> Option<LastRunInfo> {
         reboot_recommended,
         official_updated,
         aur_pending,
+        legacy_removed,
     })
 }
 
@@ -910,6 +940,220 @@ fn check_aur_pending_as_user(target_user: &str, uid: u32, home: &str) -> usize {
     0
 }
 
+/// Parses `LC_ALL=C pacman -Qi <pkg>` output and returns `true` only when the
+/// `Required By` line is present and equals `None` (no installed package depends on it).
+pub fn parse_pacman_qi_is_unneeded(qi_stdout: &str) -> bool {
+    for line in qi_stdout.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim() == "Required By" {
+                let val = v.trim();
+                return val.is_empty() || val == "None";
+            }
+        }
+    }
+    false
+}
+
+fn pacman_is_installed(pkg: &str) -> bool {
+    Command::new("/usr/bin/pacman")
+        .args(["-Qq", "--", pkg])
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn pacman_pkg_is_unneeded(pkg: &str) -> bool {
+    if !pacman_is_installed(pkg) {
+        return false;
+    }
+    let Ok(out) = Command::new("/usr/bin/pacman")
+        .args(["-Qi", "--", pkg])
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    out.status.success() && parse_pacman_qi_is_unneeded(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn run_user_health_probe(
+    target_user: &str,
+    uid: u32,
+    home: &str,
+    bin_rel: &str,
+    flag: &str,
+) -> bool {
+    let bin = format!("{home}/dotfiles/scripts/{bin_rel}");
+    if !Path::new(&bin).is_file() {
+        return false;
+    }
+    run_as_target_user(
+        target_user,
+        uid,
+        home,
+        "/usr/bin/timeout",
+        &["2", &bin, flag],
+    )
+    .map(|o| o.status.success())
+    .unwrap_or(false)
+}
+
+/// Verifies the native Rust replacement for `pkg` strictly as the unprivileged `target_user`
+/// (never executing `$HOME/dotfiles` binaries as root).
+fn replacement_healthy_as_user(target_user: &str, uid: u32, home: &str, pkg: &str) -> bool {
+    match pkg {
+        "pavucontrol" => {
+            let unit = PathBuf::from(home).join(".config/systemd/user/soberano-audiod.service");
+            unit.is_file()
+                && run_user_health_probe(target_user, uid, home, "soberano-audiod", "--help")
+                && run_user_health_probe(target_user, uid, home, "soberano-audiod-rs", "--help")
+        }
+        "hyprlock" | "swaylock" | "swaylock-effects" => {
+            run_user_health_probe(target_user, uid, home, "soberano-lock-rs", "--check")
+        }
+        "quickshell" => {
+            let qs_running = Command::new("/usr/bin/pgrep")
+                .args(["-x", "qs"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            !qs_running
+                && run_user_health_probe(target_user, uid, home, "soberano-overview-rs", "--help")
+        }
+        "fuzzel" | "gnome-calculator" => {
+            run_user_health_probe(target_user, uid, home, "soberano-launcher-rs", "--version")
+        }
+        "grim" | "slurp" | "swappy" | "hyprpicker" => {
+            run_user_health_probe(target_user, uid, home, "soberano-shot-rs", "--version")
+        }
+        "hyprpolkitagent" => {
+            let unit = PathBuf::from(home).join(".config/systemd/user/soberano-polkit.service");
+            unit.is_file()
+                && run_user_health_probe(target_user, uid, home, "soberano-polkitd", "--version")
+                && run_user_health_probe(target_user, uid, home, "soberano-polkit-rs", "--version")
+        }
+        _ => false,
+    }
+}
+
+fn find_eligible_legacy_packages(target_user: &str, uid: u32, home: &str) -> Vec<&'static str> {
+    let mut eligible = Vec::new();
+    for &pkg in LEGACY_RETIRE_CANDIDATES {
+        if pacman_pkg_is_unneeded(pkg) && replacement_healthy_as_user(target_user, uid, home, pkg) {
+            eligible.push(pkg);
+        }
+    }
+    eligible
+}
+
+fn retire_legacy_packages_auto(target_user: &str, uid: u32, home: &str) -> Vec<String> {
+    if Path::new(PACMAN_LOCK).exists() {
+        return Vec::new();
+    }
+    let eligible = find_eligible_legacy_packages(target_user, uid, home);
+    if eligible.is_empty() {
+        return Vec::new();
+    }
+
+    append_auto_log(&format!(
+        "legacy: aposentando pacote(s) substituído(s): {}",
+        eligible.join(", ")
+    ));
+
+    if eligible.contains(&"hyprpolkitagent") {
+        let _ = run_as_target_user(
+            target_user,
+            uid,
+            home,
+            "/usr/bin/systemctl",
+            &["--user", "disable", "--now", "hyprpolkitagent.service"],
+        );
+    }
+
+    let mut args = vec!["-Rns", "--noconfirm", "--"];
+    args.extend(eligible.iter().copied());
+    let batch_ok = match Command::new("/usr/bin/pacman")
+        .args(&args)
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(out) => {
+            for line in String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .chain(String::from_utf8_lossy(&out.stderr).lines())
+                .take(40)
+            {
+                if !line.trim().is_empty() {
+                    append_auto_log(&format!("legacy-pacman: {line}"));
+                }
+            }
+            out.status.success()
+        }
+        Err(e) => {
+            append_auto_log(&format!("legacy-pacman erro: {e}"));
+            false
+        }
+    };
+
+    if !batch_ok {
+        for &pkg in &eligible {
+            if !pacman_is_installed(pkg) {
+                continue;
+            }
+            if let Ok(out) = Command::new("/usr/bin/pacman")
+                .args(["-Rns", "--noconfirm", "--", pkg])
+                .env_clear()
+                .env("PATH", "/usr/sbin:/usr/bin")
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .output()
+            {
+                if !out.status.success() {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    append_auto_log(&format!("legacy-pacman fallback ({pkg}): {err}"));
+                }
+            }
+        }
+    }
+
+    let mut removed = Vec::new();
+    for &pkg in &eligible {
+        if !pacman_is_installed(pkg) {
+            removed.push(pkg.to_string());
+        }
+    }
+
+    if removed.iter().any(|p| p == "quickshell") {
+        let _ = run_as_target_user(
+            target_user,
+            uid,
+            home,
+            "/usr/bin/touch",
+            &[
+                &format!("{home}/.cache/soberano-quickshell-offered"),
+                &format!("{home}/.cache/soberano-quickshell-hinted"),
+            ],
+        );
+    }
+
+    removed
+}
+
 pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
     if !dry_run && !is_root() {
         return Err("--helper-run-auto exige root (disparado pelo soberano-sysup-auto.service).".to_string());
@@ -942,6 +1186,14 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
     let pacman_busy = Path::new(PACMAN_LOCK).exists();
 
     if dry_run {
+        let legacy_preview = if is_root() {
+            find_eligible_legacy_packages(&cfg.target_user, uid, &home)
+                .into_iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         println!("Soberano Autonomous Run (DRY-RUN)");
         println!("  target_user : {} (uid={}, home={})", cfg.target_user, uid, home);
         println!("  profile     : mode={} scope={} schedule={} time={}", cfg.mode.as_str(), cfg.scope.as_str(), cfg.schedule.as_str(), cfg.time);
@@ -949,6 +1201,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
         println!("  guard_game  : {}", gaming_reason.map(|r| format!("DEFER ({r})")).unwrap_or_else(|| "OK".to_string()));
         println!("  guard_net   : {}", if has_net { "OK" } else { "DEFER (offline)" });
         println!("  guard_lock  : {}", if pacman_busy { "DEFER (/var/lib/pacman/db.lck)" } else { "OK" });
+        println!("  legacy_rm   : {}", if legacy_preview.is_empty() { "nenhum".to_string() } else { legacy_preview.join(", ") });
         return Ok(());
     }
 
@@ -960,6 +1213,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             reboot_recommended: false,
             official_updated: 0,
             aur_pending: 0,
+            legacy_removed: Vec::new(),
         };
         append_auto_log(&info.summary);
         write_last_run_state(&info);
@@ -973,6 +1227,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             reboot_recommended: false,
             official_updated: 0,
             aur_pending: 0,
+            legacy_removed: Vec::new(),
         };
         append_auto_log(&info.summary);
         write_last_run_state(&info);
@@ -986,6 +1241,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             reboot_recommended: false,
             official_updated: 0,
             aur_pending: 0,
+            legacy_removed: Vec::new(),
         };
         append_auto_log(&info.summary);
         write_last_run_state(&info);
@@ -999,6 +1255,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             reboot_recommended: false,
             official_updated: 0,
             aur_pending: 0,
+            legacy_removed: Vec::new(),
         };
         append_auto_log(&info.summary);
         write_last_run_state(&info);
@@ -1046,6 +1303,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             reboot_recommended: false,
             official_updated: 0,
             aur_pending: 0,
+            legacy_removed: Vec::new(),
         };
         append_auto_log(&format!("ERRO: {summary}"));
         write_last_run_state(&info);
@@ -1090,6 +1348,10 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
         }
     }
 
+    // Step 2.5: Safely retire legacy desktop packages replaced by Soberano's native Rust suite
+    // (strict root-owned whitelist, Required By: None, unprivileged replacement health check)
+    let legacy_removed = retire_legacy_packages_auto(&cfg.target_user, uid, &home);
+
     // Step 3: Read-only AUR check as unprivileged TARGET_USER
     let aur_pending = check_aur_pending_as_user(&cfg.target_user, uid, &home);
 
@@ -1103,6 +1365,12 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
         parts.push("Soberano sincronizado".to_string());
     } else {
         parts.push("aviso ao sincronizar Soberano".to_string());
+    }
+    if !legacy_removed.is_empty() {
+        parts.push(format!(
+            "legados aposentados ({})",
+            legacy_removed.join(", ")
+        ));
     }
     if aur_pending > 0 {
         parts.push(format!("{aur_pending} AUR aguardando revisão"));
@@ -1118,12 +1386,13 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
         reboot_recommended,
         official_updated,
         aur_pending,
+        legacy_removed: legacy_removed.clone(),
     };
     append_auto_log(&format!("OK: {summary}"));
     write_last_run_state(&info);
 
     // Notify only when something meaningful happened (zero spam on quiet runs)
-    if official_updated > 0 || reboot_recommended || aur_pending > 0 {
+    if official_updated > 0 || reboot_recommended || aur_pending > 0 || !legacy_removed.is_empty() {
         let title = if reboot_recommended {
             "Soberano Autônomo: atualizado (reinicie quando puder)"
         } else {
@@ -1268,8 +1537,17 @@ pub fn print_auto_status() {
     }
     if let Some(lr) = &st.last_run {
         println!(
-            "  última exec. : [{}] {} (oficiais={}, aur={}, reboot={})",
-            lr.status, lr.summary, lr.official_updated, lr.aur_pending, lr.reboot_recommended
+            "  última exec. : [{}] {} (oficiais={}, aur={}, legados={}, reboot={})",
+            lr.status,
+            lr.summary,
+            lr.official_updated,
+            lr.aur_pending,
+            if lr.legacy_removed.is_empty() {
+                "0".to_string()
+            } else {
+                lr.legacy_removed.join(",")
+            },
+            lr.reboot_recommended
         );
     }
 }
@@ -1337,9 +1615,47 @@ mod tests {
             reboot_recommended: true,
             official_updated: 4,
             aur_pending: 2,
+            legacy_removed: vec!["fuzzel".to_string(), "hyprpolkitagent".to_string()],
         };
         let lr_str = render_last_run(&lr);
         assert_eq!(parse_last_run(&lr_str), Some(lr));
+
+        // Backward compatibility with older last-run.env files without LEGACY_REMOVED
+        let legacy_env = "LAST_RUN_EPOCH=\"1797865200\"\nLAST_RUN_STATUS=\"ok\"\nLAST_RUN_SUMMARY=\"em dia\"\nREBOOT_RECOMMENDED=\"false\"\nOFFICIAL_UPDATED=\"0\"\nAUR_PENDING=\"0\"\n";
+        let parsed_old = parse_last_run(legacy_env).unwrap();
+        assert!(parsed_old.legacy_removed.is_empty());
+    }
+
+    #[test]
+    fn pacman_qi_unneeded_and_legacy_whitelist_invariants() {
+        let qi_none = "Name            : fuzzel\nVersion         : 1.11.1-1\nRequired By     : None\nOptional For    : None\n";
+        let qi_needed = "Name            : slurp\nRequired By     : grimblast-git\nOptional For    : None\n";
+        let qi_missing = "Name            : broken\nVersion         : 1.0\n";
+        assert!(parse_pacman_qi_is_unneeded(qi_none));
+        assert!(!parse_pacman_qi_is_unneeded(qi_needed));
+        assert!(!parse_pacman_qi_is_unneeded(qi_missing));
+
+        assert_eq!(LEGACY_RETIRE_CANDIDATES.len(), 12);
+        for required_legacy in [
+            "pavucontrol",
+            "hyprlock",
+            "swaylock",
+            "swaylock-effects",
+            "quickshell",
+            "fuzzel",
+            "gnome-calculator",
+            "grim",
+            "slurp",
+            "swappy",
+            "hyprpicker",
+            "hyprpolkitagent",
+        ] {
+            assert!(LEGACY_RETIRE_CANDIDATES.contains(&required_legacy));
+        }
+        // Must never touch display managers or core system packages autonomously
+        for forbidden in ["sddm", "gdm", "lightdm", "ly", "greetd", "tuigreet", "hyprland", "wayle", "kitty", "pacman"] {
+            assert!(!LEGACY_RETIRE_CANDIDATES.contains(&forbidden));
+        }
     }
 
     #[test]

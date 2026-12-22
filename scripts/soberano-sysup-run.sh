@@ -3,7 +3,7 @@
 # Soberano System Updater & Multi-CPU Native Source Compiler
 # Supports choosing per-update between:
 #   - fast   : binary pacman -Syu + AUR + dotfiles
-#   - aur    : pacman -Syu + rebuild AUR packages & all 16 Rust tools for host CPU
+#   - aur    : pacman -Syu + rebuild AUR packages & all 24 Rust tools for host CPU
 #   - source : Gentoo-style makepkg native source compilation via pkgctl/ABS + AUR + Rust
 # ==============================================================================
 set -euo pipefail
@@ -329,12 +329,18 @@ if [ "$PROJECT_ONLY" = true ]; then
         exit 0
     fi
     info "[1/2] Sincronizando repositório Soberano e migrações..."
-    bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
+    SOBERANO_SKIP_LEGACY_PROMPT=1 bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
     if [ "$MODE" != "fast" ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
         info "[2/2] Recompilando toda a suíte Rust do Soberano nativamente para $CPU_ARCH..."
         bash "$DOTFILES_DIR/tools/build.sh" --force --clean --no-sudo || true
     else
         info "[2/2] Binários portáteis verificados (modo pré-compilado)."
+    fi
+    if [ -x "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" ]; then
+        _proj_legacy="$(bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --list 2>/dev/null | paste -sd, - || true)"
+        if [ -n "$_proj_legacy" ]; then
+            info "Pacotes legados elegíveis para remoção segura: ${_proj_legacy} (rode soberano-cleanup-legacy ou atualize com pacman)."
+        fi
     fi
     success "Projeto Soberano atualizado com sucesso!"
     exit 0
@@ -417,7 +423,7 @@ case "$MODE" in
             env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm || true
         fi
         info "[3/3] Sincronizando dotfiles Soberano..."
-        bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
+        SOBERANO_SKIP_LEGACY_PROMPT=1 bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
         ;;
     aur)
         info "[1/4] Atualizando pacotes oficiais (pacman -Syu)..."
@@ -429,7 +435,7 @@ case "$MODE" in
             info "[2/4] Nenhuma atualização AUR pendente."
         fi
         info "[3/4] Sincronizando dotfiles Soberano antes da compilação nativa..."
-        bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
+        SOBERANO_SKIP_LEGACY_PROMPT=1 bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
         info "[4/4] Compilando toda a suíte Rust local para $CPU_ARCH..."
         if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
             bash "$DOTFILES_DIR/tools/build.sh" --force --clean || true
@@ -475,7 +481,7 @@ case "$MODE" in
         fi
 
         info "[4/4] Sincronizando dotfiles e compilando suíte Rust Soberano nativamente..."
-        bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
+        SOBERANO_SKIP_LEGACY_PROMPT=1 bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
         if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
             bash "$DOTFILES_DIR/tools/build.sh" --force --clean || true
         fi
@@ -485,5 +491,14 @@ case "$MODE" in
         exit 1
         ;;
 esac
+
+if [ -x "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" ] \
+    && { { [ -t 0 ] && [ -t 1 ]; } || [ "${SOBERANO_CLEANUP_FORCE_TTY:-0}" = "1" ]; }; then
+    _legacy_ready="$(bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --list 2>/dev/null || true)"
+    if [ -n "$_legacy_ready" ]; then
+        info "Verificando pacotes legados substituídos pela suíte Rust Soberano..."
+        bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --only all || true
+    fi
+fi
 
 success "Atualização Soberano ($MODE) concluída com sucesso!"

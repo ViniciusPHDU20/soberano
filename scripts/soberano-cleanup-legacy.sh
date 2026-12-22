@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Soberano — aposentadoria segura de pacotes legados (pavucontrol, hyprlock, quickshell)
+# Soberano — aposentadoria segura dos 12 pacotes legados substituídos pela suíte Rust:
+#   pavucontrol, hyprlock, swaylock, swaylock-effects, quickshell, fuzzel,
+#   gnome-calculator, grim, slurp, swappy, hyprpicker, hyprpolkitagent
 # Só remove um pacote antigo quando:
 #   1. Ele está instalado e não é dependência de nenhum outro pacote (Required By = None).
 #   2. O substituto nativo em Rust do Soberano está instalado e verificado saudável.
 #
 # Uso:
-#   soberano-cleanup-legacy.sh [--list] [--yes] [--dry-run] [--only pavucontrol|hyprlock|quickshell|all]
+#   soberano-cleanup-legacy.sh [--list] [--yes] [--dry-run] [--only <pacote>|all]
 # ==============================================================================
 set -uo pipefail
 
@@ -26,7 +28,9 @@ while [ $# -gt 0 ]; do
             cat <<'EOF'
 soberano-cleanup-legacy — Remoção segura de legados substituídos pela suíte Rust Soberano
 Uso:
-  soberano-cleanup-legacy [--list] [--yes] [--dry-run] [--only pavucontrol|hyprlock|quickshell|all]
+  soberano-cleanup-legacy [--list] [--yes] [--dry-run] [--only <pacote>|all]
+Pacotes elegíveis: pavucontrol, hyprlock, swaylock, swaylock-effects, quickshell,
+                   fuzzel, gnome-calculator, grim, slurp, swappy, hyprpicker, hyprpolkitagent
 EOF
             exit 0
             ;;
@@ -91,6 +95,10 @@ replacement_ready() {
             [ -x "$DOTFILES_DIR/scripts/soberano-polkit-rs" ] || return 1
             WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$DOTFILES_DIR/scripts/soberano-polkitd" --version >/dev/null 2>&1 || return 1
             WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$DOTFILES_DIR/scripts/soberano-polkit-rs" --version >/dev/null 2>&1 || return 1
+            if command -v systemctl >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+                systemctl --user is-active --quiet soberano-polkit.service 2>/dev/null \
+                    || [ -f "$CONFIG_DIR/systemd/user/soberano-polkit.service" ] || return 1
+            fi
             return 0
             ;;
         *)
@@ -129,13 +137,44 @@ if [ "$DRY" = true ]; then
     exit 0
 fi
 
+mark_quickshell_dealt_if_present() {
+    local p
+    for p in "${READY_PKGS[@]}"; do
+        if [ "$p" = "quickshell" ]; then
+            local cdir="${XDG_CACHE_HOME:-$HOME/.cache}"
+            mkdir -p "$cdir" 2>/dev/null || true
+            : > "$cdir/soberano-quickshell-hinted" 2>/dev/null || true
+            : > "$cdir/soberano-quickshell-offered" 2>/dev/null || true
+            break
+        fi
+    done
+}
+
 if [ "$YES" != true ]; then
     printf 'Remover pacote(s) legado(s) substituídos pela suíte Soberano (%s)? [s/N] ' "${READY_PKGS[*]}" >&2
-    read -r answer
+    read -r answer || true
     case "${answer:-}" in
         s|S|y|Y) ;;
-        *) say "Mantido sem alterações."; exit 0 ;;
+        *) mark_quickshell_dealt_if_present; say "Mantido sem alterações."; exit 0 ;;
     esac
 fi
 
-sudo pacman -Rns --noconfirm "${READY_PKGS[@]}"
+mark_quickshell_dealt_if_present
+
+# Stop legacy polkit agent cleanly before retiring its package
+for _p in "${READY_PKGS[@]}"; do
+    if [ "$_p" = "hyprpolkitagent" ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
+        pkill -f /usr/lib/hyprpolkitagent/hyprpolkitagent >/dev/null 2>&1 || true
+    fi
+done
+
+if ! sudo pacman -Rns --noconfirm "${READY_PKGS[@]}"; then
+    rc=0
+    for _p in "${READY_PKGS[@]}"; do
+        if pacman -Qq "$_p" >/dev/null 2>&1; then
+            sudo pacman -Rns --noconfirm "$_p" || rc=1
+        fi
+    done
+    exit "$rc"
+fi

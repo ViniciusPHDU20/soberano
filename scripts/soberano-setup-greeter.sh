@@ -211,6 +211,7 @@ is_interactive_tty() {
 }
 
 offer_legacy_lock_cleanup() {
+    [ "${SOBERANO_SKIP_LEGACY_LOCK_PROMPT:-0}" = "1" ] && return 0
     [ ${#LEGACY_LOCKS[@]} -gt 0 ] || return 0
     [ "$NON_INTERACTIVE" = true ] && return 0
     is_interactive_tty || return 0

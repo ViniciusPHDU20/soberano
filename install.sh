@@ -1375,24 +1375,22 @@ if [ "$DRY_RUN" != true ] && [ ! -f "${CONFIG_DIR}/soberano/audio/scenes/default
     cp "$DOTFILES_DIR/tools/soberano-audiod-rs/scenes/default.toml" "${CONFIG_DIR}/soberano/audio/scenes/default.toml"
 fi
 
-# 10.1 Pacotes legados aposentados (Quickshell -> Overview, pavucontrol -> Soberano Audio, hyprlock -> Soberano Lock)
+# 10.1 Pacotes legados aposentados pela suíte nativa em Rust do Soberano
 if [ "$DRY_RUN" != true ] && command -v pacman >/dev/null 2>&1; then
-    if [ "$INTERACTIVE" = true ] && pacman -Qq quickshell >/dev/null 2>&1; then
-        info "O overview agora é nativo; o Quickshell não é mais necessário."
-        bash "$DOTFILES_DIR/scripts/soberano-cleanup-quickshell.sh" || true
-    fi
     if [ -x "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" ]; then
         if [ "$INTERACTIVE" = true ]; then
-            for _old_pkg in pavucontrol hyprlock; do
-                if pacman -Qq "$_old_pkg" >/dev/null 2>&1; then
-                    bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --only "$_old_pkg" || true
-                fi
-            done
+            _legacy_list="$(bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --list 2>/dev/null || true)"
+            if [ -n "$_legacy_list" ]; then
+                info "Pacotes legados substituídos pela suíte Rust do Soberano detectados."
+                bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --only all || true
+            fi
         else
-            # Em modo --auto, remove pavucontrol/hyprlock somente quando o substituto Rust foi validado
-            bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --only pavucontrol --yes >/dev/null 2>&1 || true
-            bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --only hyprlock --yes >/dev/null 2>&1 || true
+            # Em modo --auto, remove somente legados sem dependentes (Required By: None) cujo substituto Rust foi validado
+            bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --only all --yes >/dev/null 2>&1 || true
         fi
+    elif [ "$INTERACTIVE" = true ] && pacman -Qq quickshell >/dev/null 2>&1; then
+        info "O overview agora é nativo; o Quickshell não é mais necessário."
+        bash "$DOTFILES_DIR/scripts/soberano-cleanup-quickshell.sh" || true
     fi
 fi
 

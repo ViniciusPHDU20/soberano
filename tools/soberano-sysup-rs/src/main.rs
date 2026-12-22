@@ -878,7 +878,7 @@ fn launch_enable_auto_terminal(cfg: &SystemConf) {
         "printf '\\033[1;36m:: Ativando Modo Autônomo Soberano (1 única senha)\\033[0m\\n\
          • Instala helper root endurecido (/usr/local/libexec/soberano-sysup-helper)\\n\
          • Regra sudoers sem wildcards validada com visudo (/etc/sudoers.d/50-soberano-sysup)\\n\
-         • Timer systemd atualiza sistema oficial + Soberano sem pedir senha toda hora\\n\
+         • Timer systemd atualiza sistema oficial + Soberano e aposenta legados sem dependentes\\n\
          • Adia automaticamente durante jogos, tela cheia ou bateria; nunca reinicia sozinho\\n\
          • Você pode revogar tudo com 1 clique no painel a qualquer momento.\\n\\n'; \
          sudo \"{home}/dotfiles/scripts/soberano-sysup-rs\" --install-auto-helper \
@@ -935,7 +935,7 @@ fn run_cli() -> glib::ExitCode {
     }
     println!("Escolha a ação:");
     println!("  [1] Pré-compilado (pacman -Syu binário + AUR + Projeto Soberano)");
-    println!("  [2] Parcial / Híbrido (AUR + 19 ferramentas Rust compiladas para sua CPU)");
+    println!("  [2] Parcial / Híbrido (AUR + 24 ferramentas Rust compiladas para sua CPU)");
     println!("  [3] Compilação Máxima (Source ABS/PKGBUILD + AUR + Rust -march=native)");
     println!("  [4] Somente Projeto Soberano (sem pacman/sudo)");
     print!("Opção [padrão {}]: ", conf.mode.as_str());
@@ -1045,7 +1045,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     stats_row.append(&b_dot);
     shell.append(&stats_row);
 
-    // Optional Legacy Cleanup Banner (visible only when pavucontrol/hyprlock/quickshell are removable)
+    // Optional Legacy Cleanup Banner (visible whenever any of the 12 retired legacy packages are removable)
     let legacy_row = GtkBox::new(Orientation::Horizontal, 10);
     legacy_row.add_css_class("sysup-legacy");
     legacy_row.set_visible(false);
@@ -1086,7 +1086,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
         ),
         (
             UpdateMode::Aur,
-            "󱘗  Parcial / Híbrido (AUR + 19 Tools Rust)",
+            "󱘗  Parcial / Híbrido (AUR + 24 Tools Rust)",
             "5–15 min",
             "pacman -Syu + recompila AUR e toda a suíte Rust do Soberano nativamente na sua CPU.",
         ),

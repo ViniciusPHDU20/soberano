@@ -137,6 +137,49 @@ check_system_updates_notice() {
 
 # Quickshell aposentado: oferece a remoção uma vez. Com TTY pergunta no
 # terminal; vindo do botão da barra (sem TTY) abre uma janela para a pergunta;
+# Aposentadoria segura dos 12 pacotes legados substituídos pela suíte Rust.
+# - Em modo interativo (terminal): pergunta uma única vez ([s/N]) listando os elegíveis.
+# - Em modo --background / não interativo: não chama sudo; se o modo autônomo não estiver
+#   ativo (ele mesmo limpa logo em seguida), envia uma notificação única por conjunto detectado.
+offer_legacy_retirement() {
+    [ "${SOBERANO_SKIP_LEGACY_PROMPT:-0}" = "1" ] && return 0
+    command -v pacman >/dev/null 2>&1 || return 0
+    local script="$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh"
+    if [ ! -x "$script" ]; then
+        offer_quickshell_retirement
+        return 0
+    fi
+
+    local legacy_list
+    legacy_list="$(bash "$script" --list 2>/dev/null || true)"
+    local stamp="$STATE_DIR/legacy-cleanup-noticed"
+    if [ -z "$legacy_list" ]; then
+        rm -f "$stamp" 2>/dev/null || true
+        return 0
+    fi
+
+    if [ "$BACKGROUND" != true ] && { [ "$IS_TTY" = true ] || [ "${SOBERANO_CLEANUP_FORCE_TTY:-0}" = "1" ]; }; then
+        bash "$script" --only all || true
+        return 0
+    fi
+
+    # Quando o Modo Autônomo está ativo, o helper root remove os legados no passo seguinte.
+    if [ -x /usr/local/libexec/soberano-sysup-helper ] && [ -f /etc/soberano/sysup-auto.conf ]; then
+        return 0
+    fi
+
+    local sig prev_sig=""
+    sig="$(printf '%s\n' "$legacy_list" | sort | paste -sd, -)"
+    [ -f "$stamp" ] && prev_sig="$(cat "$stamp" 2>/dev/null || true)"
+    if [ "$sig" != "$prev_sig" ]; then
+        mkdir -p "$STATE_DIR" 2>/dev/null || true
+        printf '%s\n' "$sig" > "$stamp" 2>/dev/null || true
+        notify "Pacotes Legados Removíveis" \
+            "Substituídos pela suíte Rust Soberano: ${sig}. Abra Alt + U (Remover Legados) ou rode soberano-cleanup-legacy." \
+            "low"
+    fi
+}
+
 # no timer (--background) fica só o aviso do launcher.
 offer_quickshell_retirement() {
     local marker="${XDG_CACHE_HOME:-$HOME/.cache}/soberano-quickshell-offered"
@@ -625,7 +668,7 @@ if [ "$RESUME" = false ]; then
             "$DOTFILES_DIR/scripts/soberano-theme-rs" store upgrade --quiet 2>/dev/null || true
         fi
         run_migrations
-        offer_quickshell_retirement
+        offer_legacy_retirement
         check_power_helper_notice
         check_system_updates_notice
         log_event "up-to-date (${SHORT_LOCAL})"
@@ -1111,10 +1154,10 @@ post_pull() {
     fi
 
     run_migrations
-    offer_quickshell_retirement
+    offer_legacy_retirement
     if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
         if [ -t 0 ] && [ -t 1 ]; then
-            bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --interactive-migrate || true
+            SOBERANO_SKIP_LEGACY_LOCK_PROMPT=1 bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --interactive-migrate || true
         elif ! bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --check 2>/dev/null; then
             local greeter_notice_stamp="$STATE_DIR/greeter-migrate-noticed"
             if [ ! -f "$greeter_notice_stamp" ]; then
