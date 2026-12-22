@@ -29,10 +29,12 @@ MVP funcional (monitor único ou múltiplos, saída lógica):
   `matugen-colors.json`, `soberano_livewallpaper.state`, `soberano_wallpaper.txt`, `soberano_active_font.txt`
 - overrides por tema externo em `<tema>/lock.toml` (camada entre preset do tema e config do usuário, sem permitir sobrescrever `[auth]` ou `[profile]`)
 
-Integrado ao repo: `tools/build.sh` (`ALL_CRATES` + pacotes `pam`/`pkgconf` + symlink
-`soberano-lock`), bind `Super+L` / `Ctrl+Alt+L` em `config/hypr/config/binds.lua`,
+Integrado ao repo: `tools/build.sh` (`ALL_CRATES` + pacotes `pam`/`pkgconf` + symlinks
+`soberano-lock` e `soberano-greeter`), bind `Super+L` / `Ctrl+Alt+L` em `config/hypr/config/binds.lua`,
 botão de lock do Wayle (`config/wayle/config.toml`), `install.sh` (pacote `pam` no lugar
-do `hyprlock`, `/etc/pam.d/soberano-lock` e config inicial com `service = "soberano-lock"`).
+do `hyprlock`, `/etc/pam.d/soberano-lock`, config inicial com `service = "soberano-lock"`,
+e modo **Greeter `greetd`** via `--greeter` / `/usr/local/bin/soberano-greeter` sobre `wlr-layer-shell`
+reutilizando o mesmo motor 60 FPS WGSL + cache sincronizado em `/var/cache/soberano-greeter`).
 
 Ainda fora do MVP (roadmap abaixo): decode de vídeo in-process (`ffmpeg-next`/VAAPI),
 efeitos por tema (scanlines/partículas do qylock), avatar, shaders GLSL do pipeline

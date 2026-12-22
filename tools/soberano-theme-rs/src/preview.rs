@@ -1769,6 +1769,398 @@ pub fn draw_lock_preview(cr: &Context, w: f64, h: f64, style: &str, pal: Preview
     }
 }
 
+/// Renders a live Cairo miniature desktop preview for each Launcher layout + surface material.
+pub fn draw_launcher_preview(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    layout_key: &str,
+    material_key: &str,
+    pal: PreviewPalette,
+) {
+    draw_backdrop(cr, w, h, pal);
+    // Subtle desktop wallpaper + dimmed scrim behind the menu
+    pal.window_bg.set_rgba(cr, 0.36);
+    cr.rectangle(0.0, 0.0, w, h);
+    let _ = cr.fill();
+
+    // Material visual properties applied live to every miniature
+    let (surf_rgb, surf_alpha, border_rgb, border_alpha, border_w, radius, draw_grid, draw_glow, draw_paper) =
+        match material_key {
+            "glass" => (pal.window_bg, 0.72, pal.window_fg, 0.36, 1.0, 10.0, false, false, false),
+            "matte" => (pal.window_bg, 0.96, pal.window_fg, 0.24, 1.0, 7.0, false, false, false),
+            "brutalist" => (pal.window_bg, 0.96, pal.accent, 0.94, 1.8, 0.0, true, false, false),
+            "neon" => (pal.window_bg, 0.88, pal.accent, 0.96, 1.6, 7.0, false, true, false),
+            "paper" => (pal.card_bg.mix(pal.window_fg, 0.08), 0.97, pal.window_fg, 0.28, 1.0, 3.0, false, false, true),
+            "oled" => (Rgb::new(0.0, 0.0, 0.0), 0.98, pal.accent, 0.78, 1.2, 6.0, false, false, false),
+            _ => (pal.card_bg.mix(pal.window_bg, 0.45), 0.92, pal.accent, 0.55, 1.2, 8.0, false, false, false),
+        };
+
+    let draw_shell_box = |cr: &Context, x: f64, y: f64, sw: f64, sh: f64, r_override: Option<f64>| {
+        let r = r_override.unwrap_or(radius);
+        if draw_glow {
+            pal.accent.set_rgba(cr, 0.22);
+            rounded_rect(cr, x - 3.0, y - 3.0, sw + 6.0, sh + 6.0, r + 2.0);
+            let _ = cr.fill();
+        }
+        surf_rgb.set_rgba(cr, surf_alpha);
+        rounded_rect(cr, x, y, sw, sh, r);
+        let _ = cr.fill();
+
+        if draw_grid {
+            let _ = cr.save();
+            rounded_rect(cr, x, y, sw, sh, r);
+            cr.clip();
+            pal.accent.set_rgba(cr, 0.14);
+            cr.set_line_width(0.6);
+            let mut gx = x + 10.0;
+            while gx < x + sw {
+                cr.move_to(gx, y);
+                cr.line_to(gx, y + sh);
+                gx += 10.0;
+            }
+            let mut gy = y + 10.0;
+            while gy < y + sh {
+                cr.move_to(x, gy);
+                cr.line_to(x + sw, gy);
+                gy += 10.0;
+            }
+            let _ = cr.stroke();
+            let _ = cr.restore();
+        }
+        if draw_paper {
+            let _ = cr.save();
+            rounded_rect(cr, x, y, sw, sh, r);
+            cr.clip();
+            pal.window_fg.set_rgba(cr, 0.08);
+            cr.set_line_width(0.6);
+            let mut gy = y + 9.0;
+            while gy < y + sh {
+                cr.move_to(x, gy);
+                cr.line_to(x + sw, gy);
+                gy += 9.0;
+            }
+            let _ = cr.stroke();
+            let _ = cr.restore();
+        }
+
+        border_rgb.set_rgba(cr, border_alpha);
+        cr.set_line_width(border_w);
+        rounded_rect(cr, x + 0.5, y + 0.5, sw - 1.0, sh - 1.0, r);
+        let _ = cr.stroke();
+    };
+
+    let draw_search = |cr: &Context, x: f64, y: f64, sw: f64, sh: f64, pill: bool| {
+        let r = if pill { sh * 0.5 } else { radius.min(5.0) };
+        pal.card_bg.set_rgba(cr, 0.90);
+        rounded_rect(cr, x, y, sw, sh, r);
+        let _ = cr.fill();
+        pal.accent.set_rgba(cr, 0.72);
+        cr.set_line_width(0.9);
+        rounded_rect(cr, x + 0.4, y + 0.4, sw - 0.8, sh - 0.8, r);
+        let _ = cr.stroke();
+        // Prompt dot + text bar
+        pal.accent.set_rgba(cr, 0.95);
+        cr.arc(x + 6.0, y + sh * 0.5, 2.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+        pal.window_fg.set_rgba(cr, 0.65);
+        rounded_rect(cr, x + 11.0, y + sh * 0.5 - 1.5, sw * 0.38, 3.0, 1.5);
+        let _ = cr.fill();
+    };
+
+    match layout_key {
+        "auto" => {
+            // Adaptive multi-silhouette emblem: Spotlight card + sync orbit + mini tiles
+            draw_shell_box(cr, w * 0.17, h * 0.14, w * 0.66, h * 0.72, None);
+            draw_search(cr, w * 0.22, h * 0.21, w * 0.56, 12.0, false);
+            for i in 0..3 {
+                let ry = h * 0.37 + i as f64 * 16.0;
+                let sel = i == 0;
+                if sel {
+                    pal.accent.set_rgba(cr, 0.28);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.62);
+                }
+                rounded_rect(cr, w * 0.22, ry, w * 0.56, 12.0, radius.min(4.0));
+                let _ = cr.fill();
+                pal.accent.set_rgba(cr, if sel { 0.95 } else { 0.48 });
+                rounded_rect(cr, w * 0.24, ry + 3.0, 6.0, 6.0, 2.0);
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, if sel { 0.90 } else { 0.55 });
+                rounded_rect(cr, w * 0.29, ry + 4.5, w * 0.26, 3.0, 1.5);
+                let _ = cr.fill();
+            }
+            // Corner sync ring badge
+            pal.accent.set_rgba(cr, 0.92);
+            cr.set_line_width(1.8);
+            cr.arc(w * 0.77, h * 0.22, 7.0, 0.2, 4.9);
+            let _ = cr.stroke();
+            cr.arc(w * 0.77, h * 0.22, 2.2, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
+        "gnome-grid" => {
+            // Fullscreen scrim + centered search capsule + 6x3 icon grid
+            surf_rgb.set_rgba(cr, (surf_alpha * 0.82).min(0.92));
+            cr.rectangle(0.0, 0.0, w, h);
+            let _ = cr.fill();
+            draw_search(cr, w * 0.26, 11.0, w * 0.48, 12.0, true);
+            let cols = 6;
+            let rows = 3;
+            let gx0 = 26.0;
+            let gy0 = 32.0;
+            let cw = (w - 52.0 - (cols - 1) as f64 * 8.0) / cols as f64;
+            let ch = (h - 46.0 - (rows - 1) as f64 * 8.0) / rows as f64;
+            for r in 0..rows {
+                for c in 0..cols {
+                    let x = gx0 + c as f64 * (cw + 8.0);
+                    let y = gy0 + r as f64 * (ch + 8.0);
+                    let active = r == 0 && c == 1;
+                    if active {
+                        pal.accent.set_rgba(cr, 0.30);
+                    } else {
+                        pal.card_bg.set_rgba(cr, 0.52);
+                    }
+                    rounded_rect(cr, x, y, cw, ch, radius.min(6.0));
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, if active { 0.95 } else { 0.58 });
+                    rounded_rect(cr, x + cw * 0.28, y + 4.0, cw * 0.44, cw * 0.44, 4.0);
+                    let _ = cr.fill();
+                    pal.window_fg.set_rgba(cr, 0.55);
+                    rounded_rect(cr, x + 5.0, y + ch - 5.0, cw - 10.0, 2.2, 1.0);
+                    let _ = cr.fill();
+                }
+            }
+        }
+        "start-tray" => {
+            // Bottom-left Kickoff menu with left vertical sidebar + 2-column grid right
+            let sx = 12.0;
+            let sy = 16.0;
+            let sw = w * 0.66;
+            let sh = h - 24.0;
+            draw_shell_box(cr, sx, sy, sw, sh, None);
+            // Sidebar
+            let sbw = sw * 0.28;
+            pal.card_bg.set_rgba(cr, 0.72);
+            rounded_rect(cr, sx + 1.0, sy + 1.0, sbw, sh - 2.0, radius.min(5.0));
+            let _ = cr.fill();
+            for i in 0..4 {
+                let by = sy + 10.0 + i as f64 * 12.0;
+                if i == 0 {
+                    pal.accent.set_rgba(cr, 0.36);
+                } else {
+                    pal.window_fg.set_rgba(cr, 0.14);
+                }
+                rounded_rect(cr, sx + 5.0, by, sbw - 10.0, 8.0, 3.0);
+                let _ = cr.fill();
+            }
+            // Power icons at bottom of sidebar
+            pal.accent.set_rgba(cr, 0.85);
+            rounded_rect(cr, sx + 6.0, sy + sh - 13.0, sbw - 12.0, 7.0, 2.5);
+            let _ = cr.fill();
+            // Right pane search + 2x3 tiles
+            let rx = sx + sbw + 7.0;
+            let rw = sw - sbw - 14.0;
+            draw_search(cr, rx, sy + 8.0, rw, 10.0, false);
+            let tw = (rw - 6.0) * 0.5;
+            for r in 0..3 {
+                for c in 0..2 {
+                    let tx = rx + c as f64 * (tw + 6.0);
+                    let ty = sy + 24.0 + r as f64 * 18.0;
+                    if r == 0 && c == 0 {
+                        pal.accent.set_rgba(cr, 0.28);
+                    } else {
+                        pal.card_bg.set_rgba(cr, 0.58);
+                    }
+                    rounded_rect(cr, tx, ty, tw, 14.0, radius.min(4.0));
+                    let _ = cr.fill();
+                }
+            }
+        }
+        "android-drawer" => {
+            // Bottom sheet anchored at bottom edge, drag handle top, 5x2 icon grid, search at bottom
+            let sw = w * 0.76;
+            let sh = h * 0.72;
+            let sx = (w - sw) * 0.5;
+            let sy = h - sh;
+            draw_shell_box(cr, sx, sy, sw, sh + 8.0, Some(radius.max(12.0)));
+            // Drag handle
+            pal.window_fg.set_rgba(cr, 0.45);
+            rounded_rect(cr, w * 0.5 - 14.0, sy + 5.0, 28.0, 2.6, 1.3);
+            let _ = cr.fill();
+            // 5x2 grid
+            let cols = 5;
+            let gx0 = sx + 12.0;
+            let gw = (sw - 24.0 - (cols - 1) as f64 * 6.0) / cols as f64;
+            for r in 0..2 {
+                for c in 0..cols {
+                    let x = gx0 + c as f64 * (gw + 6.0);
+                    let y = sy + 13.0 + r as f64 * 24.0;
+                    let active = r == 0 && c == 0;
+                    if active {
+                        pal.accent.set_rgba(cr, 0.30);
+                    } else {
+                        pal.card_bg.set_rgba(cr, 0.56);
+                    }
+                    rounded_rect(cr, x, y, gw, 20.0, radius.min(6.0));
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, if active { 0.95 } else { 0.62 });
+                    cr.arc(x + gw * 0.5, y + 8.0, 4.2, 0.0, std::f64::consts::TAU);
+                    let _ = cr.fill();
+                }
+            }
+            // Bottom search bar
+            draw_search(cr, sx + 14.0, h - 18.0, sw - 28.0, 11.0, true);
+        }
+        "split-inspector" => {
+            // Wide centered 2-column card: list on left + big inspector pane on right
+            let sw = w * 0.80;
+            let sh = h * 0.76;
+            let sx = (w - sw) * 0.5;
+            let sy = (h - sh) * 0.5;
+            draw_shell_box(cr, sx, sy, sw, sh, None);
+            draw_search(cr, sx + 9.0, sy + 8.0, sw - 18.0, 11.0, false);
+            let lw = (sw - 24.0) * 0.56;
+            for i in 0..4 {
+                let ry = sy + 25.0 + i as f64 * 16.0;
+                if i == 0 {
+                    pal.accent.set_rgba(cr, 0.30);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.54);
+                }
+                rounded_rect(cr, sx + 9.0, ry, lw, 12.0, radius.min(4.0));
+                let _ = cr.fill();
+            }
+            // Right inspector card
+            let ix = sx + 15.0 + lw;
+            let iw = sw - 24.0 - lw;
+            pal.card_bg.set_rgba(cr, 0.72);
+            rounded_rect(cr, ix, sy + 25.0, iw, sh - 34.0, radius.min(6.0));
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.88);
+            rounded_rect(cr, ix + iw * 0.5 - 10.0, sy + 32.0, 20.0, 20.0, 5.0);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.75);
+            rounded_rect(cr, ix + 10.0, sy + 57.0, iw - 20.0, 3.5, 1.5);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.42);
+            rounded_rect(cr, ix + 14.0, sy + 64.0, iw - 28.0, 2.5, 1.0);
+            let _ = cr.fill();
+            // CTA button
+            pal.accent.set_rgba(cr, 0.90);
+            rounded_rect(cr, ix + 8.0, sy + sh - 22.0, iw - 16.0, 9.0, radius.min(4.0));
+            let _ = cr.fill();
+        }
+        "dock-rail" => {
+            // Full-height left vertical command rail
+            let sw = w * 0.36;
+            draw_shell_box(cr, 0.0, 0.0, sw, h, Some(0.0));
+            draw_search(cr, 7.0, 10.0, sw - 14.0, 11.0, false);
+            for i in 0..6 {
+                let ry = 28.0 + i as f64 * 16.0;
+                if i == 0 {
+                    pal.accent.set_rgba(cr, 0.30);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.56);
+                }
+                rounded_rect(cr, 7.0, ry, sw - 14.0, 12.0, radius.min(4.0));
+                let _ = cr.fill();
+                pal.accent.set_rgba(cr, if i == 0 { 0.95 } else { 0.50 });
+                rounded_rect(cr, 11.0, ry + 3.0, 6.0, 6.0, 2.0);
+                let _ = cr.fill();
+            }
+        }
+        "command-bar" => {
+            // Sleek full-width top bar strip with horizontal pill results
+            let sh = 46.0;
+            draw_shell_box(cr, 0.0, 0.0, w, sh, Some(0.0));
+            draw_search(cr, 10.0, 7.0, w * 0.52, 12.0, false);
+            // Mode pills on right of search
+            for i in 0..3 {
+                let px = w * 0.65 + i as f64 * 27.0;
+                pal.accent.set_rgba(cr, if i == 0 { 0.35 } else { 0.16 });
+                rounded_rect(cr, px, 8.0, 23.0, 10.0, 5.0);
+                let _ = cr.fill();
+            }
+            // Horizontal candidate chips
+            for i in 0..5 {
+                let cx = 10.0 + i as f64 * 49.0;
+                if i == 0 {
+                    pal.accent.set_rgba(cr, 0.34);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.65);
+                }
+                rounded_rect(cr, cx, 26.0, 44.0, 12.0, 6.0);
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, if i == 0 { 0.95 } else { 0.55 });
+                rounded_rect(cr, cx + 6.0, 30.5, 28.0, 3.0, 1.5);
+                let _ = cr.fill();
+            }
+        }
+        "bento-deck" => {
+            // Wide centered Bento card with 4 hero frecency pills on top + 2-column Bento grid below
+            let sw = w * 0.78;
+            let sh = h * 0.80;
+            let sx = (w - sw) * 0.5;
+            let sy = (h - sh) * 0.5;
+            draw_shell_box(cr, sx, sy, sw, sh, None);
+            draw_search(cr, sx + 9.0, sy + 7.0, sw - 18.0, 10.0, false);
+            // 4 hero frecency cards
+            let hw = (sw - 18.0 - 15.0) / 4.0;
+            for c in 0..4 {
+                let hx = sx + 9.0 + c as f64 * (hw + 5.0);
+                pal.accent.set_rgba(cr, if c == 0 { 0.32 } else { 0.16 });
+                rounded_rect(cr, hx, sy + 22.0, hw, 15.0, radius.min(5.0));
+                let _ = cr.fill();
+                pal.accent.set_rgba(cr, 0.92);
+                rounded_rect(cr, hx + 4.0, sy + 25.5, 8.0, 8.0, 2.5);
+                let _ = cr.fill();
+            }
+            // 2-column modular Bento grid
+            let bw = (sw - 24.0) * 0.5;
+            for r in 0..3 {
+                for c in 0..2 {
+                    let bx = sx + 9.0 + c as f64 * (bw + 6.0);
+                    let by = sy + 43.0 + r as f64 * 18.0;
+                    if r == 0 && c == 0 {
+                        pal.accent.set_rgba(cr, 0.28);
+                    } else {
+                        pal.card_bg.set_rgba(cr, 0.58);
+                    }
+                    rounded_rect(cr, bx, by, bw, 14.0, radius.min(5.0));
+                    let _ = cr.fill();
+                }
+            }
+        }
+        _ => {
+            // "spotlight": crisp centered list card
+            let sw = w * 0.62;
+            let sh = h * 0.74;
+            let sx = (w - sw) * 0.5;
+            let sy = (h - sh) * 0.5;
+            draw_shell_box(cr, sx, sy, sw, sh, None);
+            draw_search(cr, sx + 10.0, sy + 9.0, sw - 20.0, 11.0, false);
+            // 4 rows
+            for i in 0..4 {
+                let ry = sy + 26.0 + i as f64 * 15.0;
+                let sel = i == 0;
+                if sel {
+                    pal.accent.set_rgba(cr, 0.30);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.56);
+                }
+                rounded_rect(cr, sx + 10.0, ry, sw - 20.0, 11.5, radius.min(4.0));
+                let _ = cr.fill();
+                pal.accent.set_rgba(cr, if sel { 0.96 } else { 0.52 });
+                rounded_rect(cr, sx + 14.0, ry + 2.7, 6.0, 6.0, 2.0);
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, if sel { 0.92 } else { 0.55 });
+                rounded_rect(cr, sx + 24.0, ry + 4.2, sw * 0.36, 3.0, 1.5);
+                let _ = cr.fill();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1861,6 +2253,48 @@ mod tests {
                 assert!(
                     pct >= 2.5,
                     "Lock miniatures '{si}' and '{sj}' look too similar ({pct:.2}% pixel delta)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn all_launcher_layout_previews_render_distinct_non_blank() {
+        let pal = PreviewPalette::default();
+        let mut rendered: Vec<(&str, Vec<u8>)> = Vec::new();
+        for lm in soberano_theme_style::LAUNCHER_LAYOUTS {
+            let surface = ImageSurface::create(Format::ARgb32, 264, 132).expect("surface");
+            {
+                let cr = Context::new(&surface).expect("context");
+                draw_launcher_preview(&cr, 264.0, 132.0, lm.slug, "auto", pal);
+            }
+            let bytes = surface.take_data().expect("surface bytes").to_vec();
+            assert!(
+                bytes.iter().any(|&b| b != 0),
+                "Launcher preview {} produced blank image",
+                lm.slug
+            );
+            rendered.push((lm.slug, bytes));
+        }
+        assert_eq!(rendered.len(), 8);
+        let total_px = 264 * 132;
+        for i in 0..rendered.len() {
+            for j in (i + 1)..rendered.len() {
+                let (si, bi) = &rendered[i];
+                let (sj, bj) = &rendered[j];
+                let mut diff_px = 0usize;
+                for k in (0..bi.len()).step_by(4) {
+                    let delta = (bi[k] as i32 - bj[k] as i32).abs()
+                        + (bi[k + 1] as i32 - bj[k + 1] as i32).abs()
+                        + (bi[k + 2] as i32 - bj[k + 2] as i32).abs();
+                    if delta > 10 {
+                        diff_px += 1;
+                    }
+                }
+                let pct = diff_px as f64 * 100.0 / total_px as f64;
+                assert!(
+                    pct >= 2.0,
+                    "Launcher miniatures '{si}' and '{sj}' look too similar ({pct:.2}% pixel delta)"
                 );
             }
         }

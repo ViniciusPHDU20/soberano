@@ -1,0 +1,23 @@
+[package]
+name = "soberano-shot-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Soberano Shot — native Wayland Screenshot, Color Picker Loupe, Vector Annotation Editor & Floating Pin in Rust + GTK4"
+license = "MIT"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_12"] }
+gtk4-layer-shell = "0.8"
+glib = "0.22"
+serde_json = "1"
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+soberano-theme-style = { path = "../soberano-theme-style" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

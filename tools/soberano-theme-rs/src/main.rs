@@ -33,6 +33,8 @@ fn print_help() {
            soberano-theme-rs <1..23 | nome | ext:slug> Aplica um tema oficial ou instalado da Loja\n\
            soberano-theme-rs preset                Abre o Soberano Studio (aba Barras Wayle)\n\
            soberano-theme-rs preset <1..26 | nome> Aplica um dos 26 presets de barra Wayle\n\
+           soberano-theme-rs menu                  Abre o Soberano Studio (aba Menu · 8 layouts)\n\
+           soberano-theme-rs menu <auto|layout> [auto|material] Define layout e material do launcher\n\
            soberano-theme-rs lock                  Abre o Soberano Studio (aba Bloqueio · 23)\n\
            soberano-theme-rs lock <auto|1..23|slug> Define o tema exclusivo da tela de bloqueio\n\
            soberano-theme-rs store                 Abre o Soberano Studio (aba Loja GitHub)\n\
@@ -305,12 +307,41 @@ fn main() {
                 }
                 return;
             }
+            "menu" | "--menu" | "launcher" | "--launcher" => {
+                if let Some(sel) = args.get(1) {
+                    if let Err(e) = soberano_theme_style::write_launcher_layout_setting(sel) {
+                        eprintln!("Erro ao salvar layout do menu: {e}");
+                        process::exit(1);
+                    }
+                    if let Some(mat) = args.get(2) {
+                        if let Err(e) = soberano_theme_style::write_launcher_material_setting(mat) {
+                            eprintln!("Erro ao salvar material do menu: {e}");
+                            process::exit(1);
+                        }
+                    }
+                    let cur_l = soberano_theme_style::read_launcher_layout_setting();
+                    let cur_m = soberano_theme_style::read_launcher_material_setting();
+                    println!("✓ Menu configurado: layout='{cur_l}' material='{cur_m}'");
+                } else if has_wayland() {
+                    let code = launch_picker(PickerTab::Menu);
+                    process::exit(code.into());
+                } else {
+                    let cur_l = soberano_theme_style::read_launcher_layout_setting();
+                    let cur_m = soberano_theme_style::read_launcher_material_setting();
+                    println!("Menu atual: layout='{cur_l}' material='{cur_m}'");
+                    for lm in soberano_theme_style::LAUNCHER_LAYOUTS {
+                        println!("  {:<16} — {:<16} {}", lm.slug, lm.title, lm.summary);
+                    }
+                }
+                return;
+            }
             "lock" | "--lock" | "bloqueio" => {
                 if let Some(sel) = args.get(1) {
                     let mut cfg = load_lock_settings();
                     cfg.theme = normalize_lock_theme_value(sel);
                     match save_lock_settings(&cfg) {
                         Ok(path) => {
+                            crate::engine::sync_greeter_cache_now();
                             println!(
                                 "✓ Tela de bloqueio configurada para '{}' em {}",
                                 cfg.theme,

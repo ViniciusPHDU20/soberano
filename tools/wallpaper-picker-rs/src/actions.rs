@@ -2141,7 +2141,13 @@ pub fn restore_static_wallpaper() -> Result<(), String> {
 }
 
 pub fn run_fuzzel_dmenu(args: &[&str], lines: &[String]) -> Option<String> {
-    let mut child = Command::new("fuzzel")
+    let launcher = dotfiles_dir().join("scripts/soberano-launcher-rs");
+    let bin = if launcher.is_file() {
+        launcher.to_string_lossy().into_owned()
+    } else {
+        "fuzzel".to_string()
+    };
+    let mut child = Command::new(&bin)
         .arg("--dmenu")
         .args(args)
         .stdin(Stdio::piped())

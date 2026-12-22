@@ -66,7 +66,7 @@ replacement_ready() {
             fi
             return 0
             ;;
-        hyprlock)
+        hyprlock|swaylock|swaylock-effects)
             [ -x "$DOTFILES_DIR/scripts/soberano-lock-rs" ] || return 1
             WAYLAND_DISPLAY="" DISPLAY="" timeout 2 "$DOTFILES_DIR/scripts/soberano-lock-rs" --check >/dev/null 2>&1 || return 1
             return 0
@@ -76,6 +76,23 @@ replacement_ready() {
             ! pgrep -x qs >/dev/null 2>&1 || return 1
             return 0
             ;;
+        fuzzel|gnome-calculator)
+            [ -x "$DOTFILES_DIR/scripts/soberano-launcher-rs" ] || return 1
+            WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$DOTFILES_DIR/scripts/soberano-launcher-rs" --version >/dev/null 2>&1 || return 1
+            return 0
+            ;;
+        grim|slurp|swappy|hyprpicker)
+            [ -x "$DOTFILES_DIR/scripts/soberano-shot-rs" ] || return 1
+            WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$DOTFILES_DIR/scripts/soberano-shot-rs" --version >/dev/null 2>&1 || return 1
+            return 0
+            ;;
+        hyprpolkitagent)
+            [ -x "$DOTFILES_DIR/scripts/soberano-polkitd" ] || return 1
+            [ -x "$DOTFILES_DIR/scripts/soberano-polkit-rs" ] || return 1
+            WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$DOTFILES_DIR/scripts/soberano-polkitd" --version >/dev/null 2>&1 || return 1
+            WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$DOTFILES_DIR/scripts/soberano-polkit-rs" --version >/dev/null 2>&1 || return 1
+            return 0
+            ;;
         *)
             return 1
             ;;
@@ -83,8 +100,8 @@ replacement_ready() {
 }
 
 case "$TARGET" in
-    all)        CANDIDATES=(pavucontrol hyprlock quickshell) ;;
-    pavucontrol|hyprlock|quickshell) CANDIDATES=("$TARGET") ;;
+    all)        CANDIDATES=(pavucontrol hyprlock swaylock swaylock-effects quickshell fuzzel gnome-calculator grim slurp swappy hyprpicker hyprpolkitagent) ;;
+    pavucontrol|hyprlock|swaylock|swaylock-effects|quickshell|fuzzel|gnome-calculator|grim|slurp|swappy|hyprpicker|hyprpolkitagent) CANDIDATES=("$TARGET") ;;
     *)          say "alvo desconhecido: $TARGET"; exit 2 ;;
 esac
 

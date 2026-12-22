@@ -110,7 +110,7 @@ fi
 # 1.5 Portable x86-64 binaries and shared libs (0 non-dispatched AVX-512 %zmm instructions)
 if command -v objdump >/dev/null 2>&1; then
     bin_bad=0
-    for b in "$REPO_DIR"/scripts/*-rs "$REPO_DIR"/scripts/soberano-audiod "$REPO_DIR"/scripts/*.so; do
+    for b in "$REPO_DIR"/scripts/*-rs "$REPO_DIR"/scripts/soberano-audiod "$REPO_DIR"/scripts/soberano-polkitd "$REPO_DIR"/scripts/*.so; do
         [ -f "$b" ] || continue
         disasm=$(objdump -d "$b" 2>/dev/null || true)
         zmm_lines=$(printf '%s\n' "$disasm" | grep '%zmm' || true)
@@ -397,10 +397,48 @@ if [ "$DISTRO_TARGET" = "cachyos" ]; then
 fi
 
 # Post-install headless invariants
-if vm_bash 'systemctl is-enabled greetd.service | grep -qx enabled && [ -f /etc/greetd/config.toml ] && [ -d /var/cache/tuigreet ]'; then
-    pass "greetd + tuigreet habilitados com /etc/greetd/config.toml e /var/cache/tuigreet"
+if vm_bash 'systemctl is-enabled greetd.service | grep -qx enabled && [ -f /etc/greetd/config.toml ] && [ -f /etc/greetd/soberano-greeter-hyprland.conf ] && [ -x /usr/local/bin/soberano-greeter ] && [ -x /usr/local/libexec/soberano-greeter-run ] && [ -d /var/cache/soberano-greeter ]'; then
+    pass "greetd + Soberano Greeter (WGSL 60 FPS + fallback tuigreet) habilitados com cache /var/cache/soberano-greeter"
 else
-    fail "greetd + tuigreet não configurados corretamente"
+    fail "greetd + Soberano Greeter não configurados corretamente"
+fi
+
+# Safe DM upgrade migration test (competing sddm.service stub -> headless preserve, interactive keep [1], interactive replace [2] + cleanup)
+if vm_bash '
+set -e
+sudo systemctl disable greetd.service >/dev/null 2>&1 || true
+sudo tee /etc/systemd/system/sddm.service >/dev/null << "UNIT"
+[Unit]
+Description=QA Simulated SDDM
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+[Install]
+WantedBy=multi-user.target
+Alias=display-manager.service
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable sddm.service >/dev/null 2>&1
+# 1) Non-interactive MUST NOT clobber competing DM
+bash ~/dotfiles/scripts/soberano-setup-greeter.sh --non-interactive >/dev/null
+systemctl is-enabled sddm.service | grep -qx enabled
+! systemctl is-enabled greetd.service >/dev/null 2>&1
+# 2) Interactive choice [1] MUST keep competing DM untouched
+printf "1\n" | SOBERANO_GREETER_FORCE_TTY=1 timeout 20 bash ~/dotfiles/scripts/soberano-setup-greeter.sh --interactive-migrate >/dev/null
+systemctl is-enabled sddm.service | grep -qx enabled
+! systemctl is-enabled greetd.service >/dev/null 2>&1
+# 3) Interactive choice [2] MUST safely disable sddm, enable greetd, and pass --check
+printf "2\n" | SOBERANO_GREETER_FORCE_TTY=1 timeout 30 bash ~/dotfiles/scripts/soberano-setup-greeter.sh --interactive-migrate >/dev/null
+! systemctl is-enabled sddm.service >/dev/null 2>&1
+systemctl is-enabled greetd.service | grep -qx enabled
+bash ~/dotfiles/scripts/soberano-setup-greeter.sh --check
+# Cleanup synthetic stub
+sudo rm -f /etc/systemd/system/sddm.service
+sudo systemctl daemon-reload
+'; then
+    pass "Migração segura de DM validada em systemd real (non-interactive preserva SDDM, [1] mantém SDDM, [2] troca atomicamente para Soberano Greeter)"
+else
+    fail "Falha no teste de migração segura de DM (soberano-setup-greeter.sh)"
 fi
 
 if vm_bash '[ "$(systemctl --user is-active wayle.service 2>/dev/null || true)" != "active" ]'; then
@@ -409,10 +447,10 @@ else
     fail "wayle.service iniciou indevidamente durante instalação SSH!"
 fi
 
-if vm_bash 'fuzzel --version >/dev/null 2>&1'; then
-    pass "fuzzel executa sem erros de biblioteca compartilhada ($(vm_bash 'fuzzel --version | head -n1'))"
+if vm_bash 'WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-launcher-rs --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-shot-rs --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-polkitd --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-polkit-rs --version >/dev/null 2>&1 && WAYLAND_DISPLAY="" DISPLAY="" ~/dotfiles/scripts/soberano-session-rs --version >/dev/null 2>&1 && systemctl --user is-enabled soberano-polkit.service 2>/dev/null | grep -qx enabled && grep -q "soberano-polkitd" ~/.config/systemd/user/soberano-polkit.service'; then
+    pass "Novas ferramentas nativas (launcher, shot, polkitd+polkit-rs, session) executam limpas e soberano-polkit.service usa soberano-polkitd"
 else
-    fail "fuzzel quebrou na VM ($(vm_bash 'fuzzel --version 2>&1 || true'))"
+    fail "Falha na verificação das novas ferramentas nativas (launcher/shot/polkitd/session)"
 fi
 
 if vm_bash 'grep -q "no_hardware_cursors = 1" ~/dotfiles/config/hypr/config/hardware.lua && Hyprland --verify-config 2>&1 | grep -qx "config ok"'; then
@@ -545,7 +583,7 @@ for t in 19 20 21 22 23; do
     shot_status="skip"
     if [ "$CAPTURE_FLAG" -eq 1 ]; then
         out="/tmp/qa-shots/tema-${SLUGS[$t]}.png"
-        if grim "$out" 2>/dev/null && [ -s "$out" ]; then
+        if ~/dotfiles/scripts/soberano-shot-rs --output "$out" >/dev/null 2>&1 && [ -s "$out" ]; then
             shot_status="ok"
         else
             shot_status="FAIL"
@@ -586,7 +624,7 @@ capture_studio() {
     done
     sleep 2.2
     if [ "$CAPTURE_FLAG" -eq 1 ] && [ -n "$swh" ]; then
-        grim "/tmp/qa-shots/${out_name}.png" 2>/dev/null || bad=1
+        ~/dotfiles/scripts/soberano-shot-rs --output "/tmp/qa-shots/${out_name}.png" >/dev/null 2>&1 || bad=1
     fi
     ~/dotfiles/scripts/soberano-theme-rs >/dev/null 2>&1 || true
     sleep 0.4
@@ -608,7 +646,7 @@ capture_layer_tool() {
     done
     sleep "$settle"
     if [ "$CAPTURE_FLAG" -eq 1 ] && [ -n "$twh" ] && [ -n "$out_name" ]; then
-        grim "/tmp/qa-shots/${out_name}.png" 2>/dev/null || bad=1
+        ~/dotfiles/scripts/soberano-shot-rs --output "/tmp/qa-shots/${out_name}.png" >/dev/null 2>&1 || bad=1
     fi
     $close_cmd >/dev/null 2>&1 || true
     sleep 0.35
@@ -630,6 +668,20 @@ wp_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/wallpaper-picker-rs" "sobera
 wp_ws=$(capture_layer_tool "$HOME/dotfiles/scripts/wallpaper-picker-rs --workshop" "soberano-wallpaper-picker" "suite-wallpaper-workshop" "pkill -f wallpaper-picker-rs" 40 3.2)
 ov_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-overview.sh" "soberano-overview-rs" "suite-overview-origami" "$HOME/dotfiles/scripts/soberano-overview.sh")
 pkill -f '^/.*soberano-overview-rs$' >/dev/null 2>&1 || true
+ln_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs" "soberano-launcher" "suite-launcher-origami" "$HOME/dotfiles/scripts/soberano-launcher-rs")
+if [ "$CAPTURE_FLAG" -eq 1 ]; then
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-theme-rs menu" "soberano-theme-studio" "suite-studio-menu" "pkill -f soberano-theme-rs" 35 1.2 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout gnome-grid --material glass" "soberano-launcher" "suite-launcher-gnome" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout start-tray --material neon" "soberano-launcher" "suite-launcher-start" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout split-inspector --material brutalist" "soberano-launcher" "suite-launcher-split" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout android-drawer --material oled" "soberano-launcher" "suite-launcher-android" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout bento-deck --material paper" "soberano-launcher" "suite-launcher-bento" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+fi
+ss_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-session-rs" "soberano-session" "suite-session-origami" "$HOME/dotfiles/scripts/soberano-session-rs")
+pk_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-polkit-rs --preview" "soberano-polkit" "suite-polkit-origami" "pkill -f soberano-polkit-rs.*--preview")
+gr_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-lock-rs --greeter-preview" "soberano-greeter" "suite-greeter-origami" "pkill -f soberano-lock-rs.*--greeter-preview" 35 1.8)
+polkit_svc=$(systemctl --user is-active soberano-polkit.service 2>/dev/null || true)
+[ -z "$polkit_svc" ] && polkit_svc="inactive"
 
 # Verify Display Picker (regular Hyprland client window) live morph
 systemd-run --user --scope --quiet -- ~/dotfiles/scripts/display-picker-rs >/dev/null 2>&1 &
@@ -643,7 +695,7 @@ for _ in $(seq 1 30); do
 done
 sleep 1.2
 if [ "$CAPTURE_FLAG" -eq 1 ] && [ -n "$dp_ori" ]; then
-    grim "/tmp/qa-shots/suite-display-origami.png" 2>/dev/null || bad=1
+    ~/dotfiles/scripts/soberano-shot-rs --output "/tmp/qa-shots/suite-display-origami.png" >/dev/null 2>&1 || bad=1
 fi
 pkill -f display-picker-rs >/dev/null 2>&1 || true
 sleep 0.35
@@ -654,10 +706,10 @@ else
     printf "FAIL Studio   | biolum=%-10s | origami=%-10s\n" "${studio_wh:-NONE}" "${studio_origami_wh:-NONE}"
     bad=1
 fi
-if [ -n "$kb_bio" ] && [ -n "$hw_bio" ] && [ -n "$kb_ori" ] && [ -n "$hw_ori" ] && [ -n "$sys_ori" ] && [ -n "$wp_ori" ] && [ -n "$wp_ws" ] && [ -n "$ov_ori" ] && [ -n "$dp_ori" ]; then
-    printf "OK   GTK4Suite| kb=%s/%s | hw=%s/%s | sys=%s | wp=%s | ws=%s | ov=%s | disp=%s\n" "$kb_bio" "$kb_ori" "$hw_bio" "$hw_ori" "$sys_ori" "$wp_ori" "$wp_ws" "$ov_ori" "$dp_ori"
+if [ -n "$kb_bio" ] && [ -n "$hw_bio" ] && [ -n "$kb_ori" ] && [ -n "$hw_ori" ] && [ -n "$sys_ori" ] && [ -n "$wp_ori" ] && [ -n "$wp_ws" ] && [ -n "$ov_ori" ] && [ -n "$dp_ori" ] && [ -n "$ln_ori" ] && [ -n "$ss_ori" ] && [ -n "$pk_ori" ] && [ -n "$gr_ori" ] && [ "$polkit_svc" = "active" ]; then
+    printf "OK   GTK4Suite| kb=%s/%s | hw=%s/%s | sys=%s | wp=%s | ws=%s | ov=%s | disp=%s | ln=%s | sess=%s | polkit=%s(%s) | greeter=%s\n" "$kb_bio" "$kb_ori" "$hw_bio" "$hw_ori" "$sys_ori" "$wp_ori" "$wp_ws" "$ov_ori" "$dp_ori" "$ln_ori" "$ss_ori" "$pk_ori" "$polkit_svc" "$gr_ori"
 else
-    printf "FAIL GTK4Suite| kb=%s/%s | hw=%s/%s | sys=%s | wp=%s | ws=%s | ov=%s | disp=%s\n" "${kb_bio:-NONE}" "${kb_ori:-NONE}" "${hw_bio:-NONE}" "${hw_ori:-NONE}" "${sys_ori:-NONE}" "${wp_ori:-NONE}" "${wp_ws:-NONE}" "${ov_ori:-NONE}" "${dp_ori:-NONE}"
+    printf "FAIL GTK4Suite| kb=%s/%s | hw=%s/%s | sys=%s | wp=%s | ws=%s | ov=%s | disp=%s | ln=%s | sess=%s | polkit=%s(%s) | greeter=%s\n" "${kb_bio:-NONE}" "${kb_ori:-NONE}" "${hw_bio:-NONE}" "${hw_ori:-NONE}" "${sys_ori:-NONE}" "${wp_ori:-NONE}" "${wp_ws:-NONE}" "${ov_ori:-NONE}" "${dp_ori:-NONE}" "${ln_ori:-NONE}" "${ss_ori:-NONE}" "${pk_ori:-NONE}" "$polkit_svc" "${gr_ori:-NONE}"
     bad=1
 fi
 
@@ -753,7 +805,7 @@ systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-theme.sh 3 >/d
 sleep 1.4
 setsid -f nemo ~/dotfiles >/dev/null 2>&1 || true
 sleep 1.8
-grim /tmp/qa-shots/nemo-wayle-velvet.png 2>/dev/null || true
+~/dotfiles/scripts/soberano-shot-rs --output /tmp/qa-shots/nemo-wayle-velvet.png >/dev/null 2>&1 || true
 pkill -x nemo 2>/dev/null || true
 sleep 0.3
 exit $bad
@@ -910,6 +962,10 @@ if ~/dotfiles/scripts/soberano-theme-rs restore-hud >/dev/null 2>&1; then
     fi
 fi
 awww_z=$(ps -eo stat=,comm= 2>/dev/null | grep -cE "^Z.*awww" || true)
+if [ "$awww_z" != "0" ]; then
+    ps -eo pid,ppid,stat,comm,args 2>/dev/null | grep -E "awww|wayle" >&2 || true
+    journalctl --user -u awww-daemon.service -u wayle.service --no-pager -n 20 >&2 || true
+fi
 hud_gpu_fds=0
 hud_pid=$(pgrep -f "soberano-theme-hud-rs --hud" | head -n1 || true)
 if [ -n "$hud_pid" ]; then
@@ -955,7 +1011,7 @@ printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s wayle=%s stuck=%s) GM
     && [ "$gm_on_state" = "1" ] && [ "$gm_on_swap" = "10" ] && [ "$gm_on_wayle" != "active" ] && [ "$gm_on_stuck" = "0" ] \
     && [ "$gm_off_swap" = "60" ] && [ "$gm_off_wayle" = "active" ] && [ "$gm_off_stuck" = "0" ] \
     && [ "$sh_v" = "vibrance" ] && [ "$sh_off" = "off" ] && [ "$sh_back" = "vibrance" ] \
-    && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" = "10" ] \
+    && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" -ge 11 ] \
     && [ "$snd_log_ok" = "1" ] && [ "$soundd_svc_ok" = "1" ] && [ "$audiod_svc_ok" = "1" ] && [ "$lock_chk_ok" = "1" ] && [ "$legacy_clean_ok" = "1" ] && [ "$snd_ctl_ok" = "1" ] && [ "$scheme_ok" = "1" ] && [ "$anim_ok" = "1" ] && [ "$kill_cli_ok" = "1" ] && [ "$hud_restore_ok" = "1" ] && [ "$awww_z" = "0" ] && [ "$hud_gpu_fds" = "0" ] \
     && [ "${au_timeout:-0}" -ge 900 ] && [ "$gtk_ok" = "1" ] && [ "$dir_mime" = "nemo.desktop" ] \
     && echo "$ipc_bench" | grep -q "mediana"

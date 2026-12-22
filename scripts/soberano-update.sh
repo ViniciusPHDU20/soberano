@@ -406,7 +406,7 @@ check_power_helper_notice() {
 
 sync_symlinks_and_units() {
     mkdir -p "$CONFIG_DIR" "$CONFIG_DIR/systemd/user" "$HOME/.local/bin"
-    chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR"/scripts/*.so "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
+    chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR"/scripts/soberano-audiod "$DOTFILES_DIR"/scripts/soberano-polkitd "$DOTFILES_DIR"/scripts/*.so "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
 
     # Ensure all config subdirectories are linked into ~/.config
     local configs=(hypr wayle matugen fuzzel kitty btop fastfetch fish swappy)
@@ -477,6 +477,18 @@ DESKTOP_EOF
     ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-lock-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-lock" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-greeter" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" "$HOME/.local/bin/soberano-setup-greeter" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-overview-rs" "$HOME/.local/bin/soberano-switcher" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-launcher-rs" "$HOME/.local/bin/soberano-launcher-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-launcher-rs" "$HOME/.local/bin/soberano-launcher" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-shot-rs" "$HOME/.local/bin/soberano-shot-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-shot-rs" "$HOME/.local/bin/soberano-shot" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-polkit-rs" "$HOME/.local/bin/soberano-polkit-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-polkit-rs" "$HOME/.local/bin/soberano-polkit" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-polkitd" "$HOME/.local/bin/soberano-polkitd" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-session-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-session" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
@@ -522,6 +534,16 @@ DESKTOP_EOF
             if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet pipewire.service 2>/dev/null; then
                 systemctl --user try-restart pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
             fi
+        fi
+    fi
+
+    if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
+        bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --sync-only 2>/dev/null || true
+        # Refresh system greeter binary silently ONLY if soberano-greeter is ALREADY the active greeter
+        if bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --check 2>/dev/null \
+            && sudo -n true 2>/dev/null \
+            && ! cmp -s "$DOTFILES_DIR/scripts/soberano-lock-rs" /usr/local/bin/soberano-greeter 2>/dev/null; then
+            bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --non-interactive >/dev/null 2>&1 || true
         fi
     fi
 
@@ -656,6 +678,11 @@ LOCAL_BINARIES=(
     "scripts/soberano-lock-rs"
     "scripts/soberano-audiod-rs"
     "scripts/soberano-audiod"
+    "scripts/soberano-launcher-rs"
+    "scripts/soberano-shot-rs"
+    "scripts/soberano-polkit-rs"
+    "scripts/soberano-polkitd"
+    "scripts/soberano-session-rs"
 )
 
 BACKED_UP_RUNTIME=()
@@ -706,6 +733,16 @@ restore_runtime_backups() {
                 fi
                 if grep -q 'soberano-theme-style' "$DOTFILES_DIR/tools/${_crate_name}/Cargo.toml" 2>/dev/null \
                     && printf '%s\n' "$changed_files" | grep -q "^tools/soberano-theme-style/"; then
+                    continue
+                fi
+                ;;
+            scripts/soberano-audiod)
+                if printf '%s\n' "$changed_files" | grep -qE "^(tools/soberano-audiod-rs/|scripts/soberano-audiod$)"; then
+                    continue
+                fi
+                ;;
+            scripts/soberano-polkitd)
+                if printf '%s\n' "$changed_files" | grep -qE "^(tools/soberano-polkit-rs/|scripts/soberano-polkitd$)"; then
                     continue
                 fi
                 ;;
@@ -778,7 +815,7 @@ restore_runtime_backups() {
 
 post_pull() {
     # Fix permissions
-    chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR"/scripts/*.so "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
+    chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR"/scripts/soberano-audiod "$DOTFILES_DIR"/scripts/soberano-polkitd "$DOTFILES_DIR"/scripts/*.so "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
 
     # Respeita o perfil escolhido na instalação ou no Soberano Update (binary vs partial vs source).
     # Em modo binary/fast, binários pré-compilados recém-puxados no git pull que já
@@ -812,7 +849,7 @@ post_pull() {
     # 1. Selectively compile changed/missing/broken Rust crates FIRST so newly linked
     # tools and preset HUD daemons already run native code before restarting desktop UI.
     CRATES_TO_BUILD=()
-    for crate in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs; do
+    for crate in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-session-rs; do
         bin_path="$DOTFILES_DIR/scripts/$crate"
         rc=0
         if [ -x "$bin_path" ]; then
@@ -837,6 +874,19 @@ post_pull() {
                 _bin_broken=true
             fi
         fi
+        # soberano-polkit-rs ships a companion headless daemon binary (`scripts/soberano-polkitd`)
+        if [ "$crate" = "soberano-polkit-rs" ] && [ "$_bin_broken" = false ]; then
+            _pdaemon_bin="$DOTFILES_DIR/scripts/soberano-polkitd"
+            _prc=0
+            if [ -x "$_pdaemon_bin" ]; then
+                WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$_pdaemon_bin" --version >/dev/null 2>&1 || _prc=$?
+            else
+                _prc=127
+            fi
+            if [ "$_prc" -eq 126 ] || [ "$_prc" -eq 127 ] || [ "$_prc" -eq 132 ] || [ "$_prc" -eq 139 ]; then
+                _bin_broken=true
+            fi
+        fi
         _needs_theme_style=false
         if grep -q 'soberano-theme-style' "$DOTFILES_DIR/tools/$crate/Cargo.toml" 2>/dev/null && printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/soberano-theme-style/"; then
             _needs_theme_style=true
@@ -848,6 +898,10 @@ post_pull() {
         _prebuilt_arrived=false
         if [ "$crate" = "soberano-audiod-rs" ]; then
             if printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/soberano-audiod-rs$" && printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/soberano-audiod$"; then
+                _prebuilt_arrived=true
+            fi
+        elif [ "$crate" = "soberano-polkit-rs" ]; then
+            if printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/soberano-polkit-rs$" && printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/soberano-polkitd$"; then
                 _prebuilt_arrived=true
             fi
         elif printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/$crate$"; then
@@ -1021,6 +1075,21 @@ post_pull() {
         fi
     fi
 
+    # Native Polkit authentication agent (soberano-polkit): retire hyprpolkitagent cleanly
+    if command -v systemctl >/dev/null 2>&1 && [ -f "$CONFIG_DIR/systemd/user/soberano-polkit.service" ]; then
+        systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
+        pkill -f /usr/lib/hyprpolkitagent/hyprpolkitagent >/dev/null 2>&1 || true
+        systemctl --user enable soberano-polkit.service >/dev/null 2>&1 || true
+        if [ -n "${WAYLAND_DISPLAY:-}${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+            if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-polkit(d|-rs)$|tools/soberano-polkit-rs/|config/systemd/user/soberano-polkit\.service$)" \
+                || ! systemctl --user is-active --quiet soberano-polkit.service 2>/dev/null; then
+                sleep 0.1
+                systemctl --user reset-failed soberano-polkit.service >/dev/null 2>&1 || true
+                systemctl --user restart soberano-polkit.service >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+
     if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(tools/soberano-cockpit-bar-rs/|scripts/soberano-cockpit-bar-rs$)"; then
         if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet soberano-cockpit-bar 2>/dev/null; then
             systemctl --user stop soberano-cockpit-bar 2>/dev/null || true
@@ -1043,6 +1112,17 @@ post_pull() {
 
     run_migrations
     offer_quickshell_retirement
+    if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
+        if [ -t 0 ] && [ -t 1 ]; then
+            bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --interactive-migrate || true
+        elif ! bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --check 2>/dev/null; then
+            local greeter_notice_stamp="$STATE_DIR/greeter-migrate-noticed"
+            if [ ! -f "$greeter_notice_stamp" ]; then
+                touch "$greeter_notice_stamp" 2>/dev/null || true
+                notify "Soberano Greeter Disponível" "Sua tela de login ainda usa outro gerenciador. Para manter ou substituir pela tela 60 FPS do Soberano, abra Bloqueio · 23 no Studio ou rode soberano-setup-greeter." "normal"
+            fi
+        fi
+    fi
     check_power_helper_notice
     check_system_updates_notice
     rm -f "$PENDING_MARKER"

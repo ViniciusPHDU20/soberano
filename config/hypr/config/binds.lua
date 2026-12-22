@@ -92,8 +92,8 @@ local function cycleAllWindows(step)
     hl.dispatch(hl.dsp.focus({ window = wins[next_idx] }))
 end
 
-hl.bind("ALT + Tab",                 function() cycleAllWindows(1) end)
-hl.bind("ALT + SHIFT + Tab",         function() cycleAllWindows(-1) end)
+hl.bind("ALT + Tab",                 hl.dsp.exec_cmd(scriptsDir .. "/soberano-overview-rs --switcher"))
+hl.bind("ALT + SHIFT + Tab",         hl.dsp.exec_cmd(scriptsDir .. "/soberano-overview-rs --switcher-prev"))
 hl.bind(mainMod .. " + Tab",         function() cycleOccupiedWorkspace(1) end)
 hl.bind(mainMod .. " + SHIFT + Tab", function() cycleOccupiedWorkspace(-1) end)
 
@@ -141,7 +141,7 @@ hl.bind(mainMod .. " + code:86", function() zoomfunction(0.3) end,  { repeating 
 -----------------------------
 
 hl.bind(mainMod .. " + Return",        hl.dsp.exec_cmd(launchPrefix .. TERMINAL))
-hl.bind(mainMod .. " + D",             hl.dsp.exec_cmd("pkill -x fuzzel || fuzzel"))
+hl.bind(mainMod .. " + D",             hl.dsp.exec_cmd(LAUNCHER))
 hl.bind(mainMod .. " + E",             hl.dsp.exec_cmd(launchPrefix .. FILE_MANAGER))
 hl.bind(mainMod .. " + B",             hl.dsp.exec_cmd(launchPrefix .. BROWSER))
 hl.bind(mainMod .. " + T",             hl.dsp.exec_cmd(launchPrefix .. EDITOR))
@@ -160,7 +160,8 @@ hl.bind(mainMod .. " + ALT + V",        hl.dsp.exec_cmd(shaderScript .. " toggle
 local lockCmd = "([ -x " .. scriptsDir .. "/soberano-lock-rs ] && (pidof soberano-lock-rs || " .. scriptsDir .. "/soberano-lock-rs)) || (" .. scriptsDir .. "/soberano-sound.sh lock; command -v hyprlock >/dev/null && (pidof hyprlock || hyprlock)) || loginctl lock-session"
 hl.bind(mainMod .. " + L",             hl.dsp.exec_cmd(lockCmd))
 hl.bind("CONTROL + ALT + L",           hl.dsp.exec_cmd(lockCmd))
-hl.bind("CONTROL + ALT + Delete",      hl.dsp.exec_cmd("hyprctl dispatch exit"))
+hl.bind(mainMod .. " + X",             hl.dsp.exec_cmd(scriptsDir .. "/soberano-session-rs"))
+hl.bind("CONTROL + ALT + Delete",      hl.dsp.exec_cmd(scriptsDir .. "/soberano-session-rs"))
 
 ---------------------------
 ---- HARDWARE CONTROLS ----
@@ -186,14 +187,14 @@ hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl set 5%-"), { loc
 ---- SOBERANO ENGINE & THEMING ----
 -----------------------------------
 
--- Screen Capture (Native Wayland + Swappy for 60% Keyboards)
-hl.bind(mainMod .. " + P",           hl.dsp.exec_cmd("hyprpicker -a -n"))
-hl.bind("Print",                     hl.dsp.exec_cmd(scriptsDir .. "/soberano-sound.sh shot; " .. scriptsDir .. "/ScreenShot.sh --swappy"))
-hl.bind(mainMod .. " + Print",       hl.dsp.exec_cmd(scriptsDir .. "/soberano-sound.sh shot; " .. scriptsDir .. "/ScreenShot.sh --full-swappy"))
-hl.bind(mainMod .. " + SHIFT + Print", hl.dsp.exec_cmd(scriptsDir .. "/soberano-sound.sh shot; " .. scriptsDir .. "/ScreenShot.sh --copy"))
+-- Screen Capture & Color Picker (Native Rust Wayland: soberano-shot-rs)
+hl.bind(mainMod .. " + P",           hl.dsp.exec_cmd(scriptsDir .. "/soberano-shot-rs --pick"))
+hl.bind("Print",                     hl.dsp.exec_cmd(scriptsDir .. "/soberano-shot-rs --area"))
+hl.bind(mainMod .. " + Print",       hl.dsp.exec_cmd(scriptsDir .. "/soberano-shot-rs --full"))
+hl.bind(mainMod .. " + SHIFT + Print", hl.dsp.exec_cmd(scriptsDir .. "/soberano-shot-rs --copy"))
 
 -- 60% Keyboard friendly shortcuts (No Print key required)
-hl.bind(mainMod .. " + SHIFT + S",   hl.dsp.exec_cmd(scriptsDir .. "/soberano-sound.sh shot; " .. scriptsDir .. "/ScreenShot.sh --swappy"))
+hl.bind(mainMod .. " + SHIFT + S",   hl.dsp.exec_cmd(scriptsDir .. "/soberano-shot-rs --area"))
 
 -- Wallpaper + Matugen Dynamic Material You
 hl.bind(mainMod .. " + W",           hl.dsp.exec_cmd(scriptsDir .. "/WallpaperSelect.sh"))
@@ -218,8 +219,8 @@ hl.bind(mainMod .. " + F2",          hl.dsp.exec_cmd(scriptsDir .. "/soberano-po
 hl.bind(mainMod .. " + SHIFT + P",   hl.dsp.exec_cmd(scriptsDir .. "/soberano-power-profile.sh --menu"))
 hl.bind(mainMod .. " + SHIFT + E",   hl.dsp.exec_cmd(scriptsDir .. "/soberano-power-profile.sh --toggle-eco"))
 
--- Clipboard History (Cliphist + Fuzzel)
-hl.bind(mainMod .. " + V",           hl.dsp.exec_cmd("cliphist list | fuzzel --dmenu -p '󰅌 Clipboard ❯ ' -w 60 -l 12 | cliphist decode | wl-copy"))
+-- Visual Clipboard History (soberano-launcher-rs --clipboard + cliphist)
+hl.bind(mainMod .. " + V",           hl.dsp.exec_cmd(scriptsDir .. "/soberano-launcher-rs --clipboard"))
 
 -- Refresh Wayle UI
 hl.bind(mainMod .. " + ALT + R",     hl.dsp.exec_cmd("systemctl --user restart wayle.service"))

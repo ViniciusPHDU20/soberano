@@ -28,13 +28,15 @@ use std::time::Duration;
 
 use crate::engine::{
     cache_dir, dotfiles_dir, home_dir, read_active_preset_id, read_active_theme_id, runtime_dir,
-    spawn_self_detached,
+    spawn_self_detached, sync_greeter_cache_now,
 };
 use crate::lock_cfg::{
     describe_lock_selection, load_lock_settings, lock_profile_meta, save_lock_settings,
     spawn_lock_test_detached, LockScreenSettings,
 };
-use crate::preview::{draw_lock_preview, draw_preset_preview, PreviewPalette};
+use crate::preview::{
+    draw_launcher_preview, draw_lock_preview, draw_preset_preview, PreviewPalette,
+};
 use crate::specs::{resolve_preset, PRESETS, THEMES};
 use crate::store::{
     cache_symbolic_svg, download_store_emblem, download_store_preview, fetch_registry,
@@ -51,8 +53,20 @@ const THUMB_H: i32 = 132;
 pub enum PickerTab {
     Themes,
     Presets,
+    Menu,
     Lock,
     Store,
+}
+
+fn spawn_launcher_test_detached() {
+    let bin = dotfiles_dir().join("scripts/soberano-launcher-rs");
+    let _ = std::process::Command::new("setsid")
+        .arg("-f")
+        .arg(bin)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 pub fn socket_path() -> PathBuf {
@@ -1008,6 +1022,8 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     tab_themes.add_css_class("ts-tab-btn");
     let tab_presets = Button::with_label("Barras · 26");
     tab_presets.add_css_class("ts-tab-btn");
+    let tab_menu = Button::with_label("Menu · 8");
+    tab_menu.add_css_class("ts-tab-btn");
     let tab_lock = Button::with_label("Bloqueio · 23");
     tab_lock.add_css_class("ts-tab-btn");
     let tab_store = Button::with_label("Loja");
@@ -1020,6 +1036,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     hdr.append(&title_col);
     hdr.append(&tab_themes);
     hdr.append(&tab_presets);
+    hdr.append(&tab_menu);
     hdr.append(&tab_lock);
     hdr.append(&tab_store);
     hdr.append(&btn_close);
@@ -1029,7 +1046,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     let search = SearchEntry::new();
     search.add_css_class("ts-search");
     search.set_placeholder_text(Some(
-        "Buscar tema, barra, bloqueio, shader ou loja (ex: sonar, chronos, biolum, stealth, aurora)...",
+        "Buscar tema, barra, menu, material, bloqueio ou loja (ex: gnome, bento, glass, oled, stealth)...",
     ));
     shell.append(&search);
 
@@ -1305,7 +1322,281 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     preset_scroll.set_child(Some(&preset_flow));
     stack.add_named(&preset_scroll, Some("presets"));
 
-    // --- Tab 3: Lockscreen Architecture Picker (Independent or Follow Desktop) ---
+    // --- Tab 3: Launcher Menu Layouts & Materials (8 Architectures + 7 Surface Materials) ---
+    let menu_layout_state: Rc<RefCell<String>> = Rc::new(RefCell::new(
+        soberano_theme_style::read_launcher_layout_setting(),
+    ));
+    let menu_material_state: Rc<RefCell<String>> = Rc::new(RefCell::new(
+        soberano_theme_style::read_launcher_material_setting(),
+    ));
+    let menu_sound_state: Rc<Cell<bool>> = Rc::new(Cell::new(
+        soberano_theme_style::read_launcher_sound_enabled(),
+    ));
+
+    let menu_page = GtkBox::new(Orientation::Vertical, 10);
+    menu_page.set_vexpand(true);
+    menu_page.set_hexpand(true);
+
+    let describe_menu = move |layout_key: &str, mat_key: &str| -> String {
+        let resolved_l = if layout_key == "auto" {
+            format!(
+                "Auto ({})",
+                soberano_theme_style::LauncherLayout::default_for_theme(active_theme)
+                    .meta()
+                    .title
+            )
+        } else {
+            soberano_theme_style::LauncherLayout::from_slug(layout_key)
+                .map(|l| l.meta().title.to_string())
+                .unwrap_or_else(|| layout_key.to_string())
+        };
+        let resolved_m = if mat_key == "auto" {
+            "Seguir Tema".to_string()
+        } else {
+            soberano_theme_style::LauncherMaterial::from_slug(mat_key)
+                .map(|m| m.meta().title.to_string())
+                .unwrap_or_else(|| mat_key.to_string())
+        };
+        format!(
+            "✓ Layout: {resolved_l}  •  Material: {resolved_m}  •  Paleta Matugen do Tema Ativo"
+        )
+    };
+
+    let menu_bar = GtkBox::new(Orientation::Horizontal, 6);
+    menu_bar.add_css_class("ts-store-bar");
+
+    let menu_status_lbl = Label::new(Some(&describe_menu(
+        &menu_layout_state.borrow(),
+        &menu_material_state.borrow(),
+    )));
+    menu_status_lbl.add_css_class("ts-store-status");
+    menu_status_lbl.set_halign(gtk4::Align::Start);
+    menu_status_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    menu_status_lbl.set_hexpand(true);
+
+    let btn_menu_sound = Button::with_label(if menu_sound_state.get() {
+        "Som: ON"
+    } else {
+        "Som: OFF"
+    });
+    btn_menu_sound.add_css_class("ts-action-secondary");
+
+    let btn_menu_test = Button::with_label("Testar Menu");
+    btn_menu_test.add_css_class("ts-action-primary");
+
+    menu_bar.append(&menu_status_lbl);
+    menu_bar.append(&btn_menu_sound);
+    menu_bar.append(&btn_menu_test);
+    menu_page.append(&menu_bar);
+
+    // Independent Surface Material Selector Bar (morphs all 9 layout miniatures live!)
+    let mat_bar = GtkBox::new(Orientation::Horizontal, 6);
+    mat_bar.add_css_class("ts-store-bar");
+    let mat_title = Label::new(Some("Material:"));
+    mat_title.add_css_class("ts-store-status");
+    mat_bar.append(&mat_title);
+
+    let mat_btn_handles: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    let menu_canvases: Rc<RefCell<Vec<gtk4::DrawingArea>>> = Rc::new(RefCell::new(Vec::new()));
+    let menu_card_handles: Rc<RefCell<Vec<(String, Button, Label)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+
+    let refresh_menu_ui: Rc<dyn Fn()> = {
+        let l_st = Rc::clone(&menu_layout_state);
+        let m_st = Rc::clone(&menu_material_state);
+        let s_st = Rc::clone(&menu_sound_state);
+        let status_lbl = menu_status_lbl.clone();
+        let b_snd = btn_menu_sound.clone();
+        let l_handles = Rc::clone(&menu_card_handles);
+        let m_handles = Rc::clone(&mat_btn_handles);
+        let canvases = Rc::clone(&menu_canvases);
+        Rc::new(move || {
+            let l_key = l_st.borrow().clone();
+            let m_key = m_st.borrow().clone();
+            let _ = soberano_theme_style::write_launcher_layout_setting(&l_key);
+            let _ = soberano_theme_style::write_launcher_material_setting(&m_key);
+            let _ = soberano_theme_style::write_launcher_sound_enabled(s_st.get());
+            status_lbl.set_text(&describe_menu(&l_key, &m_key));
+            b_snd.set_label(if s_st.get() { "Som: ON" } else { "Som: OFF" });
+            for (key, btn, badge) in l_handles.borrow().iter() {
+                let sel = *key == l_key;
+                if sel {
+                    btn.add_css_class("ts-preset-active");
+                } else {
+                    btn.remove_css_class("ts-preset-active");
+                }
+                badge.set_visible(sel);
+            }
+            for (key, btn) in m_handles.borrow().iter() {
+                if *key == m_key {
+                    btn.add_css_class("ts-tab-active");
+                } else {
+                    btn.remove_css_class("ts-tab-active");
+                }
+            }
+            for cv in canvases.borrow().iter() {
+                cv.queue_draw();
+            }
+        })
+    };
+
+    {
+        let mut mat_entries: Vec<(String, String)> = vec![("auto".to_string(), "Seguir Tema".to_string())];
+        for mm in soberano_theme_style::LAUNCHER_MATERIALS {
+            mat_entries.push((mm.slug.to_string(), mm.title.to_string()));
+        }
+        for (key, label) in mat_entries {
+            let b = Button::with_label(&label);
+            b.add_css_class("ts-tab-btn");
+            if *menu_material_state.borrow() == key {
+                b.add_css_class("ts-tab-active");
+            }
+            let k_click = key.clone();
+            let m_st = Rc::clone(&menu_material_state);
+            let ref_fn = Rc::clone(&refresh_menu_ui);
+            b.connect_clicked(move |_| {
+                *m_st.borrow_mut() = k_click.clone();
+                ref_fn();
+            });
+            mat_bar.append(&b);
+            mat_btn_handles.borrow_mut().push((key, b));
+        }
+    }
+    menu_page.append(&mat_bar);
+
+    {
+        let s_st = Rc::clone(&menu_sound_state);
+        let ref_fn = Rc::clone(&refresh_menu_ui);
+        btn_menu_sound.connect_clicked(move |_| {
+            s_st.set(!s_st.get());
+            ref_fn();
+        });
+    }
+    {
+        let closer = Rc::clone(&close_window);
+        btn_menu_test.connect_clicked(move |_| {
+            closer();
+            spawn_launcher_test_detached();
+        });
+    }
+
+    let menu_flow = FlowBox::new();
+    menu_flow.set_valign(gtk4::Align::Start);
+    menu_flow.set_max_children_per_line(3);
+    menu_flow.set_min_children_per_line(3);
+    menu_flow.set_homogeneous(true);
+    menu_flow.set_column_spacing(10);
+    menu_flow.set_row_spacing(10);
+    menu_flow.set_selection_mode(gtk4::SelectionMode::None);
+
+    let mut menu_cards: Vec<(String, gtk4::FlowBoxChild)> =
+        Vec::with_capacity(soberano_theme_style::LAUNCHER_LAYOUTS.len() + 1);
+
+    let mut add_menu_card = |key: String,
+                             title_text: String,
+                             subtitle_text: String,
+                             chips_arr: [&str; 3],
+                             haystack: String| {
+        let is_selected = *menu_layout_state.borrow() == key;
+        let btn = Button::new();
+        btn.add_css_class("ts-preset-card");
+        if is_selected {
+            btn.add_css_class("ts-preset-active");
+        }
+
+        let col = GtkBox::new(Orientation::Vertical, 5);
+        let thumb_wrap = GtkBox::new(Orientation::Vertical, 0);
+        thumb_wrap.add_css_class("ts-thumb-wrap");
+        thumb_wrap.set_overflow(gtk4::Overflow::Hidden);
+        let canvas = gtk4::DrawingArea::new();
+        canvas.set_content_width(THUMB_W);
+        canvas.set_content_height(THUMB_H);
+        canvas.set_hexpand(true);
+        let k_draw = key.clone();
+        let m_draw = Rc::clone(&menu_material_state);
+        canvas.set_draw_func(move |_area, cr, w, h| {
+            let mat_key = m_draw.borrow().clone();
+            draw_launcher_preview(cr, w as f64, h as f64, &k_draw, &mat_key, preview_palette);
+        });
+        menu_canvases.borrow_mut().push(canvas.clone());
+        thumb_wrap.append(&canvas);
+        col.append(&thumb_wrap);
+
+        let row1 = GtkBox::new(Orientation::Horizontal, 6);
+        let lbl = Label::new(Some(&title_text));
+        lbl.add_css_class("ts-card-name");
+        lbl.set_halign(gtk4::Align::Start);
+        lbl.set_hexpand(true);
+        lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        row1.append(&lbl);
+        let active_badge = make_chip("ATIVO", true);
+        active_badge.set_visible(is_selected);
+        row1.append(&active_badge);
+        col.append(&row1);
+
+        let desc = Label::new(Some(&subtitle_text));
+        desc.add_css_class("ts-card-sub");
+        desc.set_halign(gtk4::Align::Start);
+        desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        col.append(&desc);
+
+        let chips = GtkBox::new(Orientation::Horizontal, 3);
+        chips.append(&make_chip(chips_arr[0], true));
+        chips.append(&make_chip(chips_arr[1], false));
+        chips.append(&make_chip(chips_arr[2], false));
+        col.append(&chips);
+
+        btn.set_child(Some(&col));
+        let k_click = key.clone();
+        let l_st = Rc::clone(&menu_layout_state);
+        let ref_fn = Rc::clone(&refresh_menu_ui);
+        btn.connect_clicked(move |_| {
+            *l_st.borrow_mut() = k_click.clone();
+            ref_fn();
+        });
+
+        menu_card_handles
+            .borrow_mut()
+            .push((key, btn.clone(), active_badge));
+
+        let child = gtk4::FlowBoxChild::new();
+        child.set_child(Some(&btn));
+        menu_flow.insert(&child, -1);
+        menu_cards.push((haystack.to_ascii_lowercase(), child));
+    };
+
+    let auto_default_title = soberano_theme_style::LauncherLayout::default_for_theme(active_theme)
+        .meta()
+        .title;
+    add_menu_card(
+        "auto".to_string(),
+        "Auto · Seguir Tema".to_string(),
+        format!("Adapta automaticamente ao DNA do tema ativo (hoje: {auto_default_title})"),
+        ["Automático", "DNA Tema", "Matugen"],
+        "auto automatico seguir tema padrao default launcher menu".to_string(),
+    );
+    for lm in soberano_theme_style::LAUNCHER_LAYOUTS {
+        add_menu_card(
+            lm.slug.to_string(),
+            lm.title.to_string(),
+            lm.summary.to_string(),
+            lm.chips,
+            format!(
+                "{} {} {} {} {} {} menu launcher dmenu",
+                lm.slug, lm.title, lm.summary, lm.chips[0], lm.chips[1], lm.chips[2]
+            ),
+        );
+    }
+
+    let menu_scroll = ScrolledWindow::new();
+    menu_scroll.set_vexpand(true);
+    menu_scroll.set_hexpand(true);
+    menu_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    menu_scroll.set_child(Some(&menu_flow));
+    menu_page.append(&menu_scroll);
+    stack.add_named(&menu_page, Some("menu"));
+
+    // --- Tab 4: Lockscreen Architecture Picker (Independent or Follow Desktop) ---
     let lock_state: Rc<RefCell<LockScreenSettings>> = Rc::new(RefCell::new(load_lock_settings()));
     let lock_page = GtkBox::new(Orientation::Vertical, 10);
     lock_page.set_vexpand(true);
@@ -1353,6 +1644,17 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     });
     btn_lock_audio.add_css_class("ts-action-secondary");
 
+    let greeter_active = fs::read_to_string("/etc/greetd/config.toml")
+        .map(|s| s.contains("soberano-greeter-run"))
+        .unwrap_or(false)
+        && Path::new("/usr/local/bin/soberano-greeter").is_file();
+    let btn_lock_greeter = Button::with_label(if greeter_active {
+        "✓ Login Ativo"
+    } else {
+        "Ativar no Login"
+    });
+    btn_lock_greeter.add_css_class("ts-action-secondary");
+
     let btn_lock_test = Button::with_label("Testar agora");
     btn_lock_test.add_css_class("ts-action-primary");
 
@@ -1361,6 +1663,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     lock_bar.append(&btn_lock_fps);
     lock_bar.append(&btn_lock_mode);
     lock_bar.append(&btn_lock_audio);
+    lock_bar.append(&btn_lock_greeter);
     lock_bar.append(&btn_lock_test);
     lock_page.append(&lock_bar);
 
@@ -1400,7 +1703,10 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 &installed_ext_for_lock,
             );
             match save_lock_settings(&cfg) {
-                Ok(_) => status_lbl.set_text(&format!("✓ {desc}")),
+                Ok(_) => {
+                    sync_greeter_cache_now();
+                    status_lbl.set_text(&format!("✓ {desc}"));
+                }
                 Err(err) => status_lbl.set_text(&format!("✗ {err}")),
             }
             b_anim.set_label(if cfg.ambient { "GPU: ON" } else { "GPU: OFF" });
@@ -1470,6 +1776,23 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 st.audio_enabled = !st.audio_enabled;
             }
             refresh();
+        });
+    }
+    {
+        let closer = Rc::clone(&close_window);
+        btn_lock_greeter.connect_clicked(move |_| {
+            closer();
+            let script = dotfiles_dir().join("scripts/soberano-setup-greeter.sh");
+            let cmd = format!(
+                "bash '{}' ; echo ''; read -n1 -r -p 'Pressione qualquer tecla para fechar...'",
+                script.display()
+            );
+            let _ = std::process::Command::new("setsid")
+                .args(["-f", "kitty", "-e", "bash", "-c", &cmd])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
         });
     }
     {
@@ -2134,11 +2457,12 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
 
     shell.append(&stack);
 
-    // Tab switching state (4 tabs: Temas / Barras / Bloqueio / Loja)
+    // Tab switching state (5 tabs: Temas / Barras / Menu / Bloqueio / Loja)
     let set_tab = {
         let st = stack.clone();
         let b1 = tab_themes.clone();
         let b2 = tab_presets.clone();
+        let b_menu = tab_menu.clone();
         let b3 = tab_lock.clone();
         let b4 = tab_store.clone();
         let loaded_flag = Rc::clone(&store_loaded);
@@ -2146,6 +2470,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         Rc::new(move |tab: PickerTab| {
             b1.remove_css_class("ts-tab-active");
             b2.remove_css_class("ts-tab-active");
+            b_menu.remove_css_class("ts-tab-active");
             b3.remove_css_class("ts-tab-active");
             b4.remove_css_class("ts-tab-active");
             match tab {
@@ -2156,6 +2481,10 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 PickerTab::Presets => {
                     st.set_visible_child_name("presets");
                     b2.add_css_class("ts-tab-active");
+                }
+                PickerTab::Menu => {
+                    st.set_visible_child_name("menu");
+                    b_menu.add_css_class("ts-tab-active");
                 }
                 PickerTab::Lock => {
                     st.set_visible_child_name("lock");
@@ -2182,6 +2511,10 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     }
     {
         let f = Rc::clone(&set_tab);
+        tab_menu.connect_clicked(move |_| f(PickerTab::Menu));
+    }
+    {
+        let f = Rc::clone(&set_tab);
         tab_lock.connect_clicked(move |_| f(PickerTab::Lock));
     }
     {
@@ -2193,10 +2526,11 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         btn_close.connect_clicked(move |_| closer());
     }
 
-    // Live Search Filter (covers Temas + Barras + Bloqueio + Loja simultaneously)
+    // Live Search Filter (covers Temas + Barras + Menu + Bloqueio + Loja simultaneously)
     {
         let tc = Rc::new(theme_cards);
         let pc = Rc::new(preset_cards);
+        let mc = Rc::new(menu_cards);
         let lc = Rc::new(lock_cards);
         let sc = Rc::clone(&store_cards_rc);
         search.connect_search_changed(move |entry| {
@@ -2205,6 +2539,9 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 child.set_visible(q.is_empty() || hay.contains(&q));
             }
             for (hay, child) in pc.iter() {
+                child.set_visible(q.is_empty() || hay.contains(&q));
+            }
+            for (hay, child) in mc.iter() {
                 child.set_visible(q.is_empty() || hay.contains(&q));
             }
             for (hay, child) in lc.iter() {

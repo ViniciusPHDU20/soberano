@@ -744,6 +744,21 @@ impl EnvPaths {
         }
     }
 
+    /// Resolves system-synced greeter cache (`/var/cache/soberano-greeter`) when running
+    /// under `greetd` as the unprivileged `greeter` user.
+    pub fn for_greeter() -> Self {
+        let base = PathBuf::from(crate::greeter::GREETER_CACHE_DIR);
+        if base.is_dir() && base.join("soberano_active_theme.txt").is_file() {
+            return Self {
+                home: base.clone(),
+                config_home: base.clone(),
+                cache_home: base.clone(),
+                data_home: base,
+            };
+        }
+        Self::from_env()
+    }
+
     pub fn default_config_file(&self) -> PathBuf {
         if let Some(p) = env::var_os("SOBERANO_LOCK_CONFIG").filter(|v| !v.is_empty()) {
             return PathBuf::from(p);

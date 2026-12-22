@@ -15,20 +15,13 @@ hl.on("hyprland.start", function ()
     local cache = os.getenv("XDG_CACHE_HOME") or (home .. "/.cache")
     local has_live = file_nonempty(cache .. "/soberano_livewallpaper.state")
 
-    hl.exec_cmd("dbus-update-activation-environment --systemd --all")
-    hl.exec_cmd("systemctl --user reset-failed wayle.service hyprpolkitagent.service awww-daemon.service >/dev/null 2>&1 || true")
-    hl.exec_cmd("systemctl --user start hyprpolkitagent.service || /usr/lib/hyprpolkitagent/hyprpolkitagent")
+    local awww_step = ""
     if not has_live then
-        hl.exec_cmd("systemctl --user start awww-daemon.service || awww-daemon")
+        awww_step = "systemctl --user start awww-daemon.service || true; for _ in $(seq 1 30); do [ -n \"$(awww query 2>/dev/null)\" ] && break; sleep 0.05; done; "
     end
+    hl.exec_cmd("bash -c 'dbus-update-activation-environment --systemd --all; systemctl --user stop hyprpolkitagent.service >/dev/null 2>&1 || true; pkill -f /usr/lib/hyprpolkitagent/hyprpolkitagent >/dev/null 2>&1 || true; systemctl --user reset-failed wayle.service soberano-polkit.service awww-daemon.service >/dev/null 2>&1 || true; systemctl --user restart soberano-polkit.service || setsid -f " .. home .. "/dotfiles/scripts/soberano-polkitd; " .. awww_step .. "systemctl --user restart wayle.service || wayle shell'")
     hl.exec_cmd("wl-paste --type text --watch cliphist store")
     hl.exec_cmd("wl-paste --type image --watch cliphist store")
-    if has_live then
-        hl.exec_cmd("systemctl --user restart wayle.service || wayle shell")
-    else
-        -- Let systemd-owned awww-daemon come up before wayle checks the socket, preventing child zombies
-        hl.exec_cmd("bash -c 'for _ in 1 2 3 4 5 6; do awww query >/dev/null 2>&1 && break; sleep 0.05; done; systemctl --user restart wayle.service || wayle shell'")
-    end
     hl.exec_cmd(home .. "/dotfiles/scripts/soberano-theme-rs restore-hud")
     hl.exec_cmd("systemctl --user restart soberano-soundd.service || setsid -f " .. home .. "/dotfiles/scripts/soberano-soundd-rs")
     hl.exec_cmd(home .. "/dotfiles/scripts/WallpaperSelect.sh --restore")

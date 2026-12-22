@@ -10,6 +10,7 @@ mod app;
 mod audio;
 mod auth;
 mod clock;
+mod greeter;
 mod presets;
 mod render;
 mod theme;
@@ -24,6 +25,11 @@ const EXAMPLE_CONFIG: &str = include_str!("../config.example.toml");
 
 enum Cmd {
     Run { config: Option<PathBuf> },
+    Greeter {
+        config: Option<PathBuf>,
+        cmd: Vec<String>,
+        preview: bool,
+    },
     Check { config: Option<PathBuf> },
     PrintTheme { config: Option<PathBuf> },
     PrintDefaultConfig,
@@ -33,7 +39,13 @@ enum Cmd {
 
 fn parse_args() -> Result<Cmd, String> {
     let mut config: Option<PathBuf> = None;
-    let mut mode = "run";
+    let invoked_greeter = std::env::args()
+        .next()
+        .is_some_and(|a| a.ends_with("soberano-greeter"));
+    let mut mode = if invoked_greeter { "greeter" } else { "run" };
+    let mut greeter_cmd: Vec<String> = Vec::new();
+    let mut greeter_preview = false;
+
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -42,6 +54,17 @@ fn parse_args() -> Result<Cmd, String> {
             "--check" => mode = "check",
             "--print-theme" => mode = "print-theme",
             "--print-default-config" => return Ok(Cmd::PrintDefaultConfig),
+            "--greeter" => mode = "greeter",
+            "--greeter-preview" => {
+                mode = "greeter";
+                greeter_preview = true;
+            }
+            "--cmd" => {
+                let c = it
+                    .next()
+                    .ok_or_else(|| "--cmd exige um comando de sessão".to_string())?;
+                greeter_cmd = c.split_whitespace().map(|s| s.to_string()).collect();
+            }
             "--config" | "-c" => {
                 let p = it.next().ok_or_else(|| "--config exige um caminho".to_string())?;
                 config = Some(PathBuf::from(p));
@@ -52,9 +75,17 @@ fn parse_args() -> Result<Cmd, String> {
             other => return Err(format!("argumento desconhecido: {other}")),
         }
     }
+    if greeter_cmd.is_empty() {
+        greeter_cmd = vec!["start-hyprland".to_string()];
+    }
     Ok(match mode {
         "check" => Cmd::Check { config },
         "print-theme" => Cmd::PrintTheme { config },
+        "greeter" => Cmd::Greeter {
+            config,
+            cmd: greeter_cmd,
+            preview: greeter_preview,
+        },
         _ => Cmd::Run { config },
     })
 }
@@ -156,6 +187,31 @@ AMBIENTE:\n  WAYLAND_DISPLAY, XDG_*, RUST_LOG=debug|info|warn\n"
         }
         Cmd::Check { config } => inspect(config.as_deref(), true),
         Cmd::PrintTheme { config } => inspect(config.as_deref(), false),
+        Cmd::Greeter {
+            config,
+            cmd,
+            preview,
+        } => {
+            let paths = if preview {
+                EnvPaths::from_env()
+            } else {
+                EnvPaths::for_greeter()
+            };
+            let theme = match theme::load_effective(&paths, config.as_deref()) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("soberano-greeter: tema indisponível ({e}); usando padrão seguro");
+                    theme::minimal(&paths)
+                }
+            };
+            match greeter::run(theme, cmd, preview) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("soberano-greeter: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         Cmd::Run { config } => {
             let paths = EnvPaths::from_env();
             let theme = match theme::load_effective(&paths, config.as_deref()) {

@@ -94,6 +94,8 @@ pub struct ExternalTheme {
     pub anim_win_style: Option<String>,
     pub anim_ws_style: Option<String>,
     pub studio_title: Option<String>,
+    pub launcher_layout: Option<String>,
+    pub launcher_material: Option<String>,
     pub ui_toml: String,
 }
 
@@ -579,6 +581,8 @@ pub fn parse_theme_toml(
     let mut anim_win_style: Option<String> = None;
     let mut anim_ws_style: Option<String> = None;
     let mut studio_title: Option<String> = None;
+    let mut launcher_layout: Option<String> = None;
+    let mut launcher_material: Option<String> = None;
     let mut ui_lines: Vec<String> = Vec::new();
 
     let lines: Vec<&str> = raw.lines().collect();
@@ -835,6 +839,16 @@ pub fn parse_theme_toml(
             "gaps_in" => gaps_in = val.parse::<u8>().ok().map(|v| v.min(32)),
             "gaps_out" => gaps_out = val.parse::<u8>().ok().map(|v| v.min(48)),
             "blur" => blur = val.parse::<bool>().ok(),
+            "launcher_layout" => {
+                if let Some(l) = soberano_theme_style::LauncherLayout::from_slug(val) {
+                    launcher_layout = Some(l.slug().to_string());
+                }
+            }
+            "launcher_material" => {
+                if let Some(m) = soberano_theme_style::LauncherMaterial::from_slug(val) {
+                    launcher_material = Some(m.slug().to_string());
+                }
+            }
             _ => {}
         }
     }
@@ -916,6 +930,8 @@ pub fn parse_theme_toml(
         anim_win_style,
         anim_ws_style,
         studio_title,
+        launcher_layout,
+        launcher_material,
         ui_toml,
     })
 }

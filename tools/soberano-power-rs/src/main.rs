@@ -383,7 +383,23 @@ fn toggle_gamemode(dry_run: bool) {
             false
         };
         if !restored_live {
+            run_quiet("systemctl", &["--user", "reset-failed", "awww-daemon.service", "wayle.service"]);
             run_quiet("systemctl", &["--user", "start", "awww-daemon.service"]);
+            // Wait for systemd-owned awww-daemon socket + Wayland outputs before starting Wayle
+            // so Wayle never spawns a competing awww-daemon child that becomes <defunct>.
+            for _ in 0..40 {
+                if let Ok(out) = Command::new("awww")
+                    .arg("query")
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                {
+                    if out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty() {
+                        break;
+                    }
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
             spawn_restore_static_wallpaper();
         }
         run_quiet("systemctl", &["--user", "start", "wayle.service"]);
@@ -598,7 +614,13 @@ fn show_menu(dry_run: bool) {
         }
     }
 
-    let Ok(mut child) = Command::new("fuzzel")
+    let dmenu_bin = env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join("dotfiles/scripts/soberano-launcher-rs"))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "fuzzel".to_string());
+    let Ok(mut child) = Command::new(&dmenu_bin)
         .args(["--dmenu", "-p", "⚡ Perfil de Energia ❯ ", "-w", "58", "-l", "6"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

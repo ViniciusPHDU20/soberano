@@ -92,7 +92,6 @@ done
 
 DESKTOP_SOURCE_CORE=(
     awww
-    fuzzel
     matugen
     kitty
     hyprland
@@ -285,7 +284,7 @@ if [ -n "$BOOTSTRAP_PROFILE" ]; then
         info "[DRY-RUN] Bootstrap source ($BOOTSTRAP_PROFILE): ${DESKTOP_SOURCE_CORE[*]}"
         exit 0
     fi
-    for p in awww fuzzel matugen hyprland; do
+    for p in awww matugen hyprland; do
         if [ "$BOOTSTRAP_PROFILE" = "minimal" ] && { [ "$p" = "btop" ] || [ "$p" = "fastfetch" ]; }; then
             continue
         fi

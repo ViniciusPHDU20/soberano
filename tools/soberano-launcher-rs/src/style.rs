@@ -1,0 +1,422 @@
+//! Adaptive 48-theme + 8-layout + 7-material GTK4 CSS generator for soberano-launcher-rs.
+//! Zero hardcoded theme hex colors: 100% driven by Matugen tokens + `soberano-theme-style`.
+
+use soberano_theme_style::{
+    load_matugen_gtk_css, LauncherLayout, LauncherMaterial, ThemeUiStyle,
+};
+
+pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> String {
+    let base = ThemeUiStyle::active();
+    let colors = load_matugen_gtk_css();
+    let (st, texture) = match material {
+        Some(mat) => mat.apply_to_style(base, ".launcher-shell", ".launcher-row"),
+        None => (
+            base,
+            base.texture_css(".launcher-shell", ".launcher-row"),
+        ),
+    };
+    let resets = st.entry_and_scrollbar_css("@accent_color", "@window_fg_color");
+
+    let border_col = if st.neutral_shell_border {
+        format!("alpha(@window_fg_color, {:.2})", st.shell_border_alpha)
+    } else {
+        format!("alpha(@accent_color, {:.2})", st.shell_border_alpha)
+    };
+
+    let shell_bg = format!("alpha(@window_bg_color, {:.2})", st.shell_bg_alpha);
+    let shell_bw = st.shell_bw;
+    let shell_r = st.shell_radius;
+    let card_r = st.card_radius;
+    let ctrl_r = st.control_radius;
+    let pill_r = st.pill_radius;
+    let thumb_r = st.thumb_radius;
+    let font = st.font_family;
+    let ls = st.letter_spacing;
+
+    let backdrop_alpha = match layout {
+        LauncherLayout::GnomeGrid => "0.78",
+        LauncherLayout::CommandBar => "0.18",
+        LauncherLayout::StartTray | LauncherLayout::DockRail => "0.26",
+        LauncherLayout::AndroidDrawer => "0.34",
+        _ => "0.42",
+    };
+
+    format!(
+        "{colors}\n\
+        window, window.background {{ background-color: transparent; }}\n\
+        .launcher-backdrop {{ background-color: rgba(0, 0, 0, {backdrop_alpha}); }}\n\
+        .launcher-shell {{\n\
+            background-color: {shell_bg};\n\
+            border: {shell_bw}px solid {border_col};\n\
+            border-radius: {shell_r}px;\n\
+            color: @window_fg_color;\n\
+            font-family: {font};\n\
+            padding: 14px;\n\
+        }}\n\
+        /* Layout-specific shell structural geometry */\n\
+        .launcher-shell.layout-spotlight {{\n\
+            padding: 14px;\n\
+        }}\n\
+        .launcher-shell.layout-gnome-grid {{\n\
+            background-color: alpha(@window_bg_color, 0.84);\n\
+            border: none;\n\
+            border-radius: 0px;\n\
+            box-shadow: none;\n\
+            padding: 36px 56px 28px 56px;\n\
+        }}\n\
+        .launcher-shell.layout-start-tray {{\n\
+            padding: 0px;\n\
+        }}\n\
+        .launcher-shell.layout-android-drawer {{\n\
+            border-radius: 26px 26px 0px 0px;\n\
+            border-bottom: none;\n\
+            padding: 12px 22px 16px 22px;\n\
+        }}\n\
+        .launcher-shell.layout-split-inspector {{\n\
+            padding: 16px;\n\
+        }}\n\
+        .launcher-shell.layout-dock-rail {{\n\
+            border-radius: 0px;\n\
+            border-left: none;\n\
+            border-top: none;\n\
+            border-bottom: none;\n\
+            padding: 18px 14px;\n\
+        }}\n\
+        .launcher-shell.layout-command-bar {{\n\
+            border-radius: 0px;\n\
+            border-left: none;\n\
+            border-right: none;\n\
+            border-top: none;\n\
+            padding: 10px 24px 12px 24px;\n\
+        }}\n\
+        .launcher-shell.layout-bento-deck {{\n\
+            padding: 16px;\n\
+        }}\n\
+        .drawer-handle {{\n\
+            background-color: alpha(@window_fg_color, 0.28);\n\
+            border-radius: 999px;\n\
+            min-width: 56px;\n\
+            min-height: 5px;\n\
+            margin-bottom: 10px;\n\
+        }}\n\
+        .launcher-header {{ margin-bottom: 10px; }}\n\
+        .launcher-search-box {{\n\
+            background-color: alpha(@card_bg_color, 0.85);\n\
+            border: 1px solid alpha(@accent_color, 0.38);\n\
+            border-radius: {ctrl_r}px;\n\
+            padding: 6px 14px;\n\
+        }}\n\
+        .launcher-search-box:focus-within {{\n\
+            border-color: alpha(@accent_color, 0.92);\n\
+        }}\n\
+        .launcher-shell.layout-gnome-grid .launcher-search-box {{\n\
+            border-radius: 999px;\n\
+            padding: 8px 20px;\n\
+        }}\n\
+        .launcher-prompt {{\n\
+            color: @accent_color;\n\
+            font-weight: 700;\n\
+            font-size: 13px;\n\
+            letter-spacing: {ls};\n\
+            margin-right: 8px;\n\
+        }}\n\
+        entry.launcher-entry {{\n\
+            background: transparent;\n\
+            border: none;\n\
+            box-shadow: none;\n\
+            color: @window_fg_color;\n\
+            font-size: 15px;\n\
+            font-weight: 500;\n\
+            min-height: 28px;\n\
+        }}\n\
+        .launcher-tabs {{ margin-top: 8px; margin-bottom: 8px; }}\n\
+        button.mode-pill {{\n\
+            background-color: alpha(@card_bg_color, 0.55);\n\
+            border: 1px solid alpha(@window_fg_color, 0.14);\n\
+            border-radius: {pill_r}px;\n\
+            color: alpha(@window_fg_color, 0.78);\n\
+            padding: 4px 12px;\n\
+            font-size: 11px;\n\
+            font-weight: 700;\n\
+            letter-spacing: {ls};\n\
+        }}\n\
+        button.mode-pill:hover {{\n\
+            background-color: alpha(@accent_color, 0.16);\n\
+            border-color: alpha(@accent_color, 0.45);\n\
+            color: @window_fg_color;\n\
+        }}\n\
+        button.mode-pill.active {{\n\
+            background-color: alpha(@accent_color, 0.24);\n\
+            border-color: @accent_color;\n\
+            color: @accent_color;\n\
+        }}\n\
+        button.danger-pill {{\n\
+            background-color: alpha(@destructive_color, 0.14);\n\
+            border: 1px solid alpha(@destructive_color, 0.45);\n\
+            border-radius: {pill_r}px;\n\
+            color: @destructive_color;\n\
+            padding: 4px 10px;\n\
+            font-size: 11px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        button.danger-pill:hover {{ background-color: alpha(@destructive_color, 0.26); }}\n\
+        button.gnome-close-btn {{\n\
+            background-color: alpha(@card_bg_color, 0.65);\n\
+            border: 1px solid alpha(@window_fg_color, 0.18);\n\
+            border-radius: 999px;\n\
+            color: alpha(@window_fg_color, 0.80);\n\
+            min-width: 32px;\n\
+            min-height: 32px;\n\
+            padding: 0px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        button.gnome-close-btn:hover {{\n\
+            background-color: alpha(@destructive_color, 0.24);\n\
+            border-color: @destructive_color;\n\
+            color: @destructive_color;\n\
+        }}\n\
+        /* Start Tray (Kickoff) sidebar */\n\
+        .start-sidebar {{\n\
+            background-color: alpha(@card_bg_color, 0.48);\n\
+            border-right: 1px solid alpha(@window_fg_color, 0.12);\n\
+            padding: 14px 10px;\n\
+        }}\n\
+        .start-main-pane {{\n\
+            padding: 14px 16px;\n\
+        }}\n\
+        .start-brand {{\n\
+            color: @accent_color;\n\
+            font-size: 11px;\n\
+            font-weight: 800;\n\
+            letter-spacing: 1.4px;\n\
+            margin-bottom: 6px;\n\
+            padding: 2px 6px;\n\
+        }}\n\
+        button.start-nav-btn {{\n\
+            background-color: transparent;\n\
+            border: 1px solid transparent;\n\
+            border-radius: {ctrl_r}px;\n\
+            color: alpha(@window_fg_color, 0.80);\n\
+            padding: 8px 10px;\n\
+            font-size: 12px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        button.start-nav-btn:hover {{\n\
+            background-color: alpha(@accent_color, 0.14);\n\
+            color: @window_fg_color;\n\
+        }}\n\
+        button.start-nav-btn.active {{\n\
+            background-color: alpha(@accent_color, 0.22);\n\
+            border-color: alpha(@accent_color, 0.72);\n\
+            color: @accent_color;\n\
+        }}\n\
+        button.start-action-btn {{\n\
+            background-color: alpha(@window_bg_color, 0.45);\n\
+            border: 1px solid alpha(@window_fg_color, 0.12);\n\
+            border-radius: {ctrl_r}px;\n\
+            color: alpha(@window_fg_color, 0.78);\n\
+            padding: 6px 10px;\n\
+            font-size: 11px;\n\
+            font-weight: 600;\n\
+        }}\n\
+        button.start-action-btn:hover {{\n\
+            background-color: alpha(@accent_color, 0.18);\n\
+            border-color: alpha(@accent_color, 0.50);\n\
+            color: @window_fg_color;\n\
+        }}\n\
+        /* Split Inspector right panel */\n\
+        .inspector-pane {{\n\
+            background-color: alpha(@card_bg_color, 0.56);\n\
+            border: 1px solid alpha(@window_fg_color, 0.12);\n\
+            border-radius: {card_r}px;\n\
+            padding: 18px 16px;\n\
+            margin-left: 12px;\n\
+        }}\n\
+        .inspector-icon-box {{\n\
+            background-color: alpha(@window_bg_color, 0.55);\n\
+            border: 1px solid alpha(@accent_color, 0.28);\n\
+            border-radius: {card_r}px;\n\
+            padding: 14px;\n\
+            margin-bottom: 8px;\n\
+        }}\n\
+        .inspector-title {{\n\
+            color: @window_fg_color;\n\
+            font-size: 16px;\n\
+            font-weight: 800;\n\
+        }}\n\
+        .inspector-desc {{\n\
+            color: alpha(@window_fg_color, 0.72);\n\
+            font-size: 12px;\n\
+        }}\n\
+        .inspector-meta {{\n\
+            background-color: alpha(@window_bg_color, 0.55);\n\
+            border: 1px solid alpha(@window_fg_color, 0.10);\n\
+            border-radius: {ctrl_r}px;\n\
+            padding: 8px 10px;\n\
+            color: alpha(@window_fg_color, 0.68);\n\
+            font-size: 11px;\n\
+        }}\n\
+        button.inspector-launch-btn {{\n\
+            background-color: @accent_color;\n\
+            color: @accent_fg_color;\n\
+            border: none;\n\
+            border-radius: {ctrl_r}px;\n\
+            padding: 8px 14px;\n\
+            font-size: 12px;\n\
+            font-weight: 800;\n\
+        }}\n\
+        button.inspector-launch-btn:hover {{\n\
+            background-color: alpha(@accent_color, 0.86);\n\
+        }}\n\
+        /* Bento Deck frecency top strip */\n\
+        .bento-section-lbl {{\n\
+            color: alpha(@window_fg_color, 0.58);\n\
+            font-size: 10.5px;\n\
+            font-weight: 800;\n\
+            letter-spacing: 1.1px;\n\
+            margin-top: 2px;\n\
+            margin-bottom: 4px;\n\
+        }}\n\
+        button.bento-hero-card {{\n\
+            background-color: alpha(@card_bg_color, 0.66);\n\
+            border: 1px solid alpha(@accent_color, 0.30);\n\
+            border-radius: {card_r}px;\n\
+            padding: 10px 12px;\n\
+        }}\n\
+        button.bento-hero-card:hover {{\n\
+            background-color: alpha(@accent_color, 0.22);\n\
+            border-color: @accent_color;\n\
+        }}\n\
+        /* FlowBox Grid Tiles (Gnome Grid, Android Drawer, StartTray, Bento, CommandBar) */\n\
+        flowbox.launcher-grid {{\n\
+            background-color: transparent;\n\
+        }}\n\
+        flowbox.launcher-grid flowboxchild {{\n\
+            background-color: transparent;\n\
+            border-radius: {card_r}px;\n\
+            padding: 0px;\n\
+            outline: none;\n\
+        }}\n\
+        flowbox.launcher-grid flowboxchild:selected {{\n\
+            background-color: transparent;\n\
+        }}\n\
+        .grid-tile {{\n\
+            background-color: alpha(@card_bg_color, 0.44);\n\
+            border: 1px solid alpha(@window_fg_color, 0.09);\n\
+            border-radius: {card_r}px;\n\
+            padding: 12px 10px;\n\
+        }}\n\
+        .grid-tile.compact-tile {{\n\
+            padding: 8px 10px;\n\
+        }}\n\
+        .grid-tile.cmd-pill-tile {{\n\
+            padding: 5px 11px;\n\
+            border-radius: {pill_r}px;\n\
+        }}\n\
+        flowbox.launcher-grid flowboxchild:hover .grid-tile {{\n\
+            background-color: alpha(@accent_color, 0.14);\n\
+            border-color: alpha(@accent_color, 0.42);\n\
+        }}\n\
+        flowbox.launcher-grid flowboxchild:selected .grid-tile {{\n\
+            background-color: alpha(@accent_color, 0.24);\n\
+            border-color: @accent_color;\n\
+        }}\n\
+        .grid-tile-title {{\n\
+            color: @window_fg_color;\n\
+            font-size: 12px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        .calc-banner {{\n\
+            background-color: alpha(@accent_color, 0.15);\n\
+            border: 1px solid alpha(@accent_color, 0.60);\n\
+            border-radius: {card_r}px;\n\
+            padding: 10px 14px;\n\
+            margin-bottom: 8px;\n\
+        }}\n\
+        .calc-big-value {{\n\
+            color: @accent_color;\n\
+            font-size: 26px;\n\
+            font-weight: 800;\n\
+        }}\n\
+        .calc-inline-value {{\n\
+            color: @accent_color;\n\
+            font-size: 19px;\n\
+            font-weight: 800;\n\
+        }}\n\
+        .calc-base-pill {{\n\
+            background-color: alpha(@window_bg_color, 0.65);\n\
+            border: 1px solid alpha(@window_fg_color, 0.18);\n\
+            border-radius: {pill_r}px;\n\
+            padding: 2px 8px;\n\
+            font-size: 11px;\n\
+            color: alpha(@window_fg_color, 0.85);\n\
+        }}\n\
+        listbox.launcher-list {{\n\
+            background-color: transparent;\n\
+        }}\n\
+        listbox.launcher-list row {{\n\
+            background-color: transparent;\n\
+            padding: 2px 0;\n\
+            border-radius: {card_r}px;\n\
+        }}\n\
+        listbox.launcher-list row:selected {{\n\
+            background-color: transparent;\n\
+        }}\n\
+        .launcher-row {{\n\
+            background-color: alpha(@card_bg_color, 0.42);\n\
+            border: 1px solid alpha(@window_fg_color, 0.08);\n\
+            border-radius: {card_r}px;\n\
+            padding: 8px 12px;\n\
+        }}\n\
+        listbox.launcher-list row:hover .launcher-row {{\n\
+            background-color: alpha(@accent_color, 0.12);\n\
+            border-color: alpha(@accent_color, 0.35);\n\
+        }}\n\
+        listbox.launcher-list row:selected .launcher-row {{\n\
+            background-color: alpha(@accent_color, 0.22);\n\
+            border-color: @accent_color;\n\
+        }}\n\
+        .row-title {{\n\
+            color: @window_fg_color;\n\
+            font-size: 13.5px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        .row-sub {{\n\
+            color: alpha(@window_fg_color, 0.64);\n\
+            font-size: 11.5px;\n\
+        }}\n\
+        .row-badge {{\n\
+            background-color: alpha(@accent_color, 0.18);\n\
+            border: 1px solid alpha(@accent_color, 0.40);\n\
+            border-radius: {pill_r}px;\n\
+            color: @accent_color;\n\
+            padding: 2px 8px;\n\
+            font-size: 10.5px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        .clip-thumb {{\n\
+            border-radius: {thumb_r}px;\n\
+            border: 1px solid alpha(@window_fg_color, 0.22);\n\
+        }}\n\
+        .clip-swatch {{\n\
+            border-radius: {pill_r}px;\n\
+            border: 1px solid alpha(@window_fg_color, 0.35);\n\
+            min-width: 28px;\n\
+            min-height: 28px;\n\
+        }}\n\
+        .launcher-footer {{\n\
+            margin-top: 8px;\n\
+            padding-top: 6px;\n\
+            border-top: 1px solid alpha(@window_fg_color, 0.10);\n\
+            color: alpha(@window_fg_color, 0.58);\n\
+            font-size: 11px;\n\
+        }}\n\
+        .empty-hint {{\n\
+            color: alpha(@window_fg_color, 0.56);\n\
+            font-size: 13px;\n\
+            padding: 26px 12px;\n\
+        }}\n\
+        {texture}\n\
+        {resets}\n"
+    )
+}

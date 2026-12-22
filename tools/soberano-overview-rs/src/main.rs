@@ -10,11 +10,12 @@
 // ==============================================================================
 
 mod capture;
+mod switcher;
 
 use capture::{Capturer, Preview};
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, glib, Align, Application, ApplicationWindow, Box as GtkBox, CssProvider,
+    gdk, gdk_pixbuf, glib, Align, Application, ApplicationWindow, Box as GtkBox, CssProvider,
     EventControllerKey, EventControllerMotion, Fixed, GestureClick, IconLookupFlags,
     IconTheme, Image, Label, Orientation, Overflow, Picture, TextDirection,
     STYLE_PROVIDER_PRIORITY_USER,
@@ -811,23 +812,40 @@ fn preview_size(window: &WindowData, tile_w: i32, tile_h: i32) -> (i32, i32) {
     (width, height)
 }
 
-fn icon_for(class: &str, size: i32) -> Image {
+pub(crate) fn icon_for(class: &str, size: i32) -> Image {
     if let Some(display) = gdk::Display::default() {
         let theme = IconTheme::for_display(&display);
-        let name = if class.is_empty() { "application-x-executable" } else { class };
-        if theme.has_icon(name) {
-            let paintable = theme.lookup_icon(
-                name,
-                &[],
-                size,
-                1,
-                TextDirection::None,
-                IconLookupFlags::empty(),
-            );
-            return Image::from_paintable(Some(&paintable));
+        let name = if class.is_empty() {
+            "application-x-executable"
+        } else {
+            class
+        };
+        let resolved_name = if theme.has_icon(name) {
+            name
+        } else {
+            "application-x-executable"
+        };
+        let paintable = theme.lookup_icon(
+            resolved_name,
+            &[],
+            size,
+            1,
+            TextDirection::None,
+            IconLookupFlags::empty(),
+        );
+        if let Some(path) = paintable.file().and_then(|f| f.path()) {
+            let px = (size * 2).max(size);
+            if let Ok(pb) = gdk_pixbuf::Pixbuf::from_file_at_scale(&path, px, px, true) {
+                let tex = gdk::Texture::for_pixbuf(&pb);
+                let img = Image::from_paintable(Some(&tex));
+                img.set_pixel_size(size);
+                return img;
+            }
         }
     }
-    Image::from_icon_name("application-x-executable")
+    let img = Image::new();
+    img.set_pixel_size(size);
+    img
 }
 
 struct PreviewParts {
@@ -1274,7 +1292,35 @@ fn build_ui(app: &Application) {
 }
 
 fn main() {
-    if env::args().any(|argument| argument == "--toggle") {
+    let args: Vec<String> = env::args().collect();
+    let invoked_as_switcher = args
+        .first()
+        .is_some_and(|a| a.ends_with("soberano-switcher"));
+    if invoked_as_switcher
+        || args
+            .iter()
+            .any(|a| a == "--switcher" || a == "--switcher-prev")
+    {
+        let reverse = args
+            .iter()
+            .any(|a| a == "--switcher-prev" || a == "--prev" || a == "--reverse");
+        switcher::run(reverse);
+        return;
+    }
+
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "soberano-overview-rs — Overview de workspaces + Switcher Alt+Tab visual\n\
+             Uso:\n\
+               soberano-overview-rs                 Daemon do overview (Super + A)\n\
+               soberano-overview-rs --toggle        Alterna visibilidade do overview\n\
+               soberano-overview-rs --switcher      Abre switcher Alt+Tab visual (MRU)\n\
+               soberano-overview-rs --switcher-prev Abre switcher Alt+Tab reverso"
+        );
+        return;
+    }
+
+    if args.iter().any(|argument| argument == "--toggle") {
         match UnixStream::connect(socket_path()) {
             Ok(mut stream) => {
                 let _ = stream.write_all(b"toggle");

@@ -457,9 +457,9 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
     # Screen 3: Optional Components Checklist
     CHECKLIST_ITEMS=(
         "CORE"          "Hyprland Lua + Wayle Shell + Matugen Engine" "on"
-        "AUDIO"         "Pipewire + PulseAudio + Wireplumber + Pavucontrol" "on"
+        "AUDIO"         "PipeWire + WirePlumber + Soberano Audio (Rust)" "on"
         "FONTS"         "Nerd Fonts (JetBrainsMono, Meslo) + Emojis" "on"
-        "TOOLS"         "Kitty + Btop + Fastfetch + Fish + Grim/Slurp" "on"
+        "TOOLS"         "Kitty + Btop + Fastfetch + Fish + Soberano Launcher/Shot (Rust)" "on"
         "OPTIMIZE"      "Otimizar Makepkg com CFLAGS nativos (-march=native -j$CPU_CORES)" "on"
         "AUTOUPDATE"    "Sincronização Contínua Git (Atualização automática de dotfiles)" "on"
         "LIVEWALLPAPER" "Wallpaper Engine Steam (Opcional • requer app Steam; compila do GitHub)" "$([ "$INSTALL_LIVEWALLPAPER" = true ] && echo "on" || echo "off")"
@@ -467,7 +467,9 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
         "GAMING"        "Stack Gamer (Steam, Gamemode, MangoHud, Wine)" "$([ "$INSTALL_GAMING" = true ] && echo "on" || echo "off")"
     )
     if [ -z "$EXISTING_DM" ]; then
-        CHECKLIST_ITEMS+=("LOGIN_MGR" "Login TUI ultraleve (greetd + tuigreet → Hyprland)" "$([ "$INSTALL_GREETD" = true ] && echo "on" || echo "off")")
+        CHECKLIST_ITEMS+=("LOGIN_MGR" "Login gráfico 60 FPS (Soberano Greeter WGSL + fallback tuigreet)" "$([ "$INSTALL_GREETD" = true ] && echo "on" || echo "off")")
+    else
+        CHECKLIST_ITEMS+=("LOGIN_MGR" "Substituir ${EXISTING_DM} pelo Soberano Greeter (60 FPS WGSL + fallback tuigreet)" "off")
     fi
     if [ "$DISTRO_ID" = "cachyos" ] && [ ${#CACHYOS_GUI_APPS[@]} -gt 0 ]; then
         CHECKLIST_ITEMS+=("CLEAN_CACHYOS" "Remover apps GUI CachyOS (${CACHYOS_GUI_APPS[*]}) • mantém base/kernel" "$([ "$REMOVE_CACHYOS_APPS" = true ] && echo "on" || echo "off")")
@@ -489,9 +491,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
     if echo "$COMPONENTS" | grep -qw "OPTIMIZE"; then INSTALL_OPTIMIZE=true; else INSTALL_OPTIMIZE=false; fi
     if echo "$COMPONENTS" | grep -qw "AUTOUPDATE"; then INSTALL_AUTOUPDATE=true; else INSTALL_AUTOUPDATE=false; fi
     if echo "$COMPONENTS" | grep -qw "CLEAN_CACHYOS"; then REMOVE_CACHYOS_APPS=true; else REMOVE_CACHYOS_APPS=false; fi
-    if [ -z "$EXISTING_DM" ]; then
-        if echo "$COMPONENTS" | grep -qw "LOGIN_MGR"; then INSTALL_GREETD=true; else INSTALL_GREETD=false; fi
-    fi
+    if echo "$COMPONENTS" | grep -qw "LOGIN_MGR"; then INSTALL_GREETD=true; else INSTALL_GREETD=false; fi
 
     # Screen 4: Initial Soberano Unified Theme Bundle Selection
     THEME_CHOICES=(
@@ -541,7 +541,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
     CONFIRM_MSG+=" • \Zb\Z7Wallpaper Engine:\Zn  $([ "$INSTALL_LIVEWALLPAPER" = true ] && echo "Sim (Vídeos e cenas animadas)" || echo "Não (Apenas estáticos awww)")\n"
     CONFIRM_MSG+=" • \Zb\Z7Stack Gamer:\Zn       $([ "$INSTALL_GAMING" = true ] && echo "Sim" || echo "Não")\n"
     CONFIRM_MSG+=" • \Zb\Z7Shaders GLSL:\Zn      $([ "$INSTALL_SHADERS" = true ] && echo "Sim" || echo "Não")\n"
-    CONFIRM_MSG+=" • \Zb\Z7Menu de Login:\Zn     $([ "$INSTALL_GREETD" = true ] && echo "greetd + tuigreet (Hyprland no boot)" || echo "${EXISTING_DM:-Manual via TTY}")\n"
+    CONFIRM_MSG+=" • \Zb\Z7Menu de Login:\Zn     $([ "$INSTALL_GREETD" = true ] && echo "Soberano Greeter (WGSL 60 FPS + fallback tuigreet)" || echo "${EXISTING_DM:-Manual via TTY}")\n"
     CONFIRM_MSG+=" • \Zb\Z7Gestos Touchpad:\Zn   $([ "$ENABLE_TOUCHPAD" = true ] && echo "Ativo" || echo "Desativado")\n\n"
 
     if [ "$DRY_RUN" = true ]; then
@@ -579,7 +579,7 @@ if [ "$DRY_RUN" = true ]; then
         REPORT_MSG+=" • \Zb\Z7Wallpaper Engine:\Zn    $([ "$INSTALL_LIVEWALLPAPER" = true ] && echo "linux-wallpaperengine (Vídeos Steam)" || echo "Ignorado (Apenas estáticos awww)")\n"
         REPORT_MSG+=" • \Zb\Z7Stack Gamer:\Zn         $([ "$INSTALL_GAMING" = true ] && echo "Steam, Gamemode, Mangohud, Wine" || echo "Ignorado")\n"
         REPORT_MSG+=" • \Zb\Z7Shaders Hyprland:\Zn    $([ "$INSTALL_SHADERS" = true ] && echo "Ativados (Super + Alt + S)" || echo "Ignorado")\n"
-        REPORT_MSG+=" • \Zb\Z7Menu de Login:\Zn       $([ "$INSTALL_GREETD" = true ] && echo "greetd + tuigreet (Hyprland no boot)" || echo "${EXISTING_DM:-Manual via TTY}")\n"
+        REPORT_MSG+=" • \Zb\Z7Menu de Login:\Zn       $([ "$INSTALL_GREETD" = true ] && echo "Soberano Greeter (WGSL 60 FPS + fallback tuigreet)" || echo "${EXISTING_DM:-Manual via TTY}")\n"
         REPORT_MSG+=" • \Zb\Z7Backups (.bak):\Zn       $([ ${#EXISTING_BACKUP_TARGETS[@]} -gt 0 ] && echo "${EXISTING_BACKUP_TARGETS[*]}" || echo "nenhum (links já alinhados ou ausentes)")\n\n"
         REPORT_MSG+="\Zb\Z2Status do Sistema:\ZB\Zn 100% Intacto (Zero alterações realizadas).\n\n"
         REPORT_MSG+="Para aplicar a instalação real quando desejar, basta rodar:\n"
@@ -611,7 +611,7 @@ if [ "$DRY_RUN" = true ]; then
         printf " • Tema Soberano:     Tema #%s\n" "$CHOSEN_THEME"
         printf " • Stack Gamer:       %s\n" "$([ "$INSTALL_GAMING" = true ] && echo "Sim" || echo "Não")"
         printf " • Shaders GLSL:      %s\n" "$([ "$INSTALL_SHADERS" = true ] && echo "Sim" || echo "Não")"
-        printf " • Menu de Login:     %s\n" "$([ "$INSTALL_GREETD" = true ] && echo "greetd + tuigreet (Hyprland no boot)" || echo "${EXISTING_DM:-Manual via TTY}")"
+        printf " • Menu de Login:     %s\n" "$([ "$INSTALL_GREETD" = true ] && echo "Soberano Greeter (WGSL 60 FPS + fallback tuigreet)" || echo "${EXISTING_DM:-Manual via TTY}")"
         if [ "$DISTRO_ID" = "cachyos" ] && [ ${#CACHYOS_GUI_APPS[@]} -gt 0 ]; then
             printf " • Limpar CachyOS:    %s\n" "$([ "$REMOVE_CACHYOS_APPS" = true ] && echo "Sim (${CACHYOS_GUI_APPS[*]})" || echo "Não (mantém: ${CACHYOS_GUI_APPS[*]})")"
         fi
@@ -822,7 +822,6 @@ if [ "$INSTALL_PROFILE" = "minimal" ]; then
         pam
         xdg-desktop-portal-hyprland
         polkit
-        hyprpolkitagent
         pipewire
         pipewire-pulse
         wireplumber
@@ -831,16 +830,11 @@ if [ "$INSTALL_PROFILE" = "minimal" ]; then
         noto-fonts
         kitty
         fish
-        fuzzel
         awww
         cliphist
         wl-clipboard
-        grim
-        slurp
-        swappy
         brightnessctl
         libnotify
-        python
         gtk4
         gtk4-layer-shell
         adw-gtk-theme
@@ -855,7 +849,6 @@ else
         qt5-wayland
         qt6-wayland
         polkit
-        hyprpolkitagent
 
         # Audio Engine (pipewire-jack is added conditionally below if no `jack` provider like CachyOS jack2 exists)
         pipewire
@@ -924,7 +917,6 @@ else
         nemo
         firefox
         gnome-text-editor
-        gnome-calculator
 
         # Utilities & Shell Stack
         kitty
@@ -932,17 +924,11 @@ else
         fastfetch
         fish
         awww
-        fuzzel
         cliphist
         wl-clipboard
-        grim
-        slurp
-        swappy
-        hyprpicker
         brightnessctl
         libnotify
         imagemagick
-        python
         gtk4
         gtk4-layer-shell
         adw-gtk-theme
@@ -974,7 +960,7 @@ else
     info "Toolchain Rust já satisfeita (ex.: rustup) — mantendo sem conflito."
 fi
 
-# Lightweight TUI login manager when requested (clean installs without existing DM)
+# Native WGSL greeter + TUI fallback when requested (clean installs without existing DM)
 if [ "$INSTALL_GREETD" = true ]; then
     SYSTEM_STACK+=(greetd greetd-tuigreet)
 fi
@@ -1024,20 +1010,6 @@ else
     if [ "$INSTALL_LIVEWALLPAPER" = true ]; then
         info "Instalando Wallpaper Engine opcional direto do GitHub (sem proxy lento)..."
         $AUR_CMD -S --needed --noconfirm linux-wallpaperengine-git || warn "Falha opcional ao instalar linux-wallpaperengine-git — wallpapers estáticos awww continuam funcionando."
-    fi
-fi
-
-# 8b. Shared-library ABI sanity check for fuzzel (handles upstream Arch resvg/fuzzel soname mismatch)
-if command -v fuzzel >/dev/null 2>&1 && ! fuzzel --version >/dev/null 2>&1; then
-    warn "fuzzel falhou ao abrir (incompatibilidade de biblioteca no repositório, ex: libresvg) — sincronizando..."
-    sudo pacman -Syu --noconfirm fuzzel resvg >/dev/null 2>&1 || true
-    if ! fuzzel --version >/dev/null 2>&1; then
-        warn "Compilando fuzzel-git contra a versão atual do resvg do sistema..."
-        sudo pacman -Rdd --noconfirm fuzzel >/dev/null 2>&1 || true
-        if ! $AUR_CMD -S --needed --noconfirm fuzzel-git; then
-            sudo pacman -S --needed --noconfirm fuzzel >/dev/null 2>&1 || true
-            warn "Não foi possível recompilar fuzzel-git automaticamente."
-        fi
     fi
 fi
 
@@ -1315,6 +1287,18 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberan
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sounds-gen-rs" "$HOME/.local/bin/soberano-sounds-gen" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-lock-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-lock" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-lock-rs" "$HOME/.local/bin/soberano-greeter" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-overview-rs" "$HOME/.local/bin/soberano-switcher" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-launcher-rs" "$HOME/.local/bin/soberano-launcher-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-launcher-rs" "$HOME/.local/bin/soberano-launcher" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-shot-rs" "$HOME/.local/bin/soberano-shot-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-shot-rs" "$HOME/.local/bin/soberano-shot" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-polkit-rs" "$HOME/.local/bin/soberano-polkit-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-polkit-rs" "$HOME/.local/bin/soberano-polkit" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-polkitd" "$HOME/.local/bin/soberano-polkitd" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" "$HOME/.local/bin/soberano-setup-greeter" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-session-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-session" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
@@ -1422,7 +1406,7 @@ fi
 
 # 10.2 Precompiled Binaries Architecture Compatibility Check
 info "Verificando compatibilidade dos binários compilados na CPU..."
-for bin_name in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod; do
+for bin_name in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd soberano-session-rs; do
     bin_path="$DOTFILES_DIR/scripts/$bin_name"
     if [ -x "$bin_path" ]; then
         rc=0
@@ -1481,14 +1465,16 @@ systemctl --user daemon-reload >/dev/null 2>&1 || true
 systemctl --user enable --now pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
     systemctl --user try-restart pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
-    systemctl --user enable --now hyprpolkitagent.service >/dev/null 2>&1 || true
+    systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
+    systemctl --user enable --now soberano-polkit.service >/dev/null 2>&1 || true
     systemctl --user enable --now wayle.service >/dev/null 2>&1 || true
     systemctl --user enable --now awww-daemon.service >/dev/null 2>&1 || true
     systemctl --user enable --now soberano-soundd.service >/dev/null 2>&1 || true
     systemctl --user enable --now soberano-audiod.service >/dev/null 2>&1 || true
 else
     # Sem sessão gráfica ativa (SSH/TTY): apenas habilita para evitar processo zumbi GTK no D-Bus
-    systemctl --user enable hyprpolkitagent.service >/dev/null 2>&1 || true
+    systemctl --user disable hyprpolkitagent.service >/dev/null 2>&1 || true
+    systemctl --user enable soberano-polkit.service >/dev/null 2>&1 || true
     systemctl --user enable wayle.service >/dev/null 2>&1 || true
     systemctl --user enable awww-daemon.service >/dev/null 2>&1 || true
     systemctl --user enable soberano-soundd.service >/dev/null 2>&1 || true
@@ -1499,28 +1485,22 @@ if [ "$INSTALL_AUTOUPDATE" = true ]; then
     success "Auto-atualizador periódico ativado (soberano-autoupdate.timer)!"
 fi
 
-# 12b. Lightweight TUI Login Manager (greetd + tuigreet)
+# 12b. Soberano Greeter (greetd + motor 60 FPS WGSL nativo com fallback automático tuigreet)
 if [ "$INSTALL_GREETD" = true ] && [ "$DRY_RUN" != true ]; then
-    info "Configurando menu de login ultraleve (greetd + tuigreet)..."
-    HYPR_LAUNCH_BIN="Hyprland"
-    command -v start-hyprland >/dev/null 2>&1 && HYPR_LAUNCH_BIN="start-hyprland"
-    sudo mkdir -p /etc/greetd /var/cache/tuigreet
-    if id greeter >/dev/null 2>&1; then
-        sudo chown greeter:greeter /var/cache/tuigreet
+    info "Configurando login gráfico Soberano Greeter (greetd + WGSL 60 FPS)..."
+    _greeter_args=()
+    if [ -n "$EXISTING_DM" ] && [ "$EXISTING_DM" != "greetd" ]; then
+        if [ "$INTERACTIVE" = true ] && [ -t 0 ] && [ -t 1 ]; then
+            _greeter_args=(--interactive-migrate)
+        else
+            _greeter_args=(--replace-dm --non-interactive)
+        fi
+    else
+        _greeter_args=(--non-interactive)
     fi
-    if [ -f /etc/greetd/config.toml ] && ! grep -q "tuigreet" /etc/greetd/config.toml 2>/dev/null; then
-        sudo cp /etc/greetd/config.toml "/etc/greetd/config.toml.bak.$(date +%s)"
-    fi
-    sudo tee /etc/greetd/config.toml >/dev/null << GREETD_EOF
-[terminal]
-vt = 1
-
-[default_session]
-command = "tuigreet --time --remember --remember-user-session --asterisks --sessions /usr/share/wayland-sessions --cmd ${HYPR_LAUNCH_BIN}"
-user = "greeter"
-GREETD_EOF
-    sudo systemctl enable greetd.service >/dev/null 2>&1 || warn "Falha ao habilitar greetd.service."
-    success "Menu de login greetd + tuigreet configurado para abrir o Hyprland no boot!"
+    CHOSEN_THEME="$CHOSEN_THEME" bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" "${_greeter_args[@]}" \
+        && success "Soberano Greeter (greetd + WGSL 60 FPS + fallback tuigreet) configurado para o boot!" \
+        || warn "Falha parcial ao configurar Soberano Greeter."
 fi
 
 # 13. Live Session Reload
@@ -1542,7 +1522,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
 
 \ZbPrincipais Atalhos:\Zn
  • \ZbSuper + Enter:\Zn     Abrir Terminal Kitty
- • \ZbSuper + D:\Zn         Lançador de Aplicativos (Fuzzel)
+ • \ZbSuper + D:\Zn         Lançador Nativo Soberano (8 layouts + Calc/Clipboard)
  • \ZbSuper + A:\Zn         Overview Nativo de Workspaces
  • \ZbSuper + W:\Zn         Galeria de Wallpapers GTK4 (Cinema Studio)
  • \ZbSuper + Ctrl + B:\Zn  Seletor de Temas Soberano (23 Bundles)
@@ -1551,7 +1531,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
  • \ZbSuper + M:\Zn         Gerenciador de Monitores & Hz (Display Picker)
  • \ZbSuper + K:\Zn         Cheat-Sheet de Teclas e Comandos
 
-$(if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then echo "Sua sessão atual foi 100% atualizada sem reiniciar!"; elif [ "$INSTALL_GREETD" = true ]; then echo "Menu \Zbgreetd + tuigreet\Zn ativo no boot! Reinicie ou digite \Zb\Z2start-hyprland\ZB\Zn agora."; else echo "Para iniciar seu desktop agora mesmo, digite:\n   \Zb\Z2Hyprland\ZB\Zn"; fi)" \
+$(if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then echo "Sua sessão atual foi 100% atualizada sem reiniciar!"; elif [ "$INSTALL_GREETD" = true ]; then echo "Login gráfico \ZbSoberano Greeter (60 FPS WGSL)\Zn ativo no boot! Reinicie ou digite \Zb\Z2start-hyprland\ZB\Zn agora."; else echo "Para iniciar seu desktop agora mesmo, digite:\n   \Zb\Z2Hyprland\ZB\Zn"; fi)" \
         19 74
     dialog --clear
     clear
@@ -1562,7 +1542,7 @@ else
     success "================================================================"
     if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
         if [ "$INSTALL_GREETD" = true ]; then
-            printf "${C_BOLD}Menu de login (greetd + tuigreet) habilitado para abrir o Hyprland no próximo boot.${C_RESET}\n"
+            printf "${C_BOLD}Login gráfico (Soberano Greeter 60 FPS WGSL + fallback tuigreet) habilitado no boot.${C_RESET}\n"
             printf "${C_BOLD}Para entrar imediatamente nesta sessão sem reiniciar:${C_RESET}\n"
         else
             printf "${C_BOLD}Para iniciar sua interface gráfica completa agora mesmo:${C_RESET}\n"

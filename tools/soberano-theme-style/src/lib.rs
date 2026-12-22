@@ -34,6 +34,10 @@ pub const ACTIVE_EXT_SLUG_FILE: &str = "soberano_active_ext_theme.txt";
 pub const ACTIVE_UI_OVERRIDE_FILE: &str = "soberano_active_theme_ui.toml";
 pub const ACTIVE_FONT_FILE: &str = "soberano_active_font.txt";
 pub const MATUGEN_LIGHT_FILE: &str = "soberano_matugen_light.txt";
+pub const LAUNCHER_LAYOUT_FILE: &str = "soberano_launcher_layout.txt";
+pub const LAUNCHER_MATERIAL_FILE: &str = "soberano_launcher_material.txt";
+pub const LAUNCHER_SOUND_FILE: &str = "soberano_launcher_sound.txt";
+pub const LAUNCHER_EXT_DEFAULTS_FILE: &str = "soberano_launcher_ext_defaults.txt";
 
 /// Returns `true` when the currently applied theme uses Matugen light mode.
 pub fn is_light_theme_active() -> bool {
@@ -992,6 +996,511 @@ impl ThemeUiStyle {
     }
 }
 
+// ============================================================================
+// Launcher Structural Layouts & Surface Materials (shared by launcher + Studio)
+// ============================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LauncherLayout {
+    Spotlight,
+    GnomeGrid,
+    StartTray,
+    AndroidDrawer,
+    SplitInspector,
+    DockRail,
+    CommandBar,
+    BentoDeck,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LauncherLayoutMeta {
+    pub layout: LauncherLayout,
+    pub slug: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+    pub chips: [&'static str; 3],
+}
+
+pub const LAUNCHER_LAYOUTS: &[LauncherLayoutMeta] = &[
+    LauncherLayoutMeta {
+        layout: LauncherLayout::Spotlight,
+        slug: "spotlight",
+        title: "Spotlight",
+        summary: "Card central flutuante de busca rápida em lista",
+        chips: ["Lista", "Centro", "Teclado"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::GnomeGrid,
+        slug: "gnome-grid",
+        title: "Gnome Grid",
+        summary: "Grade em tela cheia 6×3 com ícones grandes e busca em cápsula",
+        chips: ["Grade 6×3", "Tela Cheia", "Ícones 52px"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::StartTray,
+        slug: "start-tray",
+        title: "Bandeja Start",
+        summary: "Menu estilo KDE Kickoff ancorado no canto com sidebar e ações rápidas",
+        chips: ["Canto", "Sidebar", "Sistema"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::AndroidDrawer,
+        slug: "android-drawer",
+        title: "Android Drawer",
+        summary: "Gaveta na base da tela com grade densa e barra de busca inferior",
+        chips: ["Base", "Grade 5×", "Busca Baixa"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::SplitInspector,
+        slug: "split-inspector",
+        title: "Split Inspector",
+        summary: "Duas colunas estilo Raycast com painel lateral de detalhes e preview",
+        chips: ["2 Colunas", "Preview", "Detalhes"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::DockRail,
+        slug: "dock-rail",
+        title: "Dock Rail",
+        summary: "Faixa lateral vertical de altura total ancorada na borda esquerda",
+        chips: ["Lateral", "Altura Total", "Tático"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::CommandBar,
+        slug: "command-bar",
+        title: "Command Bar",
+        summary: "Tira horizontal compacta no topo estilo dropdown / dmenu",
+        chips: ["Topo", "Compacto", "Dropdown"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::BentoDeck,
+        slug: "bento-deck",
+        title: "Bento Deck",
+        summary: "Mosaico modular em 2 colunas com mais usados destacados no topo",
+        chips: ["Bento 2×", "Frecency", "Cards"],
+    },
+];
+
+impl LauncherLayout {
+    pub fn from_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "spotlight" | "card" | "list" => Some(Self::Spotlight),
+            "gnome-grid" | "gnome" | "grid" | "fullscreen" => Some(Self::GnomeGrid),
+            "start-tray" | "start" | "kickoff" | "bandeja" | "tray" => Some(Self::StartTray),
+            "android-drawer" | "android" | "drawer" | "bottom" => Some(Self::AndroidDrawer),
+            "split-inspector" | "split" | "raycast" | "inspector" => Some(Self::SplitInspector),
+            "dock-rail" | "dock" | "rail" | "sidebar" => Some(Self::DockRail),
+            "command-bar" | "command" | "topbar" | "dropdown" => Some(Self::CommandBar),
+            "bento-deck" | "bento" | "deck" | "mosaic" => Some(Self::BentoDeck),
+            _ => None,
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        LAUNCHER_LAYOUTS
+            .iter()
+            .find(|m| m.layout == self)
+            .map(|m| m.slug)
+            .unwrap_or("spotlight")
+    }
+
+    pub fn meta(self) -> &'static LauncherLayoutMeta {
+        LAUNCHER_LAYOUTS
+            .iter()
+            .find(|m| m.layout == self)
+            .unwrap_or(&LAUNCHER_LAYOUTS[0])
+    }
+
+    pub fn default_for_theme(theme_id: u8) -> Self {
+        match theme_id {
+            1 | 4 | 15 | 21 => Self::Spotlight,
+            2 | 10 | 16 => Self::SplitInspector,
+            3 | 12 | 20 => Self::BentoDeck,
+            5 | 13 | 19 | 23 => Self::StartTray,
+            6 => Self::DockRail,
+            7 | 9 | 18 => Self::GnomeGrid,
+            8 | 17 | 22 => Self::AndroidDrawer,
+            11 | 14 => Self::CommandBar,
+            _ => Self::Spotlight,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LauncherMaterial {
+    Glass,
+    Matte,
+    Brutalist,
+    Neon,
+    Paper,
+    Oled,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LauncherMaterialMeta {
+    pub material: LauncherMaterial,
+    pub slug: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+    pub badge: &'static str,
+}
+
+pub const LAUNCHER_MATERIALS: &[LauncherMaterialMeta] = &[
+    LauncherMaterialMeta {
+        material: LauncherMaterial::Glass,
+        slug: "glass",
+        title: "Vidro Fosco",
+        summary: "Translucidez suave com blur do compositor e brilho especular",
+        badge: "GLASS",
+    },
+    LauncherMaterialMeta {
+        material: LauncherMaterial::Matte,
+        slug: "matte",
+        title: "Fosco Sólido",
+        summary: "Superfície opaca limpa com leitura máxima e baixo ruído",
+        badge: "MATTE",
+    },
+    LauncherMaterialMeta {
+        material: LauncherMaterial::Brutalist,
+        slug: "brutalist",
+        title: "Brutalista / CAD",
+        summary: "Cantos 0px, bordas técnicas, micro-grade e tipografia mono",
+        badge: "CAD 0PX",
+    },
+    LauncherMaterialMeta {
+        material: LauncherMaterial::Neon,
+        slug: "neon",
+        title: "Neon / Cyber",
+        summary: "Glow energético na borda e filete lateral no acento do tema",
+        badge: "NEON",
+    },
+    LauncherMaterialMeta {
+        material: LauncherMaterial::Paper,
+        slug: "paper",
+        title: "Papel Editorial",
+        summary: "Bordas hairline neutras e cartões táteis com contraste suave",
+        badge: "PAPER",
+    },
+    LauncherMaterialMeta {
+        material: LauncherMaterial::Oled,
+        slug: "oled",
+        title: "OLED Pitch",
+        summary: "Superfície preta pura com acento fino de alto contraste",
+        badge: "OLED",
+    },
+];
+
+impl LauncherMaterial {
+    pub fn from_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "glass" | "vidro" | "frost" => Some(Self::Glass),
+            "matte" | "fosco" | "solid" => Some(Self::Matte),
+            "brutalist" | "cad" | "sharp" => Some(Self::Brutalist),
+            "neon" | "cyber" | "glow" => Some(Self::Neon),
+            "paper" | "editorial" | "origami" => Some(Self::Paper),
+            "oled" | "pitch" | "amoled" => Some(Self::Oled),
+            _ => None,
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        LAUNCHER_MATERIALS
+            .iter()
+            .find(|m| m.material == self)
+            .map(|m| m.slug)
+            .unwrap_or("matte")
+    }
+
+    pub fn meta(self) -> &'static LauncherMaterialMeta {
+        LAUNCHER_MATERIALS
+            .iter()
+            .find(|m| m.material == self)
+            .unwrap_or(&LAUNCHER_MATERIALS[0])
+    }
+
+    /// Morphs surface parameters and produces pure Matugen-tokenized material CSS
+    /// (zero hardcoded theme `#rrggbb` hex values).
+    pub fn apply_to_style(
+        self,
+        mut st: ThemeUiStyle,
+        shell_sel: &str,
+        card_sel: &str,
+    ) -> (ThemeUiStyle, String) {
+        match self {
+            Self::Glass => {
+                st.shell_bg_alpha = 0.78;
+                st.shell_border_alpha = 0.34;
+                st.neutral_shell_border = true;
+                st.shell_bw = 1;
+                st.shell_radius = st.shell_radius.max(18);
+                st.card_radius = st.card_radius.max(12);
+                st.control_radius = st.control_radius.max(12);
+                st.pill_radius = 999;
+                let css = format!(
+                    "{shell_sel} {{ \
+                        background-image: linear-gradient(155deg, alpha(@window_fg_color, 0.08) 0%, transparent 45%, alpha(@accent_color, 0.06) 100%); \
+                        box-shadow: 0 28px 72px rgba(0, 0, 0, 0.62), inset 0 1px 0 alpha(@window_fg_color, 0.24); \
+                    }}\n\
+                    {card_sel} {{ \
+                        background-color: alpha(@card_bg_color, 0.34); \
+                        border-color: alpha(@window_fg_color, 0.14); \
+                    }}"
+                );
+                (st, css)
+            }
+            Self::Matte => {
+                st.shell_bg_alpha = 0.98;
+                st.shell_border_alpha = 0.24;
+                st.neutral_shell_border = true;
+                st.shell_bw = 1;
+                st.shell_radius = st.shell_radius.clamp(8, 16);
+                st.card_radius = st.card_radius.clamp(6, 12);
+                st.control_radius = st.control_radius.clamp(6, 12);
+                let css = format!(
+                    "{shell_sel} {{ \
+                        background-image: none; \
+                        box-shadow: 0 18px 46px rgba(0, 0, 0, 0.56); \
+                    }}\n\
+                    {card_sel} {{ \
+                        background-color: alpha(@card_bg_color, 0.78); \
+                        border-color: alpha(@window_fg_color, 0.08); \
+                    }}"
+                );
+                (st, css)
+            }
+            Self::Brutalist => {
+                st.shell_bg_alpha = 0.97;
+                st.shell_border_alpha = 0.88;
+                st.neutral_shell_border = false;
+                st.shell_bw = 2;
+                st.shell_radius = 0;
+                st.card_radius = 0;
+                st.control_radius = 0;
+                st.pill_radius = 0;
+                st.thumb_radius = 0;
+                st.font_family = "'JetBrainsMono Nerd Font', 'Fira Mono', monospace";
+                st.letter_spacing = "0.75px";
+                let css = format!(
+                    "{shell_sel} {{ \
+                        background-image: \
+                            repeating-linear-gradient(90deg, alpha(@accent_color, 0.06) 0px, alpha(@accent_color, 0.06) 1px, transparent 1px, transparent 24px), \
+                            repeating-linear-gradient(0deg, alpha(@accent_color, 0.06) 0px, alpha(@accent_color, 0.06) 1px, transparent 1px, transparent 24px); \
+                        box-shadow: 8px 8px 0px alpha(@accent_color, 0.34); \
+                    }}\n\
+                    {card_sel} {{ \
+                        border-left: 3px solid alpha(@accent_color, 0.72); \
+                    }}"
+                );
+                (st, css)
+            }
+            Self::Neon => {
+                st.shell_bg_alpha = 0.90;
+                st.shell_border_alpha = 0.92;
+                st.neutral_shell_border = false;
+                st.shell_bw = 2;
+                st.shell_radius = st.shell_radius.clamp(6, 14);
+                st.card_radius = st.card_radius.clamp(4, 10);
+                let css = format!(
+                    "{shell_sel} {{ \
+                        background-image: radial-gradient(circle at 18% 0%, alpha(@accent_color, 0.22), transparent 52%), \
+                                          repeating-linear-gradient(135deg, alpha(@accent_color, 0.05) 0px, alpha(@accent_color, 0.05) 1px, transparent 1px, transparent 14px); \
+                        box-shadow: 0 24px 66px rgba(0, 0, 0, 0.78), 0 0 28px alpha(@accent_color, 0.34), inset 0 1px 0 alpha(@accent_color, 0.70); \
+                    }}\n\
+                    {card_sel} {{ \
+                        border-left: 3px solid alpha(@accent_color, 0.85); \
+                        background-color: alpha(@card_bg_color, 0.56); \
+                    }}"
+                );
+                (st, css)
+            }
+            Self::Paper => {
+                st.shell_bg_alpha = 0.99;
+                st.shell_border_alpha = 0.22;
+                st.neutral_shell_border = true;
+                st.shell_bw = 1;
+                st.shell_radius = 4;
+                st.card_radius = 3;
+                st.control_radius = 3;
+                st.pill_radius = 4;
+                st.thumb_radius = 2;
+                let css = format!(
+                    "{shell_sel} {{ \
+                        background-image: repeating-linear-gradient(0deg, alpha(@window_fg_color, 0.025) 0px, alpha(@window_fg_color, 0.025) 1px, transparent 1px, transparent 28px); \
+                        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.24), inset 0 0 0 4px alpha(@window_fg_color, 0.04); \
+                    }}\n\
+                    {card_sel} {{ \
+                        background-color: alpha(@card_bg_color, 0.52); \
+                        border: 1px solid alpha(@window_fg_color, 0.14); \
+                    }}"
+                );
+                (st, css)
+            }
+            Self::Oled => {
+                st.shell_bg_alpha = 0.99;
+                st.shell_border_alpha = 0.72;
+                st.neutral_shell_border = false;
+                st.shell_bw = 1;
+                st.shell_radius = st.shell_radius.clamp(6, 14);
+                st.card_radius = st.card_radius.clamp(4, 10);
+                let css = format!(
+                    "{shell_sel} {{ \
+                        background-color: rgba(0, 0, 0, 0.97); \
+                        background-image: none; \
+                        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.92), 0 0 0 1px alpha(@accent_color, 0.45); \
+                    }}\n\
+                    {card_sel} {{ \
+                        background-color: rgba(12, 12, 14, 0.94); \
+                        border-color: alpha(@window_fg_color, 0.12); \
+                    }}"
+                );
+                (st, css)
+            }
+        }
+    }
+}
+
+fn read_ext_launcher_default(key: &str) -> Option<String> {
+    let raw = fs::read_to_string(cache_dir().join(LAUNCHER_EXT_DEFAULTS_FILE)).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == key {
+                let val = v.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Persists optional Store theme defaults for `"auto"` mode (never overwrites user manual overrides).
+pub fn write_external_launcher_defaults(layout: Option<&str>, material: Option<&str>) {
+    let path = cache_dir().join(LAUNCHER_EXT_DEFAULTS_FILE);
+    let mut out = String::new();
+    if let Some(l) = layout.and_then(LauncherLayout::from_slug) {
+        out.push_str(&format!("layout={}\n", l.slug()));
+    }
+    if let Some(m) = material.and_then(LauncherMaterial::from_slug) {
+        out.push_str(&format!("material={}\n", m.slug()));
+    }
+    if out.is_empty() {
+        let _ = fs::remove_file(path);
+    } else {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, out);
+    }
+}
+
+pub fn read_launcher_layout_setting() -> String {
+    let raw = fs::read_to_string(cache_dir().join(LAUNCHER_LAYOUT_FILE))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if raw.is_empty() || raw == "auto" {
+        "auto".to_string()
+    } else if let Some(l) = LauncherLayout::from_slug(&raw) {
+        l.slug().to_string()
+    } else {
+        "auto".to_string()
+    }
+}
+
+pub fn write_launcher_layout_setting(setting: &str) -> std::io::Result<()> {
+    let normalized = if setting.trim().eq_ignore_ascii_case("auto") {
+        "auto"
+    } else {
+        LauncherLayout::from_slug(setting)
+            .map(|l| l.slug())
+            .unwrap_or("auto")
+    };
+    let path = cache_dir().join(LAUNCHER_LAYOUT_FILE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, format!("{normalized}\n"))
+}
+
+pub fn resolve_launcher_layout() -> LauncherLayout {
+    let setting = read_launcher_layout_setting();
+    if setting != "auto" {
+        if let Some(l) = LauncherLayout::from_slug(&setting) {
+            return l;
+        }
+    }
+    if active_external_slug().is_some() {
+        if let Some(ext_l) = read_ext_launcher_default("layout")
+            .as_deref()
+            .and_then(LauncherLayout::from_slug)
+        {
+            return ext_l;
+        }
+    }
+    LauncherLayout::default_for_theme(active_theme_id())
+}
+
+pub fn read_launcher_material_setting() -> String {
+    let raw = fs::read_to_string(cache_dir().join(LAUNCHER_MATERIAL_FILE))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if raw.is_empty() || raw == "auto" {
+        "auto".to_string()
+    } else if let Some(m) = LauncherMaterial::from_slug(&raw) {
+        m.slug().to_string()
+    } else {
+        "auto".to_string()
+    }
+}
+
+pub fn write_launcher_material_setting(setting: &str) -> std::io::Result<()> {
+    let normalized = if setting.trim().eq_ignore_ascii_case("auto") {
+        "auto"
+    } else {
+        LauncherMaterial::from_slug(setting)
+            .map(|m| m.slug())
+            .unwrap_or("auto")
+    };
+    let path = cache_dir().join(LAUNCHER_MATERIAL_FILE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, format!("{normalized}\n"))
+}
+
+pub fn resolve_launcher_material() -> Option<LauncherMaterial> {
+    let setting = read_launcher_material_setting();
+    if setting != "auto" {
+        return LauncherMaterial::from_slug(&setting);
+    }
+    if active_external_slug().is_some() {
+        if let Some(ext_m) = read_ext_launcher_default("material")
+            .as_deref()
+            .and_then(LauncherMaterial::from_slug)
+        {
+            return Some(ext_m);
+        }
+    }
+    None
+}
+
+pub fn read_launcher_sound_enabled() -> bool {
+    fs::read_to_string(cache_dir().join(LAUNCHER_SOUND_FILE))
+        .ok()
+        .map(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"))
+        .unwrap_or(true)
+}
+
+pub fn write_launcher_sound_enabled(enabled: bool) -> std::io::Result<()> {
+    let path = cache_dir().join(LAUNCHER_SOUND_FILE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, if enabled { "true\n" } else { "false\n" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1110,6 +1619,31 @@ mod tests {
             assert_eq!(morphed.theme_id, mat);
             let tex = morphed.texture_css(".shell", ".card");
             assert!(!tex.is_empty() && !tex.contains('#'), "material {mat} leaked hex or empty: {tex}");
+        }
+    }
+
+    #[test]
+    fn launcher_layouts_and_materials_cover_all_themes_without_hex() {
+        assert_eq!(LAUNCHER_LAYOUTS.len(), 8);
+        assert_eq!(LAUNCHER_MATERIALS.len(), 6);
+        let mut l_slugs = HashSet::new();
+        for m in LAUNCHER_LAYOUTS {
+            assert!(l_slugs.insert(m.slug));
+            assert_eq!(LauncherLayout::from_slug(m.slug), Some(m.layout));
+            assert_eq!(m.layout.slug(), m.slug);
+        }
+        for id in 1..=THEME_COUNT {
+            let l = LauncherLayout::default_for_theme(id);
+            assert!(l_slugs.contains(l.slug()));
+        }
+        let base = ThemeUiStyle::for_theme(1);
+        let mut m_slugs = HashSet::new();
+        for m in LAUNCHER_MATERIALS {
+            assert!(m_slugs.insert(m.slug));
+            assert_eq!(LauncherMaterial::from_slug(m.slug), Some(m.material));
+            let (_, css) = m.material.apply_to_style(base, ".launcher-shell", ".launcher-row");
+            assert!(!css.is_empty());
+            assert!(!css.contains('#'), "material {} leaked hex: {css}", m.slug);
         }
     }
 }

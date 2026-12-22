@@ -1,0 +1,34 @@
+[package]
+name = "soberano-polkit-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Soberano Polkit — split headless GIO D-Bus daemon (soberano-polkitd) + on-demand 48-theme GTK4 dialog (soberano-polkit-rs)"
+license = "MIT"
+
+[features]
+default = ["gui"]
+gui = ["dep:gtk4", "dep:gtk4-layer-shell", "dep:soberano-theme-style"]
+
+[dependencies]
+gio = "0.22"
+glib = "0.22"
+libc = "0.2"
+gtk4 = { version = "0.11", features = ["v4_12"], optional = true }
+gtk4-layer-shell = { version = "0.8", optional = true }
+soberano-theme-style = { path = "../soberano-theme-style", optional = true }
+
+[[bin]]
+name = "soberano-polkit-rs"
+path = "src/main.rs"
+required-features = ["gui"]
+
+[[bin]]
+name = "soberano-polkitd"
+path = "src/daemon.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

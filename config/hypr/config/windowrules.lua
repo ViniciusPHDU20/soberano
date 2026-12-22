@@ -128,8 +128,8 @@ hl.layer_rule({
 })
 
 hl.layer_rule({
-    name = "fuzzel",
-    match = { namespace = "^(launcher|fuzzel)$" },
+    name = "soberano-overlays",
+    match = { namespace = "^(launcher|fuzzel|soberano-launcher|soberano-session|soberano-polkit|soberano-switcher)$" },
     no_anim = false,
     ignore_alpha = 0.3,
     blur = true,
@@ -151,4 +151,18 @@ hl.window_rule({
     center = true,
     size = { 840, 620 },
     pin = true,
+})
+
+-- Soberano Shot Vector Editor & Floating Pin Window
+hl.window_rule({
+    match = { class = "^(org\\.soberano\\.shot)$" },
+    float = true,
+    center = true,
+})
+
+hl.window_rule({
+    match = { class = "^(org\\.soberano\\.shotpin)$" },
+    float = true,
+    pin = true,
+    no_shadow = false,
 })

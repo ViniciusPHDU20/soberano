@@ -228,13 +228,19 @@ pub fn handle_scheme_command(action: &str, dotfiles: &Path) -> Result<(), String
             let mark = if *k == current { "👉" } else { "  " };
             payload.push_str(&format!("{mark} {k:<12} — {d}\n"));
         }
-        let mut child = Command::new("fuzzel")
+        let launcher = dotfiles.join("scripts/soberano-launcher-rs");
+        let dmenu_bin = if launcher.is_file() {
+            launcher.to_string_lossy().into_owned()
+        } else {
+            "fuzzel".to_string()
+        };
+        let mut child = Command::new(&dmenu_bin)
             .args(["--dmenu", "-p", "󰏘 Matugen Scheme ❯ ", "-w", "54", "-l", "9"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Falha ao abrir fuzzel: {e}"))?;
+            .map_err(|e| format!("Falha ao abrir seletor dmenu: {e}"))?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(payload.as_bytes());
         }
@@ -321,7 +327,13 @@ pub fn handle_animations_command(action: &str, dotfiles: &Path) -> Result<(), St
             payload.push_str(&format!("{mark} {lbl}\n"));
         }
         let lines_arg = stems.len().clamp(4, 16).to_string();
-        let mut child = Command::new("fuzzel")
+        let launcher = dotfiles.join("scripts/soberano-launcher-rs");
+        let dmenu_bin = if launcher.is_file() {
+            launcher.to_string_lossy().into_owned()
+        } else {
+            "fuzzel".to_string()
+        };
+        let mut child = Command::new(&dmenu_bin)
             .args([
                 "--dmenu",
                 "--index",
@@ -336,7 +348,7 @@ pub fn handle_animations_command(action: &str, dotfiles: &Path) -> Result<(), St
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Falha ao abrir fuzzel: {e}"))?;
+            .map_err(|e| format!("Falha ao abrir seletor dmenu: {e}"))?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(payload.as_bytes());
         }
@@ -593,13 +605,19 @@ pub fn handle_shader_command(action: &str, dotfiles: &Path) -> Result<(), String
         "menu" => {
             let current = read_current_shader();
             let prompt = format!("󰌪 Shaders GLSL [{current}] ❯ ");
-            let mut child = Command::new("fuzzel")
+            let launcher = dotfiles.join("scripts/soberano-launcher-rs");
+            let dmenu_bin = if launcher.is_file() {
+                launcher.to_string_lossy().into_owned()
+            } else {
+                "fuzzel".to_string()
+            };
+            let mut child = Command::new(&dmenu_bin)
                 .args(["--dmenu", "--index", "-p", &prompt, "-w", "58", "-l", "20"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
-                .map_err(|e| format!("Falha ao abrir fuzzel: {e}"))?;
+                .map_err(|e| format!("Falha ao abrir seletor dmenu: {e}"))?;
 
             if let Some(mut stdin) = child.stdin.take() {
                 let mut payload = String::new();
@@ -1494,11 +1512,13 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
     refresh_open_gtk_windows(false);
     let _ = apply_shader(theme.shader, &dotfiles);
 
-    // 7. Reload Hyprland + Kitty
+    // 7. Reload Hyprland + Kitty + sync system greeter cache if writable
+    soberano_theme_style::write_external_launcher_defaults(None, None);
     if has_hyprland() {
         run_quiet("hyprctl", &["reload"]);
     }
     run_quiet("killall", &["-SIGUSR1", "kitty"]);
+    sync_greeter_cache(&cache, Some(&wp_path));
 
     // 8. Notification & summary line
     let anim_short = theme
@@ -1853,11 +1873,16 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
         let _ = apply_shader(&ext.shader, &dotfiles);
     }
 
-    // 6. Reload Hyprland + Kitty + Notification
+    // 6. Reload Hyprland + Kitty + sync system greeter cache if writable
+    soberano_theme_style::write_external_launcher_defaults(
+        ext.launcher_layout.as_deref(),
+        ext.launcher_material.as_deref(),
+    );
     if has_hyprland() {
         run_quiet("hyprctl", &["reload"]);
     }
     run_quiet("killall", &["-SIGUSR1", "kitty"]);
+    sync_greeter_cache(&cache, Some(&wp_path));
 
     let title = format!("󰏘 {} (Loja)", ext.name);
     let body = format!(
@@ -1871,6 +1896,96 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
         ext.name, ext.slug
     );
     Ok(())
+}
+
+/// Public wrapper so Lockscreen tab changes immediately mirror into `/var/cache/soberano-greeter`.
+pub fn sync_greeter_cache_now() {
+    let cache = cache_dir();
+    let wp = fs::read_to_string(cache.join("soberano_wallpaper.txt"))
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.is_file());
+    sync_greeter_cache(&cache, wp.as_deref());
+}
+
+/// Best-effort sync of the active Soberano theme, Lockscreen config, Matugen palette and wallpaper into
+/// `/var/cache/soberano-greeter` when that directory exists and is writable by the user.
+fn sync_greeter_cache(cache: &Path, wallpaper: Option<&Path>) {
+    let dst = Path::new("/var/cache/soberano-greeter");
+    if !dst.is_dir() {
+        return;
+    }
+    let test_probe = dst.join(".write-probe");
+    if fs::write(&test_probe, b"").is_err() {
+        return;
+    }
+    let _ = fs::remove_file(&test_probe);
+
+    for rel in [
+        soberano_theme_style::ACTIVE_THEME_FILE,
+        soberano_theme_style::ACTIVE_EXT_SLUG_FILE,
+        soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE,
+        soberano_theme_style::ACTIVE_FONT_FILE,
+        soberano_theme_style::MATUGEN_LIGHT_FILE,
+    ] {
+        let src = cache.join(rel);
+        let target = dst.join(rel);
+        if src.is_file() {
+            let _ = fs::copy(&src, &target);
+        } else {
+            let _ = fs::remove_file(&target);
+        }
+    }
+    let matugen_src = cache.join("wayle/matugen-colors.json");
+    if matugen_src.is_file() {
+        let _ = fs::create_dir_all(dst.join("wayle"));
+        let _ = fs::copy(&matugen_src, dst.join("wayle/matugen-colors.json"));
+    }
+    // Mirror independent lockscreen config (`~/.config/soberano-lock/config.toml`)
+    let lock_cfg_src = config_dir().join("soberano-lock/config.toml");
+    if lock_cfg_src.is_file() {
+        let lock_cfg_dst_dir = dst.join("soberano-lock");
+        let _ = fs::create_dir_all(&lock_cfg_dst_dir);
+        let _ = fs::copy(&lock_cfg_src, lock_cfg_dst_dir.join("config.toml"));
+    }
+    // Mirror active external Store theme `lock.toml` if present
+    let ext_slugs = [
+        fs::read_to_string(cache.join(soberano_theme_style::ACTIVE_EXT_SLUG_FILE))
+            .ok()
+            .map(|s| s.trim().to_string()),
+        Some(crate::lock_cfg::load_lock_settings().theme),
+    ];
+    for slug_opt in ext_slugs.into_iter().flatten() {
+        if slug_opt.is_empty() || slug_opt == "auto" || slug_opt.chars().all(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        let src_dir = data_dir().join("soberano/themes").join(&slug_opt);
+        if src_dir.is_dir() {
+            let dst_dir = dst.join("soberano/themes").join(&slug_opt);
+            let _ = fs::create_dir_all(&dst_dir);
+            for fname in ["lock.toml", "theme.toml"] {
+                let fsrc = src_dir.join(fname);
+                if fsrc.is_file() {
+                    let _ = fs::copy(&fsrc, dst_dir.join(fname));
+                }
+            }
+        }
+    }
+    if let Some(wp) = wallpaper.filter(|p| p.is_file()) {
+        let ext = wp
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .unwrap_or("webp");
+        let wp_dst = dst.join(format!("wallpaper.{ext}"));
+        if fs::copy(wp, &wp_dst).is_ok() {
+            let _ = fs::write(
+                dst.join("soberano_wallpaper.txt"),
+                format!("{}\n", wp_dst.display()),
+            );
+        }
+    }
 }
 
 /// Spawn `soberano-theme-rs` detached inside its own systemd user scope so `wayle.service`

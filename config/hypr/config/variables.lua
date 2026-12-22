@@ -1,11 +1,13 @@
 -- Soberano Default Apps & Hardware Variables
 
+local _scripts = (os.getenv("HOME") or "") .. "/dotfiles/scripts"
+
 TERMINAL     = "kitty"
 FILE_MANAGER = "nemo"
 BROWSER      = "firefox"
 EDITOR       = "gnome-text-editor --new-window"
-CALCULATOR   = "gnome-calculator"
-LAUNCHER     = "fuzzel"
+CALCULATOR   = _scripts .. "/soberano-launcher-rs --calc"
+LAUNCHER     = _scripts .. "/soberano-launcher-rs"
 
 -- Monitors (empty = auto-detect active monitor; override in user_variables.lua if needed)
 MONITOR1 = ""

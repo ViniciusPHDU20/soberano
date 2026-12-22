@@ -15,7 +15,7 @@
   <img src="../../assets/screenshots/soberano-desktop.webp" alt="Soberano デスクトップ: Hyprland、Wayle バー、Matugen" width="100%">
 </p>
 
-**Arch Linux** および **CachyOS** 向けの軽量・モジュラー・超高速デスクトップアーキテクチャです。**Hyprland（ネイティブ Lua）**、**Wayle Shell（Rust/GTK4 製 `wayle-bin`）**、**Matugen（Material Design 3）**、**Fuzzel**、**awww** を基盤にゼロから構築されています。ワークスペースオーバービューも GTK4 + `wlr-layer-shell` を用いて本リポジトリ内の Rust でネイティブ実装されています。
+**Arch Linux** と **CachyOS** 向けの**自己完結型 Rust 製 Wayland デスクトップエコシステム**です。**Hyprland（ネイティブ Lua）**、**Wayle Shell（Rust/GTK4 `wayle-bin`）**、**Matugen（Material Design 3）**、**awww**、そして **24 本の独自 Rust バイナリ＋1 シム `.so`**（24 クレート・Python 0%・実行時 `jq` 0）で構成され、**11 以上の外部パッケージ**（`fuzzel`、`gnome-calculator`、`grim`、`slurp`、`swappy`、`hyprpicker`、`hyprpolkitagent`、`hyprlock`、`pavucontrol`、`sddm`、`quickshell`）をネイティブ置換し、実測の省リソース化（Polkit RAM **`-95.7%`**、HUD PSS **`-73%`**、18 ツール待機時 **`0 MB`**）を達成しています。
 
 ---
 
@@ -73,7 +73,7 @@
 
 > [!TIP]
 > **23 種類の内蔵バンドル ＋ 公式 GitHub ストア（`ViniciusPHDU20/soberano-themes` · `v3.2.1`）による SHA-256 検証済み 25 種のマルチエッジ設計 — Arch 公式フォント 48 種、専用ベクターカーソル 48 種（`Hyprcursor` + `Xcursor`）、使い回しゼロ。すべて実セッションのスクリーンショットです。**
-> **`Super + Ctrl + B`** または **`soberano-theme`** でネイティブ GTK4 スタジオ（**テーマ**、**バー · 26**、**ロック · 23**、**ストア · GitHub**）を開き、壁紙・26 種の Wayle バーレイアウト・フォント・Matugen 配色・GLSL 300 es シェーダー・アニメーション・デュアルカーソル・SVG エンブレム・10 種の Opus DSP サウンドを Python 常駐なしで一括適用できます。
+> **`Super + Ctrl + B`** または **`soberano-theme`** でネイティブ GTK4 スタジオ（**テーマ**、**バー · 26**、**メニュー · 8**［8 レイアウト＋7 質感］、**ロック · 23**［ログイン画面有効化対応］、**ストア · GitHub** の 5 タブ）を開き、壁紙・26 種の Wayle バーレイアウト・フォント・Matugen 配色・GLSL 300 es シェーダー・アニメーション・デュアルカーソル・SVG エンブレム・10 種の Opus DSP サウンドを Python 常駐なしで一括適用できます。
 
 ### テーマ別インタラクティブサウンド
 
@@ -130,15 +130,26 @@
 | :---: | :---: |
 | <img src="../../assets/screenshots/ferramenta-wallpapers.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-oficina.webp" width="100%"> |
 
-| ショートカット HUD（`soberano-keybinds-rs`） | ワークスペースオーバービュー（`soberano-overview-rs`） |
+| ショートカット HUD（`soberano-keybinds-rs`） | オーバービュー（`soberano-overview-rs` + `--switcher`） |
 | :---: | :---: |
 | <img src="../../assets/screenshots/ferramenta-atalhos.webp" width="100%"> | <img src="../../assets/screenshots/soberano-overview.webp" width="100%"> |
+
+| ランチャー Start トレイ（`soberano-launcher-rs` · 8 設計） | ランチャー Split-Inspector（`soberano-launcher-rs` · 7 質感） |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ecossistema-launcher-start.webp" width="100%"> | <img src="../../assets/screenshots/ecossistema-launcher-split.webp" width="100%"> |
+
+| ランチャー GNOME グリッド（`soberano-launcher-rs`） | ネイティブ `greetd` ログイン画面（`soberano-greeter` · 60 FPS） |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ecossistema-launcher-gnome.webp" width="100%"> | <img src="../../assets/screenshots/ecossistema-greeter-origami.webp" width="100%"> |
 
 ### クイックデモガイド
 
 | 機能 | 開き方 | 見どころ |
 | :--- | :--- | :--- |
-| **48 テーマ + 26 バー + ロック + ストア** | `Super + Ctrl + B` | ダーク・ライト（`Yamanote Shinjuku`、`E-Ink Broadsheet`）・ゲーム系を一括切替。**`Lock · 23`** タブでロック画面だけ別テーマも指定可能 |
+| **48 テーマ + 26 バー + 8 メニュー + ロック + ストア** | `Super + Ctrl + B` | 5 タブ Studio。**`Menu · 8`** でランチャー構造と質感を即時変更、**`Lock · 23`** で独立テーマ選択や `soberano-greeter` 有効化が可能 |
+| **統合ランチャー（8 レイアウト＋7 質感）** | `Super + D` / `V` / `C` | Fuzzy 検索＋頻度順、`>` アクション、**視覚クリップボード**、**関数電卓**（`DEC`/`HEX`/`BIN`）、`--dmenu` — `fuzzel` + `gnome-calculator` を置換 |
+| **スクショ・Cairo 編集・11×11 スポイト** | `Print` / `Super + Shift + S` / `P` | 静止キャプチャ `zwlr-screencopy`、Cairo 編集、フローティングピン、`11×11` ルーペ — `grim`/`slurp`/`swappy`/`hyprpicker` を置換 |
+| **セッション・Polkit・Alt+Tab** | `Super + X` / `Alt + Tab` | S4/電源オーバーレイ（`soberano-session-rs`）、視覚 Alt+Tab（`soberano-switcher`）、`1.09 MB PSS` Polkit（`-95.7%` 削減） |
 | **PipeWire オーディオ管理** | `Super + Alt + O` | 仮想チャンネル（ゲーム・音楽・通話）、アプリ別ルーティング、ミックス対応仮想マイク、TOML シーン — `pavucontrol` を完全置換 |
 | **アップデート＆自律モード** | `Super + Alt + U` またはバーのボタン | プロファイル（`fast`/`aur`/`source`）、パスワード不要の **Soberano のみ更新**、または **自律モード**（1 回認証・ワイルドカードなし `visudo`・ゲーム/バッテリー時は自動延期） |
 | **ネイティブロック画面** | `Super + L` | `ext-session-lock-v1`（`wgpu` + `glyphon`）、**23 種の 60 FPS GPU ライブ表現とテーマ別 DSP `.opus` 音声**（12 層 WGSL・3D パララックス＋`wl_pointer` カーソル光・Wallpaper Engine 自動連携）、32-tap ブラー＆fail-closed PAM — `hyprlock` を完全置換 |
@@ -161,16 +172,21 @@
 
 ## Electron / JavaScript ではなく Rust を選ぶ理由
 
-JS/GJS/Electron ベースのシェルは常に仮想マシンを常駐させます。Soberano はアップストリームの [`wayle-rs/wayle`](https://github.com/wayle-rs/wayle) と本リポジトリの **20 Rust クレート**（**19 バイナリ** ＋ `soberano-theme-style` ＋ `libsoberano_lwe_mouse.so` 125 Hz / `eglSwapInterval(0)` シム — 詳細は [`tools/README.md`](../../tools/README.md)）すべてがネイティブ Rust で Wayland・Hyprland・PipeWire・D-Bus・`/sys`・`/proc` と直接対話し、実行時 `jq` ゼロを実現しています。`./bench/run.sh` で実機ベンチマークを再現可能です。
+JS/GJS/Electron ベースのシェルは常に仮想マシンを常駐させます。Soberano はアップストリームの [`wayle-rs/wayle`](https://github.com/wayle-rs/wayle) と本リポジトリの **24 Rust クレート**（**24 バイナリ** ＋ `soberano-theme-style` ＋ `libsoberano_lwe_mouse.so` 125 Hz / `eglSwapInterval(0)` シム — 詳細は [`tools/README.md`](../../tools/README.md)）すべてがネイティブ Rust で Wayland・Hyprland・PipeWire・D-Bus・`/sys`・`/proc` と直接対話し、実行時 `jq` ゼロを実現しています。`./bench/run.sh` で実機ベンチマークを再現可能です。
 
-| 指標 | 従来スタック（Noctalia / AGS / Electron） | Soberano 構成（Wayle + ネイティブ Rust） |
-| :--- | :--- | :--- |
-| **言語・ランタイム** | JavaScript / GJS / V8 | **Rust（LLVM ネイティブコード）** |
-| **RAM 消費量** | 350 MB – 850 MB | **プライベート ~56 MB / PSS ~154 MB**（55% 以上削減） |
-| **入力遅延・フレーム落ち** | 大（GC 停止・JSON 処理） | **ゼロ（決定論的 144Hz+ フレームペーシング）** |
-| **ウィンドウドラッグ＆UI** | カーソル遅延が目立つ | **GPU ハードウェア加速（`WindowHandle`）** |
-| **ハードウェア最適化** | 汎用バイトコード | **ネイティブ最適化（`-C target-cpu=native`、AVX-512）** |
-| **安定性** | ランタイム / `node_modules` 障害 | **メモリ安全・ヌルポインタなし・静的バイナリ** |
+### 省メモリ・省リソースの実測証明（`2026-12-22 03:08` 計測、`./bench/run.sh`、IPC `0.01 ms`）
+
+常駐 6 プロセス全体の合計：**`296.3 MB PSS`**（Private `244.4 MB`、RSS `399.5 MB`）— Soberano の Rust デーモン 3 本（`soundd` `0.4 MB`・`audiod` `2.6 MB`・`polkitd` `1.09 MB`）は合計わずか **`4.1 MB PSS`**、**18 本のオンデマンドツールは待機時 `0.0 MB`**。
+
+| デスクトップ機能 | 従来（サードパーティ） | 現在（Soberano ネイティブ Rust） | 実測効果 |
+| :--- | :--- | :--- | ---: |
+| **常駐 Polkit エージェント** | `hyprpolkitagent`（Qt6/QML · **25.1 MB** TotalPss） | `soberano-polkitd`（GIO ヘッドレス · **1.09 MB PSS**、Qt/GTK 0） | **`-95.7%` RAM（`23×`）** |
+| **テーマ HUD（3 種）** | GPU コンテキスト常駐 GTK4 Vulkan/GL | `theme-hud` · `cockpit-bar` · `draft-ruler`（純 Cairo 2D） | **`-73%` PSS · GPU `0`** |
+| **ランチャー＋電卓＋履歴** | `fuzzel` + `gnome-calculator`（**11.67 MiB** + libadwaita） | `soberano-launcher-rs`（**836 KB** · 8 レイアウト＋7 質感） | **`-93%` 容量 · 待機 `0 MB`** |
+| **スクショ＋編集＋スポイト** | `grim` + `slurp` + `swappy`（GTK3）+ `hyprpicker` | `soberano-shot-rs`（**752 KB** · 11×11 ルーペ＋Cairo） | **`4→1` 本 · 待機 `0 MB`** |
+| **PipeWire オーディオ** | `pavucontrol`（GTK4/gtkmm-4.0 + libpulse） | `soberano-audiod`（**2.6 MB PSS**、GTK 0）＋オンデマンド GUI | **GTK `0` · GUI 待機 `0 MB`** |
+| **オーバービュー＆Alt+Tab** | `quickshell`（**6.20 MiB** + 常駐 Qt6/QML） | `soberano-overview-rs` + `soberano-switcher`（**848 KB**） | **Qt6 `0` · 待機 `0 MB`** |
+| **ログイン＆ロック画面** | `sddm`（**5.35 MiB** + Qt6/Xorg）+ `hyprlock`（**0.86 MiB**） | `soberano-lock-rs` + `soberano-greeter`（単一 60 FPS エンジン） | **Xorg `0` · ログイン後 `0 MB`** |
 
 ---
 
@@ -182,47 +198,49 @@ JS/GJS/Electron ベースのシェルは常に仮想マシンを常駐させま�
 | **デスクトップシェル** | `wayle` (`wayle-bin`) | バー、通知、OSD、CAVA、オーディオ、ネットワーク、天気、Matugen 統合 |
 | **オーバービュー** | `soberano-overview-rs` | ライブサムネイル付きワークスペースグリッド（GTK4 + layer-shell） |
 | **カラーエンジン** | `matugen` (`matugen-bin`) | Material Design 3 配色を Wayle・Hyprland・Kitty・Fuzzel・Btop・GTK へ同期 |
-| **ランチャー** | `fuzzel` | Matugen 連動の超軽量 C 製 Wayland ランチャー |
+| **ランチャー/電卓/履歴** | `soberano-launcher-rs` | 8 レイアウト＋7 質感、視覚クリップボード、関数電卓、`--dmenu`（`fuzzel` + `gnome-calculator` 置換） |
+| **スクショ/Polkit/電源** | `soberano-shot-rs` · `soberano-polkitd` · `soberano-session-rs` | Cairo 編集＋11×11 ルーペ、`1.09 MB PSS` Polkit（`-95.7%`）、S4 オーバーレイ |
+| **ログイン＆ロック** | `soberano-lock-rs` / `soberano-greeter` | 60 FPS WGSL 単一エンジン（`hyprlock` + `sddm` 置換） |
 | **壁紙エンジン** | `awww` (`awww-daemon`) | 144 FPS の滑らかな壁紙切替（~2.7 MB RAM） |
 | **端末・モニター** | `kitty` + `btop` | Matugen テンプレートでリアルタイム連動 |
 | **自動更新** | `soberano-update` | Git 継続同期 ＋ systemd タイマー ＋ `soberano-doctor` |
 
 ---
 
-## 実行フロー（v2.3.2 アーキテクチャ）
+## 実行フロー（自己完結型 Rust エコシステム）
 
-セッション全体で常駐するのは **5 プロセスのみ**（`Hyprland`、`wayle`、`soberano-soundd-rs`、`soberano-wallpaper-watcher-rs`、`soberano-audiod`）。それ以外のツールはオンデマンド起動し、閉じるとメモリを 100% 返却します。
+セッション全体で常駐するのは **6 プロセスのみ**（`Hyprland`、`wayle`、`awww-daemon`、`soberano-soundd-rs`、`soberano-audiod`、`soberano-polkitd` — 計 **`296.3 MB PSS`**）。**18 本の対話ツール**はオンデマンド起動し、閉じると 100% メモリを返却します（待機時 `0.0 MB`）。
 
 ```mermaid
 flowchart LR
-  subgraph S["01 - Boot & Resident Session"]
-    Boot["greetd + start-hyprland"] --> Hypr["Hyprland (Native Lua)"]
-    Hypr --> Wayle["wayle (Bar, OSD, Notifications)"]
-    Hypr --> Sound["soberano-soundd-rs (.socket2.sock + D-Bus)"]
-    Hypr --> Watch["soberano-wallpaper-watcher-rs (Auto-Mute)"]
-    Hypr --> Audiod["soberano-audiod (PipeWire Control Plane · 2.6 MB PSS)"]
+  subgraph S["01 - Boot & Resident Session (6 procs · 296.3 MB PSS)"]
+    Boot["greetd + soberano-greeter (tuigreet fallback)"] --> Hypr["Hyprland (Native Lua · 118.2 MB PSS)"]
+    Hypr --> Wayle["wayle (Bar, OSD, Notifications · 173.8 MB PSS)"]
+    Hypr --> Sound["soberano-soundd-rs (.socket2.sock · 0.4 MB PSS)"]
+    Hypr --> Audiod["soberano-audiod (PipeWire · 2.6 MB PSS)"]
+    Hypr --> Polkit["soberano-polkitd (GIO D-Bus · 1.09 MB PSS)"]
   end
 
-  subgraph T["02 - Themes, Live Wallpaper & Shaders"]
-    Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["Wayle SCSS, Kitty, Fuzzel, Btop, GTK, Cursors"]
-    Theme["soberano-theme-rs (23 Themes, 26 Bars, 25 Store SHA-256)"] --> Matugen
-    Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (Cairo)"]
+  subgraph T["02 - Themes, 8-Layout Menu, Live Wallpaper & Shaders"]
+    Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["Wayle SCSS, Launcher, Kitty, Btop, GTK, Cursors"]
+    Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 8 Menus, 23 Locks, 25 Store)"] --> Matugen
+    Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (Cairo -73% PSS)"]
     WP["wallpaper-picker-rs (awww + Steam Workshop QR + LWE 165 fps)"] --> Overlay["v3-hardlink Overlay + PKGV + 125 Hz Shim + EGL(0)"]
     WP --> Matugen
   end
 
-  subgraph O["03 - On-Demand Utilities (0% Idle RAM)"]
-    Ondemand["lock-rs, audiod-rs, sysup-rs, overview-rs, keybinds-rs, hardware-menu-rs, dashboard-rs, display-picker-rs"] --> Release["Live theme hot-reload (inotify) & 0 MB on close"]
+  subgraph O["03 - 18 On-Demand Rust Tools (0.0 MB Idle)"]
+    Ondemand["launcher-rs, shot-rs, session-rs, polkit-rs, lock-rs, audiod-rs, sysup-rs, overview/switcher, keybinds, hardware, dashboard, display"] --> Release["Live inotify theme hot-reload & 0 MB on close"]
     Power["soberano-power-rs (--gamemode, --eco, --hibernate, --kill-active)"] --> Root["soberano-power-helper (root:root, 6 literal actions)"]
   end
 
-  subgraph M["04 - Pinned Install, Autonomous Mode & QA"]
-    BootInstall["curl install | bash (TAG + COMMIT_PIN) -> install.sh"] --> SysUpd["soberano-sysup-rs + soberano-sysup-helper (opt-in visudo)"]
-    SysUpd --> Builds["binary/partial/source profiles + Game/Battery Guard + Arch/CachyOS QA"]
+  subgraph M["04 - Safe Upgrade, DM Migration, Autonomous Mode & QA"]
+    BootInstall["curl install | bash -> install.sh"] --> SysUpd["soberano-sysup-rs + soberano-setup-greeter.sh (keep / replace / remove + rollback)"]
+    SysUpd --> Builds["binary/partial/source profiles + Game/Battery Guard + Arch/CachyOS VM QA"]
   end
 
   Hypr -->|Super + Ctrl + B / Super + W| T
-  Hypr -->|Super + A / K / G / L / Alt+O / Alt+U| O
+  Hypr -->|Super + D / P / X / A / K / G / L / Alt+O / Alt+U| O
   BootInstall --> Boot
 ```
 
@@ -279,6 +297,7 @@ cd ~/dotfiles
 - **統合プロファイル（`~/.config/soberano/system.conf`）**：`fast`（ポータブルバイナリ）、`aur`（一部ネイティブビルド）、`source`（`pkgctl`/`makepkg -march=native`）。
 - **Soberano のみ（`sudo` 不要）** と **すべて更新**、スケジュール（**手動 / 2 時間毎 / 毎日 HH:MM**）。
 - **Headless 自律モード（オプトイン・初回 1 回認証）**：`/usr/local/libexec/soberano-sysup-helper`、ワイルドカードなし `/etc/sudoers.d/50-soberano-sysup`（`visudo -cf` 検証済み）、`soberano-sysup-auto.timer` を導入。ゲーム・フルスクリーン・バッテリー駆動中は自動延期、自動再起動なし、1 クリックで完全解除可能。
+- **ログイン/ロック画面の安全な移行（`soberano-setup-greeter.sh`）**：**`SDDM`**・**`GDM`**・**`LightDM`**・**`Ly`**・**`LXDM`**・**`greetd + tuigreet`**・**`hyprlock`/`swaylock`** 環境からの更新時、無断置換や削除は行わず、**（1）現在を維持**、**（2）Soberano Greeter に置換（旧 DM を予備として保持）**、**（3）置換して旧パッケージ削除** の 3 択を確認します。`--check` 検証・`tuigreet` 常時フォールバック・失敗時自動ロールバックを備えます。
 - **CLI**：
   ```bash
   soberano-update              # Soberano のみ更新（sudo 不要）
@@ -294,10 +313,10 @@ cd ~/dotfiles
 | :--- | :--- |
 | `Super + Enter` | Kitty ターミナルを起動 |
 | `Super + Q` / `Super + Shift + Q` | ウィンドウを閉じる / アクティブプロセス強制終了 |
-| `Super + D` | アプリランチャー（Fuzzel） |
+| `Super + D` | 統合ネイティブランチャー（`soberano-launcher-rs` — 8 レイアウト・7 質感） |
 | `Super + Space` | フローティング / タイリング切替 |
-| `Super + Shift + S` / `Print` | Swappy 範囲スクリーンショット |
-| `Super + Print` / `Super + Shift + Print` | 全画面キャプチャ / 範囲を即クリップボードコピー |
+| `Super + Shift + S` / `Print` / `Super + P` | 静止スクショ＋Cairo 編集 / `11×11` スポイト（`soberano-shot-rs`） |
+| `Alt + Tab` / `Super + X` | 視覚 `soberano-switcher` / セッション＆S4 オーバーレイ（`soberano-session-rs`） |
 | `Super + A` | ワークスペースオーバービュー（ライブサムネイル） |
 | `Super + W` / `Super + Shift + W` / `Super + Alt + W` | 壁紙＆Steam ワークショップ / ライブ壁紙 / ランダム壁紙 |
 | `Super + Ctrl + B` | Soberano Studio（23 テーマ・26 バー・ロック・ストア） |
@@ -337,8 +356,8 @@ soberano/
 ├── bench/run.sh            # 再現可能なローカルベンチマーク（PSS/RSS/Private + IPC 遅延）
 ├── config/                 # hypr (Lua)、wayle、matugen、fuzzel、kitty、btop、systemd、fish
 ├── docs/i18n/              # 8 言語 README ローカライズ
-├── scripts/                # ネイティブ Rust バイナリ 19 本、125 Hz LWE シム、互換ラッパー
-├── tools/                  # 20 Rust クレート（Python 0%）+ tools/README.md
+├── scripts/                # ネイティブ Rust バイナリ 24 本、125 Hz LWE シム、soberano-setup-greeter.sh、ラッパー
+├── tools/                  # 24 Rust クレート（24 バイナリ＋lib＋cdylib、Python 0%）+ tools/README.md
 ├── migrations/             # バージョン管理・冪等マイグレーション（0001–0006）
 ├── sounds/themes/          # 23 バンドル × 10+ イベント（.opus 48 kHz mono loudnorm）
 ├── wallpapers/             # 厳選ダイナミック壁紙コレクション（.webp）

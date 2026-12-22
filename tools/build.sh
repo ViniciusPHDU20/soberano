@@ -26,7 +26,7 @@ log_success() { printf "${C_GREEN}✓${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1"; }
 log_warn()    { printf "${C_YELLOW}!${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1"; }
 log_err()     { printf "${C_RED}✗${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1" >&2; }
 
-ALL_CRATES=("wallpaper-picker-rs" "soberano-lwe-mouse-shim" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs" "soberano-lock-rs" "soberano-audiod-rs")
+ALL_CRATES=("wallpaper-picker-rs" "soberano-lwe-mouse-shim" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs" "soberano-lock-rs" "soberano-audiod-rs" "soberano-launcher-rs" "soberano-shot-rs" "soberano-polkit-rs" "soberano-session-rs")
 FORCE=false
 IF_STALE=false
 IF_BROKEN=false
@@ -178,6 +178,18 @@ link_crate_binaries() {
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-sounds-gen"
     elif [ "$crate" = "soberano-lock-rs" ]; then
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-lock"
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-greeter"
+    elif [ "$crate" = "soberano-overview-rs" ]; then
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-switcher"
+    elif [ "$crate" = "soberano-launcher-rs" ]; then
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-launcher"
+    elif [ "$crate" = "soberano-shot-rs" ]; then
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-shot"
+    elif [ "$crate" = "soberano-polkit-rs" ]; then
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-polkit"
+        [ -x "$DOTFILES_DIR/scripts/soberano-polkitd" ] && ln -sf "$DOTFILES_DIR/scripts/soberano-polkitd" "$HOME/.local/bin/soberano-polkitd"
+    elif [ "$crate" = "soberano-session-rs" ]; then
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-session"
     elif [ "$crate" = "soberano-audiod-rs" ]; then
         # *`soberano-audiod` is the headless daemon/CLI (no GTK4 in its link line);
         #  `soberano-audio` is the GTK4 GUI.*
@@ -298,6 +310,11 @@ for crate in "${TO_BUILD[@]}"; do
                 #  enter its link line (systemd runs the headless one).*
                 cargo build --release --quiet --bin soberano-audiod-rs
                 cargo build --release --quiet --no-default-features --bin soberano-audiod
+            elif [ "$crate" = "soberano-polkit-rs" ]; then
+                # *Split Polkit architecture: 1.1 MB PSS headless GIO D-Bus daemon (`soberano-polkitd`)
+                #  with zero GTK4 linkage + ephemeral 48-theme GTK4 dialog (`soberano-polkit-rs`).*
+                cargo build --release --quiet --bin soberano-polkit-rs
+                cargo build --release --quiet --no-default-features --bin soberano-polkitd
             else
                 cargo build --release --quiet
             fi
@@ -313,6 +330,14 @@ for crate in "${TO_BUILD[@]}"; do
             _tmp_bin="$DOTFILES_DIR/scripts/.soberano-audiod.tmp.$$"
             install -m 0755 "$SHARED_TARGET_DIR/release/soberano-audiod" "$_tmp_bin"
             mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/soberano-audiod"
+            link_crate_binaries "$crate"
+        elif [ "$crate" = "soberano-polkit-rs" ]; then
+            _tmp_bin="$DOTFILES_DIR/scripts/.soberano-polkit-rs.tmp.$$"
+            install -m 0755 "$SHARED_TARGET_DIR/release/soberano-polkit-rs" "$_tmp_bin"
+            mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/soberano-polkit-rs"
+            _tmp_bin="$DOTFILES_DIR/scripts/.soberano-polkitd.tmp.$$"
+            install -m 0755 "$SHARED_TARGET_DIR/release/soberano-polkitd" "$_tmp_bin"
+            mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/soberano-polkitd"
             link_crate_binaries "$crate"
         else
             _tmp_bin="$DOTFILES_DIR/scripts/.${crate}.tmp.$$"

@@ -900,7 +900,13 @@ fn run_menu(state: &SharedState) -> i32 {
     lines.push("   󰒓 Editar configuração".to_string());
     lines.push("   󰑐 Restaurar padrão (55%)".to_string());
 
-    let Ok(mut child) = Command::new("fuzzel")
+    let dmenu_bin = env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join("dotfiles/scripts/soberano-launcher-rs"))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "fuzzel".to_string());
+    let Ok(mut child) = Command::new(&dmenu_bin)
         .args(["--dmenu", "-p", "󰕾 Sons do Sistema ❯ ", "-w", "34", "-l", "10"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
