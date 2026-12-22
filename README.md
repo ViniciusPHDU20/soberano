@@ -559,7 +559,7 @@ soberano/
 │   ├── libsoberano_lwe_mouse.so  # Rust LD_PRELOAD shim (125 Hz + eglSwapInterval(0))
 │   └── ...                       # 24 native Rust binaries total + compatibility shims
 ├── tools/                  # 24 Rust crates (24 binaries + lib + cdylib, 0% Python) + tools/README.md
-├── migrations/             # Versioned, idempotent, per-machine stateful migrations (0001–0006)
+├── migrations/             # Versioned, idempotent, per-machine stateful migrations (0001–0008)
 ├── sounds/
 │   └── themes/             # 23 packs × 10+ events (.opus 48 kHz mono, loudnorm)
 ├── wallpapers/             # Curated dynamic wallpaper vault (.webp)

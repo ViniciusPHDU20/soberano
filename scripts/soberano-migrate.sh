@@ -11,10 +11,11 @@
 # Logs:   ${XDG_STATE_HOME:-~/.local/state}/soberano/logs/<id>.log
 #
 # Uso:
-#   soberano-migrate             aplica as pendentes
-#   soberano-migrate --list      mostra aplicadas e pendentes
-#   soberano-migrate --dry-run   mostra o que seria aplicado
-#   soberano-migrate --retry ID  esquece o marcador de ID (não executa)
+#   soberano-migrate                 aplica as pendentes
+#   soberano-migrate --list          mostra aplicadas e pendentes
+#   soberano-migrate --dry-run       mostra o que seria aplicado
+#   soberano-migrate --mark-baseline marca todas as atuais como aplicadas (uso em instalação limpa)
+#   soberano-migrate --retry ID      esquece o marcador de ID (não executa)
 # ==============================================================================
 set -uo pipefail
 
@@ -35,6 +36,7 @@ for arg in "$@"; do
     case "$arg" in
         --list|-l) MODE="list" ;;
         --dry-run|-n) MODE="dry-run" ;;
+        --mark-baseline) MODE="baseline" ;;
         --retry) MODE="retry" ;;
         --retry=*) MODE="retry"; RETRY_ID="${arg#--retry=}" ;;
         -*) ;;
@@ -42,9 +44,11 @@ for arg in "$@"; do
     esac
 done
 [ "$MODE" = "retry" ] && [ -z "$RETRY_ID" ] && RETRY_ID="$POSITIONAL"
-if [ "$MODE" = "retry" ] && [ -z "$RETRY_ID" ]; then
-    printf 'uso: soberano-migrate --retry <id>\n' >&2
-    exit 2
+if [ "$MODE" = "retry" ]; then
+    if [ -z "$RETRY_ID" ] || ! [[ "$RETRY_ID" =~ ^[0-9]{4}-[A-Za-z0-9._-]+$ ]]; then
+        printf 'uso: soberano-migrate --retry <NNNN-nome>\n' >&2
+        exit 2
+    fi
 fi
 
 say() { printf '%s\n' "$*" >&2; }
@@ -82,7 +86,8 @@ pending=0
 for migration in "$MIGRATIONS_DIR"/[0-9][0-9][0-9][0-9]-*.sh; do
     [ -e "$migration" ] || continue
     id="$(basename "$migration" .sh)"
-    summary="$(sed -n '3,4{s/^# *//;p;}' "$migration" | head -1 | cut -c1-64)"
+    summary="$(sed -n '2s/^# *//p' "$migration" | cut -c1-72)"
+    [ -n "$summary" ] || summary="$id"
     marker="$DONE_DIR/$id.done"
 
     if [ -e "$marker" ]; then
@@ -96,6 +101,15 @@ for migration in "$MIGRATIONS_DIR"/[0-9][0-9][0-9][0-9]-*.sh; do
     case "$MODE" in
         list) printf '• %-32s %s\n' "$id" "$summary"; continue ;;
         dry-run) printf '→ aplicaria %-32s %s\n' "$id" "$summary"; continue ;;
+        baseline)
+            {
+                printf 'applied=%s\n' "$(date -Is)"
+                printf 'rev=%s\n' "$CURRENT_REV"
+                printf 'mode=baseline\n'
+            } > "$marker.tmp" && mv -f "$marker.tmp" "$marker"
+            applied=$((applied + 1))
+            continue
+            ;;
     esac
 
     log="$LOG_DIR/$id.log"
@@ -126,6 +140,7 @@ done
 
 case "$MODE" in
     list|dry-run) ;;
+    baseline) [ "$applied" -gt 0 ] && say "$applied migração(ões) marcada(s) como baseline." || true ;;
     *) [ "$applied" -gt 0 ] && say "$applied migração(ões) aplicada(s)." || true ;;
 esac
 exit 0

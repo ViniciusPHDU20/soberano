@@ -3,11 +3,11 @@
 # Soberano (Desktop Wayland em Rust) — Installer & Hardware Prober
 # Architected for Arch Linux / CachyOS (Minimal TTY or Post-Installation)
 # Inspired by Sovereign Gentoo Install (dialog TUI + Auto-Prober)
-# Stack: Hyprland (Native Lua) + Wayle (Rust) + Matugen + Fuzzel + awww + Pipewire
+# Stack: Hyprland (Native Lua) + Wayle (Rust) + 24 Native Rust Tools + awww + PipeWire
 # ==============================================================================
 set -euo pipefail
 
-BACKTITLE="Soberano — Desktop Wayland em Rust (Installer)"
+BACKTITLE="Soberano v2.4 — Ecossistema Desktop Wayland em Rust (Arch Linux & CachyOS)"
 
 # Colors for CLI fallback
 C_RESET="\033[0m"
@@ -65,10 +65,11 @@ for arg in "$@"; do
             cat <<EOF
 Soberano — Desktop Wayland em Rust (Installer)
 Usage: ./install.sh [OPTIONS]
-  --minimal                 Perfil enxuto (somente núcleo Hyprland + Wayle + Rust)
+  --minimal                 Perfil enxuto (núcleo Hyprland + Wayle + 24 ferramentas Rust)
   --full                    Perfil completo (padrão)
-  --source                  Compilar núcleo, AUR e ferramentas Rust na máquina
-  --binary                  Usar pacotes binários (*-bin/repo) + tools Rust locais
+  --binary                  Pré-compilado rápido (pacotes repo/AUR + 24 tools Rust portáteis)
+  --partial, --hybrid       Parcial / Híbrido (pacotes binários + compila as 24 tools Rust na CPU)
+  --source                  Compilação máxima (núcleo ABS/PKGBUILD, AUR e 24 tools Rust na CPU)
   --live / --no-live        Ativar ou desativar Wallpaper Engine
   --enable-hibernate        Configurar hibernação em disco segura (swap/bootloader/NVIDIA)
   --clean-cachyos           Remover apps GUI redundantes do CachyOS (preserva base/kernel)
@@ -98,6 +99,9 @@ EOF
         --source|--compile-all)
             CLI_BUILD_MODE="source"
             ;;
+        --partial|--hybrid)
+            CLI_BUILD_MODE="partial"
+            ;;
         --binary|--bin)
             CLI_BUILD_MODE="binary"
             ;;
@@ -110,8 +114,16 @@ EOF
     esac
 done
 
+build_mode_label() {
+    case "${1:-binary}" in
+        source)  echo "Compilação Máxima (ABS/Source + AUR + 24 tools Rust na CPU)" ;;
+        partial) echo "Parcial / Híbrido (pacotes binários + 24 tools Rust na CPU)" ;;
+        *)       echo "Pré-compilado (pacotes repo/AUR + 24 tools Rust portáteis)" ;;
+    esac
+}
+
 if [ "$DRY_RUN" = true ]; then
-    BACKTITLE="Soberano Edition — Modo de Simulação / Teste (Dry-Run)"
+    BACKTITLE="Soberano v2.4 — Modo de Simulação / Teste (Dry-Run)"
     info "${C_YELLOW}MODO DE SIMULAÇÃO ATIVO (--dry-run): Nenhum pacote ou arquivo será alterado.${C_RESET}"
 else
     # Ensure sudo credentials
@@ -438,30 +450,32 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
             --backtitle "$BACKTITLE" \
             --title "\Zb\Z3 Perfil do Sistema & Estratégia de Compilação \ZB\Zn" \
             --radiolist \
-"Escolha o tamanho do sistema e o quanto compilar localmente para $CPU_ARCH (-j$SAFE_JOBS):" \
-            16 78 4 \
-            "FULL_BIN"    "Completo + Rápido (Stack total • pacotes repo/AUR + 16 tools Rust portáteis)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
-            "FULL_SRC"    "Completo + Compilado (Compila Wayle, Matugen, Hyprland/core e Rust na CPU)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "source" ] && echo "on" || echo "off")" \
-            "MINIMAL_BIN" "Minimal Enxuto (~500MB menor • núcleo Hyprland + Wayle + Rust rápido)" "$([ "$INSTALL_PROFILE" = "minimal" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
-            "MINIMAL_SRC" "Minimal + Compilado (Enxuto ao extremo e 100% compilado na sua máquina)" "$([ "$INSTALL_PROFILE" = "minimal" ] && [ "$BUILD_MODE" = "source" ] && echo "on" || echo "off")" \
+"Escolha o perfil e como instalar/atualizar a suíte Rust para $CPU_ARCH (-j$SAFE_JOBS):\n(Define o padrão das futuras atualizações — alterável depois em Super + Alt + U)" \
+            18 82 5 \
+            "FULL_BIN"     "Completo + Pré-compilado  (Rápido • repo/AUR + 24 tools Rust portáteis)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
+            "FULL_PARTIAL" "Completo + Híbrido Rust   (Repo rápido + compila 24 tools Rust na CPU)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "partial" ] && echo "on" || echo "off")" \
+            "FULL_SRC"     "Completo + Compilação Máx (Compila núcleo Arch/AUR + 24 tools Rust na CPU)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "source" ] && echo "on" || echo "off")" \
+            "MINIMAL_BIN"  "Minimal + Pré-compilado   (~500MB menor • Hyprland + Wayle + 24 tools Rust)" "$([ "$INSTALL_PROFILE" = "minimal" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
+            "MINIMAL_SRC"  "Minimal + Compilado       (Enxuto ao extremo e compilado nativamente)" "$([ "$INSTALL_PROFILE" = "minimal" ] && [ "$BUILD_MODE" = "source" ] && echo "on" || echo "off")" \
             3>&1 1>&2 2>&3) || SYS_MODE="FULL_BIN"
 
         case "$SYS_MODE" in
-            FULL_SRC)    INSTALL_PROFILE="full";    BUILD_MODE="source" ;;
-            MINIMAL_BIN) INSTALL_PROFILE="minimal"; BUILD_MODE="binary"; INSTALL_LIVEWALLPAPER=false; INSTALL_SHADERS=false ;;
-            MINIMAL_SRC) INSTALL_PROFILE="minimal"; BUILD_MODE="source"; INSTALL_LIVEWALLPAPER=false; INSTALL_SHADERS=false ;;
-            *)           INSTALL_PROFILE="full";    BUILD_MODE="binary" ;;
+            FULL_PARTIAL) INSTALL_PROFILE="full";    BUILD_MODE="partial" ;;
+            FULL_SRC)     INSTALL_PROFILE="full";    BUILD_MODE="source" ;;
+            MINIMAL_BIN)  INSTALL_PROFILE="minimal"; BUILD_MODE="binary"; INSTALL_LIVEWALLPAPER=false; INSTALL_SHADERS=false ;;
+            MINIMAL_SRC)  INSTALL_PROFILE="minimal"; BUILD_MODE="source"; INSTALL_LIVEWALLPAPER=false; INSTALL_SHADERS=false ;;
+            *)            INSTALL_PROFILE="full";    BUILD_MODE="binary" ;;
         esac
     fi
 
     # Screen 3: Optional Components Checklist
     CHECKLIST_ITEMS=(
-        "CORE"          "Hyprland Lua + Wayle Shell + Matugen Engine" "on"
-        "AUDIO"         "PipeWire + WirePlumber + Soberano Audio (Rust)" "on"
+        "CORE"          "Hyprland Lua + Wayle Shell + Matugen + Polkit 1,09 MB (Rust)" "on"
+        "AUDIO"         "PipeWire + WirePlumber + Soberano Audio (Rust 2,6 MB PSS)" "on"
         "FONTS"         "Nerd Fonts (JetBrainsMono, Meslo) + Emojis" "on"
-        "TOOLS"         "Kitty + Btop + Fastfetch + Fish + Soberano Launcher/Shot (Rust)" "on"
-        "OPTIMIZE"      "Otimizar Makepkg com CFLAGS nativos (-march=native -j$CPU_CORES)" "on"
-        "AUTOUPDATE"    "Sincronização Contínua Git (Atualização automática de dotfiles)" "on"
+        "TOOLS"         "Suíte Nativa: Launcher 8 layouts, Shot, Session/S4, Overview, Doctor" "on"
+        "OPTIMIZE"      "Otimizar Makepkg com CFLAGS nativos (-march=native -j$SAFE_JOBS)" "on"
+        "AUTOUPDATE"    "Atualização Contínua Git + Central SysUp (Modo Autônomo opt-in)" "on"
         "LIVEWALLPAPER" "Wallpaper Engine Steam (Opcional • requer app Steam; compila do GitHub)" "$([ "$INSTALL_LIVEWALLPAPER" = true ] && echo "on" || echo "off")"
         "SHADERS"       "Shaders GLSL para Hyprland (Super + Alt + S)" "$([ "$INSTALL_SHADERS" = true ] && echo "on" || echo "off")"
         "GAMING"        "Stack Gamer (Steam, Gamemode, MangoHud, Wine)" "$([ "$INSTALL_GAMING" = true ] && echo "on" || echo "off")"
@@ -522,10 +536,10 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
 
     CHOSEN_THEME=$(dialog --colors \
         --backtitle "$BACKTITLE" \
-        --title "\Zb\Z3 Tema Inicial Soberano (23 Bundles Coesos) \ZB\Zn" \
+        --title "\Zb\Z3 Tema Inicial Soberano (23 Nativos + 25 Loja GitHub) \ZB\Zn" \
         --radiolist \
-"Escolha o tema unificado inicial (Barra Wayle + Dashboard + Wallpaper + Cursor + Shader):\n(Você poderá trocar tudo em 1 clique depois com Super + Ctrl + B)" \
-        22 78 15 \
+"Escolha o tema inicial (Barra Wayle + HUD + Bloqueio 60 FPS + Cursor + Som + Shader):\n(No Studio Super + Ctrl + B há +25 temas na Loja, 26 barras e Menu em 8 layouts)" \
+        22 80 15 \
         "${THEME_CHOICES[@]}" \
         3>&1 1>&2 2>&3) || CHOSEN_THEME="${CHOSEN_THEME:-1}"
 
@@ -533,7 +547,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
     CONFIRM_MSG="Deseja iniciar a instalação com as seguintes opções?\n\n"
     CONFIRM_MSG+=" • \Zb\Z7Ambiente Atual:\Zn    $INSTALL_STATE_LABEL\n"
     CONFIRM_MSG+=" • \Zb\Z7Distro / Arch:\Zn     $DISTRO_NAME ($HOST_ARCH)\n"
-    CONFIRM_MSG+=" • \Zb\Z7Perfil / Build:\Zn    ${INSTALL_PROFILE^^} • $([ "$BUILD_MODE" = "source" ] && echo "Compilação Máxima (Source)" || echo "Híbrido Rápido + Rust Local")\n"
+    CONFIRM_MSG+=" • \Zb\Z7Perfil / Build:\Zn    ${INSTALL_PROFILE^^} • $(build_mode_label "$BUILD_MODE")\n"
     CONFIRM_MSG+=" • \Zb\Z7Perfil GPU:\Zn        $CHOSEN_GPU\n"
     CONFIRM_MSG+=" • \Zb\Z7Tema Inicial:\Zn      Tema Soberano #$CHOSEN_THEME\n"
     CONFIRM_MSG+=" • \Zb\Z7Otimização Makepkg:\Zn $([ "$INSTALL_OPTIMIZE" = true ] && echo "CFLAGS/MAKEFLAGS ($CPU_ARCH • -j$SAFE_JOBS)" || echo "Padrão Arch Linux")\n"
@@ -569,12 +583,12 @@ if [ "$DRY_RUN" = true ]; then
         REPORT_MSG+="Aqui está o que o instalador realizaria na máquina real:\n\n"
         REPORT_MSG+=" • \Zb\Z7Ambiente Atual:\Zn     $INSTALL_STATE_LABEL\n"
         REPORT_MSG+=" • \Zb\Z7Sistema / Arch:\Zn     $DISTRO_NAME ($HOST_ARCH)\n"
-        REPORT_MSG+=" • \Zb\Z7Perfil / Build:\Zn    ${INSTALL_PROFILE^^} • $([ "$BUILD_MODE" = "source" ] && echo "Compilação Máxima (Source)" || echo "Híbrido Rápido + Rust Local")\n"
+        REPORT_MSG+=" • \Zb\Z7Perfil / Build:\Zn    ${INSTALL_PROFILE^^} • $(build_mode_label "$BUILD_MODE")\n"
         REPORT_MSG+=" • \Zb\Z7Perfil de GPU:\Zn       $CHOSEN_GPU\n"
         REPORT_MSG+=" • \Zb\Z7Stack de Drivers:\Zn    $([ "$CHOSEN_GPU" = "NVIDIA_HYBRID" -o "$CHOSEN_GPU" = "NVIDIA_ONLY" ] && echo "nvidia-utils, egl-wayland" || echo "mesa, vulkan")\n"
         REPORT_MSG+=" • \Zb\Z7Otimização Makepkg:\Zn $([ "$INSTALL_OPTIMIZE" = true ] && echo "makepkg.conf calibrado para $CPU_ARCH ($CPU_SIMD) com -j$SAFE_JOBS" || echo "Ignorado")\n"
         REPORT_MSG+=" • \Zb\Z7Auto-Atualização:\Zn  $([ "$INSTALL_AUTOUPDATE" = true ] && echo "systemd timer ativado (soberano-autoupdate.timer)" || echo "Manual")\n"
-        REPORT_MSG+=" • \Zb\Z7Stack Gráfica:\Zn       $([ "$INSTALL_PROFILE" = "minimal" ] && echo "Núcleo Minimal (Hyprland + Wayle + Matugen + Kitty + Fuzzel + Rust)" || echo "Completa (Hyprland + Wayle + Matugen + Pipewire + Fontes + Extras)")\n"
+        REPORT_MSG+=" • \Zb\Z7Stack Gráfica:\Zn       $([ "$INSTALL_PROFILE" = "minimal" ] && echo "Núcleo Minimal (Hyprland + Wayle + Matugen + Kitty + 24 tools Rust)" || echo "Completa (Hyprland + Wayle + Matugen + PipeWire + Fontes + 24 tools Rust)")\n"
         REPORT_MSG+=" • \Zb\Z7Tema Inicial:\Zn      Tema Soberano #$CHOSEN_THEME\n"
         REPORT_MSG+=" • \Zb\Z7Wallpaper Engine:\Zn    $([ "$INSTALL_LIVEWALLPAPER" = true ] && echo "linux-wallpaperengine (Vídeos Steam)" || echo "Ignorado (Apenas estáticos awww)")\n"
         REPORT_MSG+=" • \Zb\Z7Stack Gamer:\Zn         $([ "$INSTALL_GAMING" = true ] && echo "Steam, Gamemode, Mangohud, Wine" || echo "Ignorado")\n"
@@ -663,6 +677,8 @@ BASE_PKGS=(
 )
 if [ "$BUILD_MODE" = "source" ]; then
     BASE_PKGS+=(devtools)
+fi
+if [ "$BUILD_MODE" = "source" ] || [ "$BUILD_MODE" = "partial" ]; then
     # Respect rustup if already installed (rust and rustup conflict without Replaces)
     if ! pacman -T rust >/dev/null 2>&1; then
         BASE_PKGS+=(rust)
@@ -1014,12 +1030,17 @@ else
 fi
 
 # Persist installation & compilation preferences for soberano-sysup / soberano-update
+case "$BUILD_MODE" in
+    source)  _sysup_default_mode="source" ;;
+    partial) _sysup_default_mode="aur" ;;
+    *)       _sysup_default_mode="fast" ;;
+esac
 mkdir -p "$CONFIG_DIR/soberano"
 cat > "$CONFIG_DIR/soberano/system.conf" << CONF_EOF
 # Soberano System Profile & Build Configuration
 INSTALL_PROFILE="$INSTALL_PROFILE"
 BUILD_MODE="$BUILD_MODE"
-SYSUP_DEFAULT_MODE="$([ "$BUILD_MODE" = "source" ] && echo "source" || echo "fast")"
+SYSUP_DEFAULT_MODE="$_sysup_default_mode"
 SYSUP_REBUILD_SCOPE="$([ "$INSTALL_PROFILE" = "minimal" ] && echo "desktop" || echo "desktop")"
 AUTO_UPDATE_MODE="$([ "$INSTALL_AUTOUPDATE" = true ] && echo "periodic" || echo "manual")"
 AUTO_UPDATE_TIME="04:00"
@@ -1146,11 +1167,11 @@ success "hardware.lua gerado com sucesso!"
 
 # 10. Native Tool Suite Compilation (Rust + GTK4 Layer-Shell)
 if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
-    if [ "$BUILD_MODE" = "source" ]; then
-        info "Compilando suíte nativa de ferramentas Rust otimizadas para o processador do cliente ($CPU_ARCH)..."
+    if [ "$BUILD_MODE" = "source" ] || [ "$BUILD_MODE" = "partial" ]; then
+        info "Compilando as 24 ferramentas Rust otimizadas para o processador do cliente ($CPU_ARCH)..."
         bash "$DOTFILES_DIR/tools/build.sh" --force --clean || warn "Compilação de ferramentas retornou aviso, utilizando binários existentes."
     else
-        info "Verificando ferramentas Rust portáteis (recompilando apenas se incompatível com esta CPU/arquitetura)..."
+        info "Verificando as 24 ferramentas Rust portáteis (recompilando apenas se incompatível com esta CPU/arquitetura)..."
         bash "$DOTFILES_DIR/tools/build.sh" --if-broken --clean || warn "Verificação de ferramentas retornou aviso, utilizando binários existentes."
     fi
 fi
@@ -1483,6 +1504,15 @@ if [ "$INSTALL_AUTOUPDATE" = true ]; then
     success "Auto-atualizador periódico ativado (soberano-autoupdate.timer)!"
 fi
 
+# 12a. Estado das migrações versionadas (baseline em instalação nova; aplica pendentes em reinstalação)
+if [ "$DRY_RUN" != true ] && [ -x "$DOTFILES_DIR/scripts/soberano-migrate.sh" ]; then
+    if [ "$INSTALL_STATE" = "soberano_installed" ]; then
+        DOTFILES_DIR="$DOTFILES_DIR" CONFIG_DIR="$CONFIG_DIR" bash "$DOTFILES_DIR/scripts/soberano-migrate.sh" >/dev/null 2>&1 || true
+    else
+        DOTFILES_DIR="$DOTFILES_DIR" CONFIG_DIR="$CONFIG_DIR" bash "$DOTFILES_DIR/scripts/soberano-migrate.sh" --mark-baseline >/dev/null 2>&1 || true
+    fi
+fi
+
 # 12b. Soberano Greeter (greetd + motor 60 FPS WGSL nativo com fallback automático tuigreet)
 if [ "$INSTALL_GREETD" = true ] && [ "$DRY_RUN" != true ]; then
     info "Configurando login gráfico Soberano Greeter (greetd + WGSL 60 FPS)..."
@@ -1516,21 +1546,22 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
         --backtitle "$BACKTITLE" \
         --title "\Zb\Z2 Instalação Concluída com Sucesso! \ZB\Zn" \
         --msgbox \
-"\Zb\Z2O Soberano está pronto para uso!\ZB\Zn
+"\Zb\Z2O Ecossistema Soberano está pronto para uso!\ZB\Zn
 
-\ZbPrincipais Atalhos:\Zn
- • \ZbSuper + Enter:\Zn     Abrir Terminal Kitty
- • \ZbSuper + D:\Zn         Lançador Nativo Soberano (8 layouts + Calc/Clipboard)
- • \ZbSuper + A:\Zn         Overview Nativo de Workspaces
- • \ZbSuper + W:\Zn         Galeria de Wallpapers GTK4 (Cinema Studio)
- • \ZbSuper + Ctrl + B:\Zn  Seletor de Temas Soberano (23 Bundles)
- • \ZbSuper + Alt + B:\Zn   Esquema de Cores Matugen
- • \ZbSuper + Alt + S:\Zn   Alternar Shaders GLSL de Tela
- • \ZbSuper + M:\Zn         Gerenciador de Monitores & Hz (Display Picker)
- • \ZbSuper + K:\Zn         Cheat-Sheet de Teclas e Comandos
+\ZbPrincipais Atalhos (24 Ferramentas Nativas em Rust):\Zn
+ • \ZbSuper + Enter:\Zn     Terminal Kitty
+ • \ZbSuper + D / V / C:\Zn Launcher (8 layouts) / Clipboard Visual / Calculadora
+ • \ZbPrint / Super + P:\Zn Captura + Editor Vetorial / Conta-Gotas 11x11
+ • \ZbSuper + Ctrl + B:\Zn  Studio (48 Temas · 26 Barras · Menu · Bloqueio · Loja)
+ • \ZbSuper + W / M:\Zn     Galeria Wallpapers + Oficina Steam / Monitores & Hz
+ • \ZbSuper + A / Alt+Tab:\Zn Overview de Workspaces / Switcher Ao Vivo
+ • \ZbSuper + L / X:\Zn     Bloqueio 60 FPS WGSL / Sessão & Hibernação S4
+ • \ZbSuper + Alt + O / U:\Zn Gestor Áudio PipeWire / Central Updates & Autônomo
+ • \ZbSuper + G / K:\Zn     GameMode / Guia Completo de Atalhos
+ • \Zbsoberano-doctor:\Zn   Auditoria forense e auto-cura (--fix --report)
 
-$(if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then echo "Sua sessão atual foi 100% atualizada sem reiniciar!"; elif [ "$INSTALL_GREETD" = true ]; then echo "Login gráfico \ZbSoberano Greeter (60 FPS WGSL)\Zn ativo no boot! Reinicie ou digite \Zb\Z2start-hyprland\ZB\Zn agora."; else echo "Para iniciar seu desktop agora mesmo, digite:\n   \Zb\Z2Hyprland\ZB\Zn"; fi)" \
-        19 74
+$(if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then echo "Sua sessão atual foi 100% atualizada sem reiniciar!"; elif [ "$INSTALL_GREETD" = true ]; then echo "Login gráfico \ZbSoberano Greeter (60 FPS WGSL)\Zn ativo no boot! Reinicie ou digite \Zb\Z2start-hyprland\ZB\Zn agora."; else echo "Para iniciar seu desktop agora mesmo, digite:\n   \Zb\Z2start-hyprland\ZB\Zn"; fi)" \
+        22 78
     dialog --clear
     clear
 else

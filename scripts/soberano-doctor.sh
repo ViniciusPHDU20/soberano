@@ -182,6 +182,25 @@ else
     rec_fail "Git / Repositório" "$DOTFILES_DIR não é um repositório git"
 fi
 
+# 1b. Versioned state migrations (migrations/NNNN-*.sh)
+if [ -x "$DOTFILES_DIR/scripts/soberano-migrate.sh" ] && [ -d "$DOTFILES_DIR/migrations" ]; then
+    MIG_LIST="$(DOTFILES_DIR="$DOTFILES_DIR" CONFIG_DIR="$CONFIG_DIR" bash "$DOTFILES_DIR/scripts/soberano-migrate.sh" --list 2>/dev/null || true)"
+    MIG_TOTAL="$(printf '%s\n' "$MIG_LIST" | grep -cE '^(✓|•) ' || true)"
+    MIG_PEND_IDS="$(printf '%s\n' "$MIG_LIST" | awk '/^• /{print $2}' | paste -sd, - || true)"
+    if [ -z "$MIG_PEND_IDS" ]; then
+        rec_ok "Migrações versionadas" "Todas as ${MIG_TOTAL:-0} migrações aplicadas (0 pendentes)"
+    else
+        rec_warn "Migrações versionadas" "Pendentes: ${MIG_PEND_IDS}"
+        if [ "$DO_FIX" = true ]; then
+            if DOTFILES_DIR="$DOTFILES_DIR" CONFIG_DIR="$CONFIG_DIR" bash "$DOTFILES_DIR/scripts/soberano-migrate.sh" >/dev/null 2>&1; then
+                rec_fix "Migrações versionadas" "Migrações pendentes aplicadas automaticamente (${MIG_PEND_IDS})"
+            else
+                rec_fail "Migrações versionadas" "Falha ao aplicar ${MIG_PEND_IDS} (ver ${STATE_DIR}/logs)"
+            fi
+        fi
+    fi
+fi
+
 # ==============================================================================
 # 2. Disk pressure & stale pacman DB lock hygiene
 # ==============================================================================
@@ -756,6 +775,11 @@ if [ "$DO_REPORT" = true ]; then
         printf "\n## Build Profile & Git Status\n\n\`\`\`text\n%s\n---\n%s\n\`\`\`\n" \
             "$BUILD_PROFILE" \
             "$(git -C "$DOTFILES_DIR" status -s 2>/dev/null || true)"
+
+        if [ -x "$DOTFILES_DIR/scripts/soberano-migrate.sh" ]; then
+            printf "\n## Migrações Versionadas (soberano-migrate --list)\n\n\`\`\`text\n%s\n\`\`\`\n" \
+                "$(DOTFILES_DIR="$DOTFILES_DIR" CONFIG_DIR="$CONFIG_DIR" bash "$DOTFILES_DIR/scripts/soberano-migrate.sh" --list 2>&1 || true)"
+        fi
 
         if [ -x "$DOTFILES_DIR/scripts/soberano-power-rs" ]; then
             printf "\n## Soberano Power Probe & Hibernação S4\n\n\`\`\`text\n%s\n---\n%s\n\`\`\`\n" \

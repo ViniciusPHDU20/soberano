@@ -4,6 +4,8 @@
 # antigos, e ~/.config/quickshell fica pendurado depois do pull.
 set -uo pipefail
 
+CONFIG_DIR="${CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}}"
+
 say() { printf '%s\n' "$*"; }
 
 if pgrep -x qs >/dev/null 2>&1; then

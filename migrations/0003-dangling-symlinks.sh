@@ -4,6 +4,9 @@
 # ~/.local/bin. Só toca em link que aponta para dentro do DOTFILES_DIR.
 set -uo pipefail
 
+DOTFILES_DIR="${DOTFILES_DIR:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
+CONFIG_DIR="${CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}}"
+
 say() { printf '%s\n' "$*"; }
 
 for dir in "$CONFIG_DIR" "${XDG_BIN_HOME:-$HOME/.local/bin}"; do
