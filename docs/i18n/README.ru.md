@@ -185,7 +185,7 @@
 ### 1. Soberano Native Shell (`soberano-bar-rs` на чистом Rust — заменяет `wayle-bin`)
 
 ### 2. Нативные утилиты Soberano (`tools/` на Rust + GTK4)
-Все **25 крейтов Rust** (**25 бинарников**, включая `soberano-bar-rs`, `soberano-launcher-rs`, `soberano-shot-rs`, `soberano-polkitd` + `soberano-polkit-rs`, `soberano-session-rs`, `soberano-lock-rs`/`soberano-greeter`, `soberano-audiod`, `soberano-overview-rs`/`soberano-switcher`, внутреннюю библиотеку `soberano-theme-style` и шим `libsoberano_lwe_mouse.so` 125 Hz + `eglSwapInterval(0)`; всего **`32,32 МиБ`**) собраны в `tools/` с единым `build.sh` и описаны в [`tools/README.md`](../../tools/README.md). Ноль `jq` в рантайме; локальные бенчмарки воспроизводятся через `./bench/run.sh`.
+Все **25 крейтов Rust** (**25 бинарников**, включая `soberano-bar-rs`, `soberano-launcher-rs`, `soberano-shot-rs`, `soberano-polkitd` + `soberano-polkit-rs`, `soberano-session-rs`, `soberano-lock-rs`/`soberano-greeter`, `soberano-audiod`, `soberano-overview-rs`/`soberano-switcher`, внутреннюю библиотеку `soberano-theme-style` и шим `libsoberano_lwe_mouse.so` 125 Hz + `eglSwapInterval(0)`; всего **`32,37 МиБ`**) собраны в `tools/` с единым `build.sh` и описаны в [`tools/README.md`](../../tools/README.md). Ноль `jq` в рантайме; локальные бенчмарки воспроизводятся через `./bench/run.sh`.
 
 ### Подтверждённое снижение потребления (измерено `2026-12-22`)
 

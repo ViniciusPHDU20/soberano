@@ -1,6 +1,6 @@
 # Suíte Nativa Soberano (`tools/`)
 
-Vinte e cinco crates em Rust (**25 binários nativos**, **1 crate lib** `soberano-theme-style` e **1 shared library** `soberano-lwe-mouse-shim`, **32,32 MiB** somados com LTO + strip, **0% Python**, **0 `jq` em runtime nos scripts/configs**) que consolidam o Soberano em um ecossistema Wayland 100% próprio e aposentam **12+ pacotes legados** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`), além de scripts pesados em runtime. Nenhum deles carrega runtime JavaScript, QML ou Python: são artefatos nativos falando direto com Wayland, Hyprland, PipeWire, D-Bus, `greetd`, `/sys` e `/proc`.
+Vinte e cinco crates em Rust (**25 binários nativos**, **1 crate lib** `soberano-theme-style` e **1 shared library** `soberano-lwe-mouse-shim`, **32,37 MiB** somados com LTO + strip, **0% Python**, **0 `jq` em runtime nos scripts/configs**) que consolidam o Soberano em um ecossistema Wayland 100% próprio e aposentam **12+ pacotes legados** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`), além de scripts pesados em runtime. Nenhum deles carrega runtime JavaScript, QML ou Python: são artefatos nativos falando direto com Wayland, Hyprland, PipeWire, D-Bus, `greetd`, `/sys` e `/proc`.
 
 | Crate | O que faz | Como é disparado | Binário publicado |
 | :--- | :--- | :--- | :--- |

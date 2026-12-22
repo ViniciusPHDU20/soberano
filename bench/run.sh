@@ -51,7 +51,7 @@ measure_ipc() {
 
 COMPONENTS=(
     "Hyprland:Hyprland"
-    "wayle:wayle"
+    "soberano-bar-rs:soberano-bar-rs"
     "awww-daemon:awww-daemon"
     "soberano-soundd-rs:soberano-soundd"
     "soberano-audiod:soberano-audiod"
@@ -71,6 +71,7 @@ COMPONENTS=(
 )
 
 BINARIES=(
+    "soberano-bar-rs"
     "soberano-polkitd"
     "soberano-wallpaper-watcher-rs"
     "soberano-keybinds-rs"
