@@ -431,6 +431,25 @@ soberano-power-profile.sh --dry-run       # muestra cada escritura sysfs sin apl
 
 ---
 
+## Diagnóstico Forense, Autorreparación y Soporte (`soberano-doctor`)
+
+Escrito en Bash puro (cero Python, cero `jq`, cero telemetría), `soberano-doctor` audita **9 dominios críticos en ~1 segundo**, autorrepara fallos sin root y genera un dossier Markdown 100% local y saneado para soporte en Discord o GitHub Issues.
+
+```bash
+soberano-doctor                 # auditoría completa de solo lectura (sin editar archivos ni pedir sudo)
+soberano-doctor --fix           # autorrepara Git, ABI/binarios, symlinks, units systemd, GTK/MIME, Polkit y daemons
+soberano-doctor --report        # guarda dossier local y saneado en ~/soberano-diagnostico-AAAAMMDD-HHMMSS.md
+soberano-doctor --fix --report  # autorrepara primero y genera el dossier final saneado
+soberano-doctor --json          # salida JSON estructurada (sin dependencias externas, lista para scripts/CI)
+soberano-doctor --quiet         # vista compacta solo con WARN/FAIL y acciones sudo pendientes
+```
+
+- **Binarios y ABI (`ldd`)**: prueba los 24 binarios Rust en tu CPU, detecta librerías `.so` faltantes tras updates rolling, valida `libsoberano_lwe_mouse.so` y ejecuta `soberano-lock-rs --check`.
+- **Sesión Wayland en vivo**: audita `hyprctl configerrors`, shader `#version 300 es`, `wayle`, `awww-daemon` (detector de zombis `<defunct>`), `soberano-soundd-rs`, IPC de `soberano-audiod`, `soberano-polkit.service`, portal de pantalla y `0 GPU FDs` en HUDs Cairo.
+- **Higiene y helpers root**: detecta espacio bajo, locks huérfanos de `pacman`/Git, copias root desfasadas por `cmp -s` (`soberano-power-helper`, `soberano-sysup-helper`, `soberano-greeter`), errores autónomos, estado S4 y los 12 paquetes legados eliminables.
+
+---
+
 ## Estructura del Proyecto
 
 ```text

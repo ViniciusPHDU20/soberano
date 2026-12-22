@@ -498,6 +498,27 @@ Tanto os perfis de energia quanto o **GameMode** rodam dentro do mesmo binário 
 
 ---
 
+## Diagnóstico Forense, Auto-Cura & Suporte (`soberano-doctor`)
+
+Escrito em Bash puro (zero Python, zero `jq`, zero telemetria), o `soberano-doctor` audita **9 domínios críticos em ~1 segundo**, auto-cura automaticamente falhas sem privilégios root e gera um dossiê Markdown 100% local e sanitizado para abrir suporte no Discord ou GitHub Issues.
+
+```bash
+soberano-doctor                 # auditoria completa somente leitura no terminal (sem alterar arquivos ou pedir sudo)
+soberano-doctor --fix           # auto-cura Git, ABI/binários, symlinks, units systemd, GTK/MIME, Polkit e daemons
+soberano-doctor --report        # grava dossiê 100% local e sanitizado em ~/soberano-diagnostico-AAAAMMDD-HHMMSS.md
+soberano-doctor --fix --report  # executa auto-cura primeiro e grava o dossiê final sanitizado
+soberano-doctor --json          # saída JSON estruturada (zero dependências externas, pronta para scripts/CI)
+soberano-doctor --quiet         # visão compacta exibindo apenas WARN/FAIL e ações sudo pendentes
+```
+
+**O que ele audita e protege:**
+- **Binários & ABI rolling (`ldd`)**: testa os 24 binários Rust na CPU local, detecta bibliotecas `.so` ausentes após updates rolling do Arch/CachyOS (recompilando com `tools/build.sh --if-broken` no `--fix`), valida `libsoberano_lwe_mouse.so` e executa `soberano-lock-rs --check`.
+- **Sessão Wayland ao vivo**: verifica `hyprctl configerrors`, shader `#version 300 es`, `wayle`, `awww-daemon` (com detector de processos zumbis `<defunct>`), `soberano-soundd-rs`, IPC do `soberano-audiod`, `soberano-polkit.service` (encerra `hyprpolkitagent` conflitante), `xdg-desktop-portal-hyprland`, `0 GPU FDs` nos HUDs Cairo e estado órfão de live wallpaper.
+- **Higiene & helpers root**: alerta espaço livre baixo, locks órfãos de `pacman`/Git, cópias root defasadas via `cmp -s` (`soberano-power-helper`, `soberano-sysup-helper`, `soberano-greeter`), erros do último ciclo autônomo, prontidão de hibernação S4 e os 12 pacotes legados removíveis com segurança.
+- **Dossiê local sem vazamentos (`--report`)**: inclui tabela real de PSS/RSS via `/proc/<pid>/smaps_rollup`, probes de hardware/S4, status autônomo e journals, mascarando automaticamente `$HOME`, tokens GitHub/Steam, JWTs e senhas.
+
+---
+
 ## Estrutura do Projeto
 
 ```text

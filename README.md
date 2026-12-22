@@ -498,6 +498,27 @@ Both power profiles and **GameMode** live inside the same zero-dependency native
 
 ---
 
+## Diagnostics, Self-Healing & Support (`soberano-doctor`)
+
+Built in pure Bash (zero Python, zero `jq`, zero network/telemetry), `soberano-doctor` audits **9 critical domains in ~1 second**, self-heals non-root issues automatically, and generates a secret-redacted local Markdown dossier whenever you need support on Discord or GitHub Issues.
+
+```bash
+soberano-doctor                 # read-only full audit in terminal (never edits files or prompts sudo)
+soberano-doctor --fix           # self-heals Git, ABI/binaries, symlinks, systemd units, GTK/MIME, Polkit & daemons
+soberano-doctor --report        # saves a 100% local, sanitized dossier to ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
+soberano-doctor --fix --report  # self-heals first, then writes the sanitized local dossier
+soberano-doctor --json          # structured JSON output (zero external deps, CI/script-friendly)
+soberano-doctor --quiet         # compact view showing only WARN/FAIL items and pending sudo actions
+```
+
+**What it audits & protects:**
+- **Binaries & rolling ABI (`ldd`)**: probes all 24 Rust binaries on the host CPU, catches missing `.so` libraries after Arch/CachyOS rolling updates (auto-rebuilds with `tools/build.sh --if-broken` on `--fix`), verifies `libsoberano_lwe_mouse.so`, and runs `soberano-lock-rs --check`.
+- **Live Wayland session**: checks `hyprctl configerrors`, active `#version 300 es` shader, `wayle`, `awww-daemon` (`<defunct>` zombie detector), `soberano-soundd-rs`, `soberano-audiod` IPC, `soberano-polkit.service` (auto-retires conflicting `hyprpolkitagent`), `xdg-desktop-portal-hyprland`, `0 GPU FDs` on Cairo HUDs, and stale live-wallpaper state.
+- **System hygiene & root helpers**: flags low disk space, stale `pacman`/Git locks, outdated root copies via `cmp -s` (`soberano-power-helper`, `soberano-sysup-helper`, `soberano-greeter`), last autonomous update failures, S4 hibernation readiness, and all 12 safely removable legacy packages.
+- **Zero-leak local dossier (`--report`)**: records live PSS/RSS memory via `/proc/<pid>/smaps_rollup`, hardware/S4 probes, autonomous status, and core service journals while automatically redacting `$HOME`, GitHub/Steam tokens, JWTs, and passwords.
+
+---
+
 ## Project Structure
 
 ```text
@@ -520,6 +541,7 @@ soberano/
 │   └── i18n/               # Localized README translations (pt-BR, es, ru, zh-CN, ja, de, fr)
 ├── scripts/
 │   ├── soberano-update.sh        # Continuous Git sync engine
+│   ├── soberano-doctor.sh        # Forensic 9-domain audit, self-healing (--fix) & sanitized local dossier (--report/--json)
 │   ├── soberano-migrate.sh       # Versioned migration runner (--list, --dry-run, --retry)
 │   ├── soberano-overview.sh      # Native overview launcher (auto-recovers binary)
 │   ├── soberano-setup-greeter.sh # Safe DM/lockscreen migration (keep/replace/remove + automatic rollback)

@@ -348,6 +348,25 @@ soberano-power-profile.sh --menu | --eco | --balanced | --compute | --toggle-eco
 
 ---
 
+## 深度诊断、自愈与排障报告 (`soberano-doctor`)
+
+纯 Bash 编写（零 Python、零 `jq`、零遥测），`soberano-doctor` 在 **约 1 秒内审计 9 大关键领域**，自动修复非 root 故障，并生成 100% 本地脱敏的 Markdown 排障报告用于 Discord 或 GitHub Issues。
+
+```bash
+soberano-doctor                 # 终端只读全面审计（绝不改动文件或请求 sudo）
+soberano-doctor --fix           # 自动修复 Git、ABI/二进制、符号链接、systemd、GTK/MIME、Polkit 与后台进程
+soberano-doctor --report        # 保存本地脱敏报告至 ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
+soberano-doctor --fix --report  # 先执行自愈，再生成脱敏报告
+soberano-doctor --json          # 结构化 JSON 输出（零外部依赖，适合脚本/CI）
+soberano-doctor --quiet         # 精简模式：仅显示 WARN/FAIL 与待执行的 sudo 操作
+```
+
+- **二进制与滚动 ABI (`ldd`)**：在本地 CPU 探测全部 24 个 Rust 二进制，捕获滚动更新后缺失的 `.so`，校验 `libsoberano_lwe_mouse.so` 与 `soberano-lock-rs --check`。
+- **实时 Wayland 会话**：检查 `hyprctl configerrors`、`#version 300 es` 着色器、`wayle`、`awww-daemon`（`<defunct>` 僵尸检测）、`soberano-soundd-rs`、`soberano-audiod` IPC、`soberano-polkit.service`、录屏门户及 Cairo HUD `0 GPU FDs`。
+- **系统卫生与 root 助手**：检查磁盘空间、残留 `pacman`/Git 锁、`cmp -s` 过期 root 副本、自主更新错误、S4 休眠就绪状态与 12 个可安全移除的旧包。
+
+---
+
 ## 项目结构
 
 ```text

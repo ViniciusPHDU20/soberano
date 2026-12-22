@@ -348,6 +348,25 @@ soberano-power-profile.sh --menu | --eco | --balanced | --compute | --toggle-eco
 
 ---
 
+## フォレンジック診断・自己修復・サポート (`soberano-doctor`)
+
+純 Bash 製（Python・`jq`・テレメトリゼロ）の `soberano-doctor` は **約 1 秒で 9 つの重要領域を監査** し、非 root の障害を自動修復、Discord や GitHub Issues 向けの 100% ローカル・秘匿化済み Markdown レポートを生成します。
+
+```bash
+soberano-doctor                 # 読み取り専用の完全監査（ファイル変更や sudo 要求なし）
+soberano-doctor --fix           # Git・ABI/バイナリ・リンク・systemd・GTK/MIME・Polkit・デーモンを自動修復
+soberano-doctor --report        # ローカル秘匿化レポートを ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md に保存
+soberano-doctor --fix --report  # 自己修復を実行してから秘匿化レポートを生成
+soberano-doctor --json          # 構造化 JSON 出力（外部依存なし、スクリプト/CI 向け）
+soberano-doctor --quiet         # WARN/FAIL と保留中の sudo 操作のみ表示
+```
+
+- **バイナリ＆ABI (`ldd`)**：ローカル CPU で全 24 Rust バイナリを検証し、ローリング更新後の欠損 `.so` を検出、`libsoberano_lwe_mouse.so` と `soberano-lock-rs --check` を確認。
+- **ライブ Wayland セッション**：`hyprctl configerrors`、`#version 300 es` シェーダー、`wayle`、`awww-daemon`（`<defunct>` ゾンビ検出）、`soberano-soundd-rs`、`soberano-audiod` IPC、`soberano-polkit.service`、画面共有ポータル、Cairo HUD `0 GPU FDs` を監査。
+- **システム衛生＆root ヘルパー**：空き容量、孤立 `pacman`/Git ロック、`cmp -s` による古い root コピー検出、自律更新エラー、S4 休止状態、安全に削除可能な 12 旧パッケージを確認。
+
+---
+
 ## プロジェクト構成
 
 ```text

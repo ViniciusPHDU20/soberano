@@ -348,6 +348,25 @@ soberano-power-profile.sh --menu | --eco | --balanced | --compute | --toggle-eco
 
 ---
 
+## Diagnostic Forensique, Auto-Réparation & Support (`soberano-doctor`)
+
+Écrit en Bash pur (zéro Python, zéro `jq`, zéro télémétrie), `soberano-doctor` audite **9 domaines critiques en ~1 seconde**, auto-répare les pannes non-root et génère un dossier Markdown 100% local et anonymisé pour Discord ou GitHub Issues.
+
+```bash
+soberano-doctor                 # audit complet en lecture seule (ne modifie rien, aucun sudo)
+soberano-doctor --fix           # auto-répare Git, ABI/binaires, liens, systemd, GTK/MIME, Polkit et daemons
+soberano-doctor --report        # enregistre le dossier anonymisé dans ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
+soberano-doctor --fix --report  # auto-répare d'abord puis génère le dossier anonymisé
+soberano-doctor --json          # sortie JSON structurée (zéro dépendance externe, prête pour CI/scripts)
+soberano-doctor --quiet         # vue compacte affichant uniquement WARN/FAIL et actions sudo
+```
+
+- **Binaires & ABI rolling (`ldd`)** : teste les 24 binaires Rust sur le CPU local, détecte les `.so` manquantes après mise à jour rolling, valide `libsoberano_lwe_mouse.so` et `soberano-lock-rs --check`.
+- **Session Wayland active** : vérifie `hyprctl configerrors`, shader `#version 300 es`, `wayle`, `awww-daemon` (détection des zombies `<defunct>`), `soberano-soundd-rs`, IPC `soberano-audiod`, `soberano-polkit.service`, portail d'écran et `0 GPU FDs` des HUDs Cairo.
+- **Hygiène & helpers root** : signale l'espace disque faible, les verrous `pacman`/Git orphelins, les copies root obsolètes via `cmp -s`, les erreurs autonomes, l'état S4 et les 12 anciens paquets supprimables.
+
+---
+
 ## Structure du Projet
 
 ```text

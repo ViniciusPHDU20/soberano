@@ -38,6 +38,7 @@ Vinte e quatro crates em Rust (**24 binários nativos**, **1 crate lib** `sobera
 ./tools/build.sh --force --no-sudo                # força, sem pedir senha
 ./tools/qa-vm.sh --static-only                    # gates estáticos (sintaxe, GLSL, SCSS, x86-64, pacman -T)
 ./tools/qa-vm.sh --distro both                    # QA completo em VM limpa Arch puro + CachyOS real
+soberano-doctor --fix --report                    # auditoria forense em ~1s (24 binários + ABI ldd + daemons + dossiê local sanitizado)
 ```
 
 O `build.sh` detecta a microarquitetura da CPU, seleciona automaticamente o linker mais rápido disponível (`mold` → `lld` → `ld`), exporta `RUSTFLAGS="-C target-cpu=native..."`, compila em `target/release/` (`lto=true`, `codegen-units=1`, `panic=abort`, `strip=true`) e copia o resultado para `scripts/<crate>` — que é o caminho que os binds e o `install.sh` usam.

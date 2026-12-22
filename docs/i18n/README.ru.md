@@ -361,6 +361,25 @@ soberano-power-profile.sh --menu | --eco | --balanced | --compute | --toggle-eco
 
 ---
 
+## Глубокая диагностика, автоисправление и поддержка (`soberano-doctor`)
+
+Написанный на чистом Bash (без Python, `jq` и телеметрии), `soberano-doctor` за **~1 секунду проверяет 9 критических доменов**, автоматически исправляет сбои без root и создаёт 100% локальный очищенный Markdown-отчёт для Discord или GitHub Issues.
+
+```bash
+soberano-doctor                 # полный аудит только для чтения (не меняет файлы и не запрашивает sudo)
+soberano-doctor --fix           # автоисправление Git, ABI/бинарников, симлинков, systemd, GTK/MIME, Polkit и демонов
+soberano-doctor --report        # локальный очищенный отчёт в ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
+soberano-doctor --fix --report  # сначала автоисправление, затем генерация очищенного отчёта
+soberano-doctor --json          # структурированный JSON (без внешних зависимостей, для скриптов/CI)
+soberano-doctor --quiet         # компактный вывод только с WARN/FAIL и нужными командами sudo
+```
+
+- **Бинарники и ABI (`ldd`)**: проверяет все 24 Rust-бинарника на вашем CPU, находит пропавшие `.so` после rolling-обновлений, валидирует `libsoberano_lwe_mouse.so` и `soberano-lock-rs --check`.
+- **Живая сессия Wayland**: проверяет `hyprctl configerrors`, шейдер `#version 300 es`, `wayle`, `awww-daemon` (детектор зомби `<defunct>`), `soberano-soundd-rs`, IPC `soberano-audiod`, `soberano-polkit.service`, портал экрана и `0 GPU FDs` в Cairo HUD.
+- **Гигиена и root-хелперы**: проверяет свободное место, зависшие блокировки `pacman`/Git, устаревшие root-копии (`cmp -s`), ошибки автономного цикла, готовность S4 и 12 удаляемых легаси-пакетов.
+
+---
+
 ## Структура проекта
 
 ```text
