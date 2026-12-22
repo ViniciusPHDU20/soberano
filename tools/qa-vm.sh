@@ -450,10 +450,17 @@ printf "n\n" | SOBERANO_CLEANUP_FORCE_TTY=1 ~/dotfiles/scripts/soberano-cleanup-
 pacman -Qq slurp >/dev/null 2>&1
 printf "s\n" | SOBERANO_CLEANUP_FORCE_TTY=1 ~/dotfiles/scripts/soberano-cleanup-legacy.sh --only slurp >/dev/null 2>&1
 ! pacman -Qq slurp >/dev/null 2>&1
+# Safe interactive strict orphan cleanup test (pacman -Qdtq; decline keeps pkg, accept removes via pacman -Rns)
+sudo pacman -S --needed --asdeps --noconfirm dos2unix >/dev/null
+~/dotfiles/scripts/soberano-cleanup-orphans.sh --list 2>/dev/null | grep -qx dos2unix
+printf "n\n" | SOBERANO_CLEANUP_FORCE_TTY=1 ~/dotfiles/scripts/soberano-cleanup-orphans.sh >/dev/null 2>&1 || true
+pacman -Qq dos2unix >/dev/null 2>&1
+printf "s\n" | SOBERANO_CLEANUP_FORCE_TTY=1 ~/dotfiles/scripts/soberano-cleanup-orphans.sh >/dev/null 2>&1
+! pacman -Qq dos2unix >/dev/null 2>&1
 '; then
-    pass "Aposentadoria interativa de legados validada (recusar mantém pacote, aceitar remove com pacman -Rns)"
+    pass "Aposentadoria interativa de legados e limpeza de órfãos estritos validadas (recusar mantém, aceitar remove com pacman -Rns)"
 else
-    fail "Falha no teste interativo de aposentadoria de legados (soberano-cleanup-legacy.sh)"
+    fail "Falha no teste interativo de legados ou órfãos (soberano-cleanup-legacy.sh / soberano-cleanup-orphans.sh)"
 fi
 
 if vm_bash '[ "$(systemctl --user is-active wayle.service 2>/dev/null || true)" != "active" ]'; then
@@ -1084,10 +1091,11 @@ echo soberano | sudo -S /usr/local/libexec/soberano-sysup-helper --helper-run-au
 defer_st=$(grep -m1 "^LAST_RUN_STATUS=" /var/lib/soberano-sysup/last-run.env 2>/dev/null | cut -d= -f2 | tr -d "\"" || echo MISS)
 rm -f /tmp/soberano_gamemode.state
 
-# Real autonomous legacy package retirement E2E (with NOPASSWD:ALL already revoked):
-# Install tiny official legacy package replaced by soberano-launcher-rs (fuzzel),
-# verify decline ("n") keeps it, then confirm headless --helper-run-auto retires it cleanly.
+# Real autonomous legacy + strict orphan retirement E2E (with NOPASSWD:ALL already revoked):
+# Install tiny official legacy package replaced by soberano-launcher-rs (fuzzel) + tiny strict orphan (dos2unix --asdeps),
+# verify decline ("n") keeps fuzzel, then confirm headless --helper-run-auto retires fuzzel and cleans dos2unix cleanly.
 echo soberano | sudo -S pacman -S --needed --noconfirm fuzzel >/dev/null
+echo soberano | sudo -S pacman -S --needed --asdeps --noconfirm dos2unix >/dev/null
 leg_list=$(/home/soberano/dotfiles/scripts/soberano-cleanup-legacy.sh --list 2>/dev/null | sort | paste -sd, - || true)
 printf "n\n" | /home/soberano/dotfiles/scripts/soberano-cleanup-legacy.sh --only all >/dev/null 2>&1 || true
 leg_keep_ok=0
@@ -1095,13 +1103,18 @@ if pacman -Qq fuzzel >/dev/null 2>&1; then
     leg_keep_ok=1
 fi
 
-# Real headless autonomous run (pacman -Syu + soberano-update --background + auto legacy retirement of fuzzel)
+# Real headless autonomous run (pacman -Syu + soberano-update --background + auto legacy & strict orphan cleanup)
 echo soberano | sudo -S /usr/local/libexec/soberano-sysup-helper --helper-run-auto >/dev/null
 run_st=$(grep -m1 "^LAST_RUN_STATUS=" /var/lib/soberano-sysup/last-run.env 2>/dev/null | cut -d= -f2 | tr -d "\"" || echo MISS)
 leg_auto_env=$(grep -m1 "^LEGACY_REMOVED=" /var/lib/soberano-sysup/last-run.env 2>/dev/null | cut -d= -f2 | tr -d "\"" || echo "")
 leg_auto_ok=0
 if ! pacman -Qq fuzzel >/dev/null 2>&1 && printf "%s" "$leg_auto_env" | grep -qw "fuzzel"; then
     leg_auto_ok=1
+fi
+orph_auto_env=$(grep -m1 "^ORPHANS_REMOVED=" /var/lib/soberano-sysup/last-run.env 2>/dev/null | cut -d= -f2 | tr -d "\"" || echo "")
+orph_auto_ok=0
+if ! pacman -Qq dos2unix >/dev/null 2>&1 && printf "%s" "$orph_auto_env" | grep -qw "dos2unix"; then
+    orph_auto_ok=1
 fi
 log_ok=0
 [ -s /var/log/soberano-sysup-auto.log ] && log_ok=1
@@ -1117,21 +1130,21 @@ if [ ! -e /usr/local/libexec/soberano-sysup-helper ] \
     revoked_ok=1
 fi
 
-printf "DESKTOP=%s DEFAULT_OFF=%s PERM=%s VISUDO=%s TIMER=%s UNAUTH_RC=%s SYNC_RC=%s STATUS_USER=%s DEFER=%s LEG_LIST=%s LEG_KEEP=%s LEG_AUTO=%s(%s) RUN=%s LOG=%s REVOKED=%s\n" \
-    "$desktop_ok" "$default_off" "$perm" "$visudo_ok" "$timer_ok" "$unauth_rc" "$sync_rc" "$status_user_ok" "$defer_st" "$leg_list" "$leg_keep_ok" "$leg_auto_ok" "$leg_auto_env" "$run_st" "$log_ok" "$revoked_ok"
+printf "DESKTOP=%s DEFAULT_OFF=%s PERM=%s VISUDO=%s TIMER=%s UNAUTH_RC=%s SYNC_RC=%s STATUS_USER=%s DEFER=%s LEG_LIST=%s LEG_KEEP=%s LEG_AUTO=%s(%s) ORPH_AUTO=%s(%s) RUN=%s LOG=%s REVOKED=%s\n" \
+    "$desktop_ok" "$default_off" "$perm" "$visudo_ok" "$timer_ok" "$unauth_rc" "$sync_rc" "$status_user_ok" "$defer_st" "$leg_list" "$leg_keep_ok" "$leg_auto_ok" "$leg_auto_env" "$orph_auto_ok" "$orph_auto_env" "$run_st" "$log_ok" "$revoked_ok"
 
 [ "$desktop_ok" = "1" ] && [ "$default_off" = "1" ] && [ "$perm" = "0:0:755" ] \
     && [ "$visudo_ok" = "1" ] && [ "$timer_ok" = "1" ] \
     && [ "$unauth_rc" -ne 0 ] && [ "$sync_rc" = "0" ] && [ "$status_user_ok" = "1" ] \
     && [ "$defer_st" = "deferred_gaming" ] && [ "$leg_list" = "fuzzel" ] \
-    && [ "$leg_keep_ok" = "1" ] && [ "$leg_auto_ok" = "1" ] \
+    && [ "$leg_keep_ok" = "1" ] && [ "$leg_auto_ok" = "1" ] && [ "$orph_auto_ok" = "1" ] \
     && [ "$run_st" = "ok" ] && [ "$log_ok" = "1" ] && [ "$revoked_ok" = "1" ]
 ' 2>&1) && {
     printf "%s\n" "$AUTO_REPORT"
-    pass "Modo Autônomo SysUp + aposentadoria segura de legados (interativo e autônomo) validados ponta-a-ponta"
+    pass "Modo Autônomo SysUp + aposentadoria de legados + limpeza de órfãos estritos validados ponta-a-ponta"
 } || {
     printf "%s\n" "$AUTO_REPORT" >&2
-    fail "Falha na validação ponta-a-ponta do Modo Autônomo SysUp / aposentadoria de legados"
+    fail "Falha na validação ponta-a-ponta do Modo Autônomo SysUp / legados / órfãos"
 }
 
 # Verify real S4 hibernation end-to-end inside disposable KVM VM (open DRM + Btrfs/GRUB):

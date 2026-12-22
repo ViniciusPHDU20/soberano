@@ -1325,6 +1325,7 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audio
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-sysup-run.sh" "$HOME/.local/bin/soberano-sysup-run" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" "$HOME/.local/bin/soberano-cleanup-legacy" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-orphans.sh" "$HOME/.local/bin/soberano-cleanup-orphans" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/soberano-screenshot" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/screenshot" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-overview.sh" "$HOME/.local/bin/soberano-overview" 2>/dev/null || true

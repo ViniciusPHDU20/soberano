@@ -156,6 +156,7 @@ struct PendingStats {
     dot_count: usize,
     soberano_ver: String,
     legacy_pkgs: Vec<String>,
+    orphan_pkgs: Vec<String>,
     auto_status: auto::AutoStatus,
 }
 
@@ -818,6 +819,7 @@ fn fetch_pending_counts() -> PendingStats {
         Vec::new()
     };
 
+    let orphan_pkgs = auto::find_strict_orphans();
     let auto_status = auto::probe_auto_status();
 
     PendingStats {
@@ -826,6 +828,7 @@ fn fetch_pending_counts() -> PendingStats {
         dot_count,
         soberano_ver,
         legacy_pkgs,
+        orphan_pkgs,
         auto_status,
     }
 }
@@ -865,6 +868,12 @@ fn launch_legacy_cleanup_terminal() {
     spawn_kitty_command("Soberano — Limpeza de Legados", &cmd);
 }
 
+fn launch_orphan_cleanup_terminal() {
+    let home = home_dir();
+    let cmd = format!("\"{home}/dotfiles/scripts/soberano-cleanup-orphans.sh\"");
+    spawn_kitty_command("Soberano — Limpeza de Órfãos", &cmd);
+}
+
 fn launch_enable_auto_terminal(cfg: &SystemConf) {
     let home = home_dir();
     let user = std::env::var("USER").unwrap_or_else(|_| "root".to_string());
@@ -878,7 +887,7 @@ fn launch_enable_auto_terminal(cfg: &SystemConf) {
         "printf '\\033[1;36m:: Ativando Modo Autônomo Soberano (1 única senha)\\033[0m\\n\
          • Instala helper root endurecido (/usr/local/libexec/soberano-sysup-helper)\\n\
          • Regra sudoers sem wildcards validada com visudo (/etc/sudoers.d/50-soberano-sysup)\\n\
-         • Timer systemd atualiza sistema oficial + Soberano e aposenta legados sem dependentes\\n\
+         • Timer systemd atualiza sistema oficial + Soberano e limpa legados e órfãos estritos\\n\
          • Adia automaticamente durante jogos, tela cheia ou bateria; nunca reinicia sozinho\\n\
          • Você pode revogar tudo com 1 clique no painel a qualquer momento.\\n\\n'; \
          sudo \"{home}/dotfiles/scripts/soberano-sysup-rs\" --install-auto-helper \
@@ -931,6 +940,12 @@ fn run_cli() -> glib::ExitCode {
         println!(
             "Legados removíveis com segurança: {} (rode soberano-cleanup-legacy)\n",
             stats.legacy_pkgs.join(", ")
+        );
+    }
+    if !stats.orphan_pkgs.is_empty() {
+        println!(
+            "Órfãos estritos (pacman -Qdtq): {} (rode soberano-cleanup-orphans)\n",
+            stats.orphan_pkgs.join(", ")
         );
     }
     println!("Escolha a ação:");
@@ -1066,6 +1081,28 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     legacy_row.append(&legacy_lbl);
     legacy_row.append(&legacy_btn);
     shell.append(&legacy_row);
+
+    // Optional Strict Orphan Cleanup Banner (visible whenever `pacman -Qdtq` is non-empty)
+    let orphan_row = GtkBox::new(Orientation::Horizontal, 10);
+    orphan_row.add_css_class("sysup-legacy");
+    orphan_row.set_visible(false);
+    let orphan_lbl = Label::new(None);
+    orphan_lbl.add_css_class("mode-desc");
+    orphan_lbl.set_hexpand(true);
+    orphan_lbl.set_halign(gtk4::Align::Start);
+    orphan_lbl.set_wrap(true);
+    let orphan_btn = Button::with_label("Limpar Órfãos");
+    orphan_btn.add_css_class("scope-btn");
+    {
+        let cw = Rc::clone(&close_window);
+        orphan_btn.connect_clicked(move |_| {
+            launch_orphan_cleanup_terminal();
+            cw();
+        });
+    }
+    orphan_row.append(&orphan_lbl);
+    orphan_row.append(&orphan_btn);
+    shell.append(&orphan_row);
 
     // Fetch pending stats, legacy packages & autonomous status off the UI thread
     let (tx, rx) = mpsc::channel();
@@ -1445,6 +1482,9 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
         let cpu_s = cpu_summary.clone();
         let leg_row = legacy_row.clone();
         let leg_lbl = legacy_lbl.clone();
+        let orph_row = orphan_row.clone();
+        let orph_lbl = orphan_lbl.clone();
+        let orph_btn = orphan_btn.clone();
         let a_badge = auto_badge.clone();
         let a_desc = auto_desc.clone();
         let b_en = btn_auto_enable.clone();
@@ -1464,6 +1504,22 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
                         st.legacy_pkgs.join(", ")
                     ));
                     leg_row.set_visible(true);
+                }
+                if !st.orphan_pkgs.is_empty() {
+                    let preview = if st.orphan_pkgs.len() > 6 {
+                        format!(
+                            "{} (+{} mais)",
+                            st.orphan_pkgs[..6].join(", "),
+                            st.orphan_pkgs.len() - 6
+                        )
+                    } else {
+                        st.orphan_pkgs.join(", ")
+                    };
+                    orph_lbl.set_text(&format!(
+                        "Órfãos do Arch sem dependentes (optdepends preservados): {preview}"
+                    ));
+                    orph_btn.set_label(&format!("Limpar Órfãos ({})", st.orphan_pkgs.len()));
+                    orph_row.set_visible(true);
                 }
                 let has_log = Path::new(auto::LOG_PATH)
                     .metadata()

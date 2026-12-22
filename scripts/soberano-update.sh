@@ -566,6 +566,7 @@ DESKTOP_EOF
     ln -sfn "$DOTFILES_DIR/scripts/soberano-overview.sh" "$HOME/.local/bin/soberano-overview" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-quickshell.sh" "$HOME/.local/bin/soberano-cleanup-quickshell" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" "$HOME/.local/bin/soberano-cleanup-legacy" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-orphans.sh" "$HOME/.local/bin/soberano-cleanup-orphans" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-migrate.sh" "$HOME/.local/bin/soberano-migrate" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-livewallpaper.sh" "$HOME/.local/bin/soberano-livewallpaper" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-livewallpaper.sh" "$HOME/.local/bin/livewallpaper" 2>/dev/null || true
@@ -893,7 +894,13 @@ post_pull() {
     # passam no teste --help (portáveis / sem SIGILL) não precisam ser recompilados.
     # Em modo partial/aur ou source, qualquer crate Rust alterada é compilada nativamente na CPU.
     local build_mode="binary"
-    if [ -f "$CONFIG_DIR/soberano/system.conf" ]; then
+    if [ -n "${SOBERANO_BUILD_MODE_OVERRIDE:-}" ]; then
+        case "$SOBERANO_BUILD_MODE_OVERRIDE" in
+            source)      build_mode="source" ;;
+            partial|aur) build_mode="partial" ;;
+            binary|fast) build_mode="binary" ;;
+        esac
+    elif [ -f "$CONFIG_DIR/soberano/system.conf" ]; then
         local bm_line dm_line
         bm_line="$(grep -m1 '^BUILD_MODE=' "$CONFIG_DIR/soberano/system.conf" 2>/dev/null | cut -d= -f2 | tr -d '"' || true)"
         dm_line="$(grep -m1 '^SYSUP_DEFAULT_MODE=' "$CONFIG_DIR/soberano/system.conf" 2>/dev/null | cut -d= -f2 | tr -d '"' || true)"
@@ -985,6 +992,9 @@ post_pull() {
             if [ "$build_mode" != "binary" ] || [ "$_prebuilt_arrived" = false ]; then
                 CRATES_TO_BUILD+=("$crate")
             fi
+        elif [ "$build_mode" != "binary" ] && [ "$_prebuilt_arrived" = true ]; then
+            # git pull overwrote the local native binary with a portable x86-64 binary; rebuild natively
+            CRATES_TO_BUILD+=("$crate")
         fi
     done
 
@@ -996,12 +1006,28 @@ post_pull() {
             if [ "$build_mode" != "binary" ] || ! printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/libsoberano_lwe_mouse.so$"; then
                 CRATES_TO_BUILD+=("soberano-lwe-mouse-shim")
             fi
+        elif [ "$build_mode" != "binary" ] && printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/libsoberano_lwe_mouse.so$"; then
+            CRATES_TO_BUILD+=("soberano-lwe-mouse-shim")
         fi
     fi
 
     if [ ${#CRATES_TO_BUILD[@]} -gt 0 ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
         ONLY_ARG=$(IFS=','; echo "${CRATES_TO_BUILD[*]}")
         bash "$DOTFILES_DIR/tools/build.sh" --only "$ONLY_ARG" --no-sudo >/dev/null 2>&1 || true
+    fi
+
+    # Keep native-build.stamp aligned with HEAD when incremental native updates ran cleanly
+    if [ "$build_mode" != "binary" ] && [ -f "$STATE_DIR/native-build.stamp" ]; then
+        local _st_cpu _st_rustc _cur_cpu _cur_rustc _new_head
+        _st_cpu="$(grep -m1 '^CPU_ARCH=' "$STATE_DIR/native-build.stamp" 2>/dev/null | cut -d= -f2- || true)"
+        _st_rustc="$(grep -m1 '^RUSTC=' "$STATE_DIR/native-build.stamp" 2>/dev/null | cut -d= -f2- || true)"
+        _cur_cpu="$(grep -m1 '^CPU_ARCH=' "$CONFIG_DIR/soberano/system.conf" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+        _cur_rustc="$(rustc --version 2>/dev/null || echo unknown)"
+        _new_head="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+        if [ -n "$_st_cpu" ] && { [ -z "$_cur_cpu" ] || [ "$_st_cpu" = "$_cur_cpu" ]; } && [ "$_st_rustc" = "$_cur_rustc" ] && [ "$_new_head" != "unknown" ]; then
+            printf 'COMMIT=%s\nCPU_ARCH=%s\nRUSTC=%s\n' "$_new_head" "$_st_cpu" "$_cur_rustc" \
+                > "$STATE_DIR/native-build.stamp" 2>/dev/null || true
+        fi
     fi
 
     # 2. Sync config symlinks, ~/.local/bin links, and systemd user units

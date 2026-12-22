@@ -33,6 +33,7 @@ IF_BROKEN=false
 NO_SUDO=false
 CLEAN_AFTER=false
 PORTABLE=false
+EXPLICIT_ONLY=false
 SELECTED_CRATES=()
 
 while [ $# -gt 0 ]; do
@@ -57,6 +58,7 @@ while [ $# -gt 0 ]; do
             FORCE=true
             ;;
         --only)
+            EXPLICIT_ONLY=true
             shift
             if [ $# -gt 0 ] && [ -n "$1" ]; then
                 IFS=',' read -ra _parts <<< "$1"
@@ -66,6 +68,7 @@ while [ $# -gt 0 ]; do
             fi
             ;;
         --only=*)
+            EXPLICIT_ONLY=true
             IFS=',' read -ra _parts <<< "${1#--only=}"
             for p in "${_parts[@]}"; do
                 [ -n "$p" ] && SELECTED_CRATES+=("$p")
@@ -352,6 +355,16 @@ done
 if [ "$CLEAN_AFTER" = true ]; then
     rm -rf "$SHARED_TARGET_DIR" "$SCRIPT_DIR"/*/target
     log_info "Caches Cargo removidos (--clean)."
+fi
+
+# Record native full-suite build stamp so soberano-sysup-run can skip redundant full rebuilds
+if [ "$PORTABLE" = false ] && [ "$EXPLICIT_ONLY" = false ]; then
+    _stamp_dir="${XDG_STATE_HOME:-$HOME/.local/state}/soberano"
+    mkdir -p "$_stamp_dir" 2>/dev/null || true
+    _stamp_commit="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+    _stamp_rustc="$(rustc --version 2>/dev/null || echo unknown)"
+    printf 'COMMIT=%s\nCPU_ARCH=%s\nRUSTC=%s\n' "$_stamp_commit" "${CPU_ARCH:-native}" "$_stamp_rustc" \
+        > "$_stamp_dir/native-build.stamp" 2>/dev/null || true
 fi
 
 printf "\n"

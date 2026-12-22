@@ -84,6 +84,7 @@ pub struct LastRunInfo {
     pub official_updated: usize,
     pub aur_pending: usize,
     pub legacy_removed: Vec<String>,
+    pub orphans_removed: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -306,7 +307,8 @@ pub fn render_last_run(info: &LastRunInfo) -> String {
          REBOOT_RECOMMENDED=\"{}\"\n\
          OFFICIAL_UPDATED=\"{}\"\n\
          AUR_PENDING=\"{}\"\n\
-         LEGACY_REMOVED=\"{}\"\n",
+         LEGACY_REMOVED=\"{}\"\n\
+         ORPHANS_REMOVED=\"{}\"\n",
         info.epoch,
         sanitize_single_line(&info.status),
         sanitize_single_line(&info.summary),
@@ -314,6 +316,7 @@ pub fn render_last_run(info: &LastRunInfo) -> String {
         info.official_updated,
         info.aur_pending,
         sanitize_single_line(&info.legacy_removed.join(",")),
+        sanitize_single_line(&info.orphans_removed.join(",")),
     )
 }
 
@@ -325,6 +328,7 @@ pub fn parse_last_run(raw: &str) -> Option<LastRunInfo> {
     let mut official_updated = 0usize;
     let mut aur_pending = 0usize;
     let mut legacy_removed = Vec::new();
+    let mut orphans_removed = Vec::new();
 
     for line in raw.lines() {
         let clean = line.trim();
@@ -347,6 +351,13 @@ pub fn parse_last_run(raw: &str) -> Option<LastRunInfo> {
                         .filter(|s| !s.is_empty())
                         .collect();
                 }
+                "ORPHANS_REMOVED" => {
+                    orphans_removed = val
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
                 _ => {}
             }
         }
@@ -362,6 +373,7 @@ pub fn parse_last_run(raw: &str) -> Option<LastRunInfo> {
         official_updated,
         aur_pending,
         legacy_removed,
+        orphans_removed,
     })
 }
 
@@ -897,10 +909,11 @@ fn notify_target_user(
         .status();
 }
 
-fn run_as_target_user(
+fn run_as_target_user_with_env(
     target_user: &str,
     uid: u32,
     home: &str,
+    extra_env: &[(&str, &str)],
     program: &str,
     args: &[&str],
 ) -> std::io::Result<std::process::Output> {
@@ -918,11 +931,24 @@ fn run_as_target_user(
         &format!("XDG_RUNTIME_DIR=/run/user/{uid}"),
         &format!("DBUS_SESSION_BUS_ADDRESS=unix:path={bus}"),
         &format!("PATH={path_env}"),
-        program,
     ]);
+    for (k, v) in extra_env {
+        cmd.arg(format!("{k}={v}"));
+    }
+    cmd.arg(program);
     cmd.args(args);
     cmd.stdin(Stdio::null());
     cmd.output()
+}
+
+fn run_as_target_user(
+    target_user: &str,
+    uid: u32,
+    home: &str,
+    program: &str,
+    args: &[&str],
+) -> std::io::Result<std::process::Output> {
+    run_as_target_user_with_env(target_user, uid, home, &[], program, args)
 }
 
 fn check_aur_pending_as_user(target_user: &str, uid: u32, home: &str) -> usize {
@@ -1154,6 +1180,243 @@ fn retire_legacy_packages_auto(target_user: &str, uid: u32, home: &str) -> Vec<S
     removed
 }
 
+/// Strictly validates Arch package names emitted by `pacman -Qdtq` (rejects empty lines,
+/// whitespace, or option-like strings starting with `-`) and preserves order without duplicates.
+pub fn parse_pacman_qdtq_list(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let pkg = line.trim();
+        if pkg.is_empty() || pkg.starts_with('-') {
+            continue;
+        }
+        let valid = pkg.bytes().all(|b| {
+            b.is_ascii_lowercase()
+                || b.is_ascii_digit()
+                || matches!(b, b'@' | b'.' | b'_' | b'+' | b'-')
+        });
+        if valid && !out.iter().any(|existing| existing == pkg) {
+            out.push(pkg.to_string());
+        }
+    }
+    out
+}
+
+/// Queries strict orphans via `pacman -Qdtq` (single `-t` guarantees `optdepends` are preserved).
+pub fn find_strict_orphans() -> Vec<String> {
+    let Ok(out) = Command::new("/usr/bin/pacman")
+        .arg("-Qdtq")
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_pacman_qdtq_list(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Removes strict Arch orphan dependencies (`pacman -Qdtq`) in up to 5 bounded passes using
+/// `pacman -Rns --noconfirm -- <pkgs>`, preserving every package referenced as `optdepends`.
+fn clean_strict_orphans_auto() -> Vec<String> {
+    if Path::new(PACMAN_LOCK).exists() {
+        return Vec::new();
+    }
+    let mut total_removed = Vec::new();
+    for pass in 1..=5 {
+        let orphans = find_strict_orphans();
+        if orphans.is_empty() {
+            break;
+        }
+        append_auto_log(&format!(
+            "orphans (pass {pass}): removendo {} pacote(s) órfão(s) estrito(s): {}",
+            orphans.len(),
+            orphans.join(", ")
+        ));
+        let mut args: Vec<&str> = vec!["-Rns", "--noconfirm", "--"];
+        for pkg in &orphans {
+            args.push(pkg.as_str());
+        }
+        match Command::new("/usr/bin/pacman")
+            .args(&args)
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(out) => {
+                for line in String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .chain(String::from_utf8_lossy(&out.stderr).lines())
+                    .take(40)
+                {
+                    if !line.trim().is_empty() {
+                        append_auto_log(&format!("orphans-pacman: {line}"));
+                    }
+                }
+                if !out.status.success() {
+                    break;
+                }
+            }
+            Err(e) => {
+                append_auto_log(&format!("orphans-pacman erro: {e}"));
+                break;
+            }
+        }
+        let mut pass_removed = 0usize;
+        for pkg in &orphans {
+            if !pacman_is_installed(pkg) {
+                if !total_removed.iter().any(|x| x == pkg) {
+                    total_removed.push(pkg.clone());
+                }
+                pass_removed += 1;
+            }
+        }
+        if pass_removed == 0 {
+            break;
+        }
+    }
+    total_removed
+}
+
+/// Checks whether `~/.local/state/soberano/native-build.stamp` already matches the current
+/// CPU arch, `rustc --version`, and git commit (or pre-pull HEAD after selective rebuild).
+pub fn native_stamp_is_valid(
+    stamp_raw: &str,
+    cur_head: &str,
+    pre_head: &str,
+    cur_cpu: &str,
+    cur_rustc: &str,
+) -> bool {
+    if cur_head.is_empty() || cur_head == "unknown" || cur_rustc.is_empty() || cur_rustc == "unknown" {
+        return false;
+    }
+    let mut st_commit = "";
+    let mut st_cpu = "";
+    let mut st_rustc = "";
+    for line in stamp_raw.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            let val = v.trim();
+            match k.trim() {
+                "COMMIT" => st_commit = val,
+                "CPU_ARCH" => st_cpu = val,
+                "RUSTC" => st_rustc = val,
+                _ => {}
+            }
+        }
+    }
+    if st_commit.is_empty() || st_cpu.is_empty() || st_rustc.is_empty() {
+        return false;
+    }
+    if !cur_cpu.is_empty() && st_cpu != cur_cpu {
+        return false;
+    }
+    if st_rustc != cur_rustc {
+        return false;
+    }
+    st_commit == cur_head || (!pre_head.is_empty() && st_commit == pre_head)
+}
+
+fn sync_native_rust_suite_as_user(
+    target_user: &str,
+    uid: u32,
+    home: &str,
+    pre_head: &str,
+) {
+    let build_sh = format!("{home}/dotfiles/tools/build.sh");
+    if !Path::new(&build_sh).is_file() {
+        return;
+    }
+    let cur_head = run_as_target_user(
+        target_user,
+        uid,
+        home,
+        "/usr/bin/git",
+        &["-C", &format!("{home}/dotfiles"), "rev-parse", "HEAD"],
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    .unwrap_or_else(|| "unknown".to_string());
+
+    let cur_rustc = run_as_target_user(target_user, uid, home, "/usr/bin/rustc", &["--version"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+
+    let cur_cpu = fs::read_to_string(PathBuf::from(home).join(".config/soberano/system.conf"))
+        .ok()
+        .and_then(|raw| {
+            raw.lines().find_map(|l| {
+                let (k, v) = l.trim().split_once('=')?;
+                if k.trim() == "CPU_ARCH" {
+                    let clean = v.trim().trim_matches('"').trim_matches('\'');
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+                None
+            })
+        })
+        .unwrap_or_default();
+
+    let stamp_path = PathBuf::from(home).join(".local/state/soberano/native-build.stamp");
+    let stamp_raw = fs::read_to_string(&stamp_path).unwrap_or_default();
+    let stamp_ok = native_stamp_is_valid(&stamp_raw, &cur_head, pre_head, &cur_cpu, &cur_rustc);
+
+    let mode_flag = if stamp_ok { "--if-stale" } else { "--force" };
+    append_auto_log(&format!(
+        "rust-native: executando build.sh {mode_flag} --clean --no-sudo como {target_user} (stamp_ok={stamp_ok})"
+    ));
+
+    match run_as_target_user(
+        target_user,
+        uid,
+        home,
+        "/usr/bin/bash",
+        &[&build_sh, mode_flag, "--clean", "--no-sudo"],
+    ) {
+        Ok(out) => {
+            if !out.status.success() {
+                append_auto_log(&format!(
+                    "rust-native: build.sh retornou código {:?}",
+                    out.status.code()
+                ));
+            } else if stamp_ok && cur_head != "unknown" && !pre_head.is_empty() && cur_head != pre_head {
+                // Stamp matched pre_head and --if-stale succeeded; advance COMMIT to cur_head
+                let cpu_for_stamp = if !cur_cpu.is_empty() {
+                    cur_cpu.as_str()
+                } else {
+                    "native"
+                };
+                let _ = run_as_target_user(
+                    target_user,
+                    uid,
+                    home,
+                    "/usr/bin/bash",
+                    &[
+                        "-c",
+                        "mkdir -p \"$1\" && printf 'COMMIT=%s\\nCPU_ARCH=%s\\nRUSTC=%s\\n' \"$2\" \"$3\" \"$4\" > \"$1/native-build.stamp\"",
+                        "_",
+                        &format!("{home}/.local/state/soberano"),
+                        &cur_head,
+                        cpu_for_stamp,
+                        &cur_rustc,
+                    ],
+                );
+            }
+        }
+        Err(e) => {
+            append_auto_log(&format!("rust-native: falha ao executar build.sh: {e}"));
+        }
+    }
+}
+
 pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
     if !dry_run && !is_root() {
         return Err("--helper-run-auto exige root (disparado pelo soberano-sysup-auto.service).".to_string());
@@ -1194,6 +1457,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
         } else {
             Vec::new()
         };
+        let orphans_preview = find_strict_orphans();
         println!("Soberano Autonomous Run (DRY-RUN)");
         println!("  target_user : {} (uid={}, home={})", cfg.target_user, uid, home);
         println!("  profile     : mode={} scope={} schedule={} time={}", cfg.mode.as_str(), cfg.scope.as_str(), cfg.schedule.as_str(), cfg.time);
@@ -1202,6 +1466,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
         println!("  guard_net   : {}", if has_net { "OK" } else { "DEFER (offline)" });
         println!("  guard_lock  : {}", if pacman_busy { "DEFER (/var/lib/pacman/db.lck)" } else { "OK" });
         println!("  legacy_rm   : {}", if legacy_preview.is_empty() { "nenhum".to_string() } else { legacy_preview.join(", ") });
+        println!("  orphans_rm  : {}", if orphans_preview.is_empty() { "nenhum".to_string() } else { orphans_preview.join(", ") });
         return Ok(());
     }
 
@@ -1214,6 +1479,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             official_updated: 0,
             aur_pending: 0,
             legacy_removed: Vec::new(),
+            orphans_removed: Vec::new(),
         };
         append_auto_log(&info.summary);
         write_last_run_state(&info);
@@ -1228,6 +1494,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             official_updated: 0,
             aur_pending: 0,
             legacy_removed: Vec::new(),
+            orphans_removed: Vec::new(),
         };
         append_auto_log(&info.summary);
         write_last_run_state(&info);
@@ -1242,6 +1509,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             official_updated: 0,
             aur_pending: 0,
             legacy_removed: Vec::new(),
+            orphans_removed: Vec::new(),
         };
         append_auto_log(&info.summary);
         write_last_run_state(&info);
@@ -1256,6 +1524,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             official_updated: 0,
             aur_pending: 0,
             legacy_removed: Vec::new(),
+            orphans_removed: Vec::new(),
         };
         append_auto_log(&info.summary);
         write_last_run_state(&info);
@@ -1304,6 +1573,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             official_updated: 0,
             aur_pending: 0,
             legacy_removed: Vec::new(),
+            orphans_removed: Vec::new(),
         };
         append_auto_log(&format!("ERRO: {summary}"));
         write_last_run_state(&info);
@@ -1323,12 +1593,29 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
 
     // Step 2: Soberano dotfiles + native Rust rebuild as unprivileged TARGET_USER
     let update_sh = format!("{home}/dotfiles/scripts/soberano-update.sh");
+    let pre_head = run_as_target_user(
+        &cfg.target_user,
+        uid,
+        &home,
+        "/usr/bin/git",
+        &["-C", &format!("{home}/dotfiles"), "rev-parse", "HEAD"],
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    .unwrap_or_default();
+
     let mut dot_ok = true;
     if Path::new(&update_sh).is_file() {
-        match run_as_target_user(
+        let mode_override = cfg.mode.build_mode_str();
+        match run_as_target_user_with_env(
             &cfg.target_user,
             uid,
             &home,
+            &[
+                ("SOBERANO_BUILD_MODE_OVERRIDE", mode_override),
+                ("SOBERANO_SKIP_LEGACY_PROMPT", "1"),
+            ],
             "/usr/bin/bash",
             &[&update_sh, "--background"],
         ) {
@@ -1348,9 +1635,18 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
         }
     }
 
+    // Step 2.2: Ensure native Rust suite obeys native-build.stamp in Partial/Source modes
+    // (compiles once if switching from Fast or after rustc upgrade; skips in <0.5s when current)
+    if cfg.mode != UpdateMode::Fast {
+        sync_native_rust_suite_as_user(&cfg.target_user, uid, &home, &pre_head);
+    }
+
     // Step 2.5: Safely retire legacy desktop packages replaced by Soberano's native Rust suite
     // (strict root-owned whitelist, Required By: None, unprivileged replacement health check)
     let legacy_removed = retire_legacy_packages_auto(&cfg.target_user, uid, &home);
+
+    // Step 2.6: Safely clean strict Arch orphan dependencies (`pacman -Qdtq`, optdepends preserved)
+    let orphans_removed = clean_strict_orphans_auto();
 
     // Step 3: Read-only AUR check as unprivileged TARGET_USER
     let aur_pending = check_aur_pending_as_user(&cfg.target_user, uid, &home);
@@ -1372,6 +1668,12 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
             legacy_removed.join(", ")
         ));
     }
+    if !orphans_removed.is_empty() {
+        parts.push(format!(
+            "órfãos limpos ({})",
+            orphans_removed.join(", ")
+        ));
+    }
     if aur_pending > 0 {
         parts.push(format!("{aur_pending} AUR aguardando revisão"));
     }
@@ -1387,12 +1689,18 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
         official_updated,
         aur_pending,
         legacy_removed: legacy_removed.clone(),
+        orphans_removed: orphans_removed.clone(),
     };
     append_auto_log(&format!("OK: {summary}"));
     write_last_run_state(&info);
 
     // Notify only when something meaningful happened (zero spam on quiet runs)
-    if official_updated > 0 || reboot_recommended || aur_pending > 0 || !legacy_removed.is_empty() {
+    if official_updated > 0
+        || reboot_recommended
+        || aur_pending > 0
+        || !legacy_removed.is_empty()
+        || !orphans_removed.is_empty()
+    {
         let title = if reboot_recommended {
             "Soberano Autônomo: atualizado (reinicie quando puder)"
         } else {
@@ -1537,7 +1845,7 @@ pub fn print_auto_status() {
     }
     if let Some(lr) = &st.last_run {
         println!(
-            "  última exec. : [{}] {} (oficiais={}, aur={}, legados={}, reboot={})",
+            "  última exec. : [{}] {} (oficiais={}, aur={}, legados={}, órfãos={}, reboot={})",
             lr.status,
             lr.summary,
             lr.official_updated,
@@ -1546,6 +1854,11 @@ pub fn print_auto_status() {
                 "0".to_string()
             } else {
                 lr.legacy_removed.join(",")
+            },
+            if lr.orphans_removed.is_empty() {
+                "0".to_string()
+            } else {
+                lr.orphans_removed.join(",")
             },
             lr.reboot_recommended
         );
@@ -1616,14 +1929,41 @@ mod tests {
             official_updated: 4,
             aur_pending: 2,
             legacy_removed: vec!["fuzzel".to_string(), "hyprpolkitagent".to_string()],
+            orphans_removed: vec!["libfoo".to_string(), "bar-base".to_string()],
         };
         let lr_str = render_last_run(&lr);
         assert_eq!(parse_last_run(&lr_str), Some(lr));
 
-        // Backward compatibility with older last-run.env files without LEGACY_REMOVED
+        // Backward compatibility with older last-run.env files without LEGACY_REMOVED / ORPHANS_REMOVED
         let legacy_env = "LAST_RUN_EPOCH=\"1797865200\"\nLAST_RUN_STATUS=\"ok\"\nLAST_RUN_SUMMARY=\"em dia\"\nREBOOT_RECOMMENDED=\"false\"\nOFFICIAL_UPDATED=\"0\"\nAUR_PENDING=\"0\"\n";
         let parsed_old = parse_last_run(legacy_env).unwrap();
         assert!(parsed_old.legacy_removed.is_empty());
+        assert!(parsed_old.orphans_removed.is_empty());
+    }
+
+    #[test]
+    fn strict_orphan_parser_sanitizes_and_deduplicates() {
+        let raw = "libfoo\n  bar_1+2@3  \n\n--dangerous-flag\nlibfoo\nInvalidUpper\nfoo;rm\nzlib-ng\n";
+        assert_eq!(
+            parse_pacman_qdtq_list(raw),
+            vec![
+                "libfoo".to_string(),
+                "bar_1+2@3".to_string(),
+                "zlib-ng".to_string(),
+            ]
+        );
+        assert!(parse_pacman_qdtq_list("").is_empty());
+    }
+
+    #[test]
+    fn native_stamp_validation_detects_cpu_rustc_and_commit_changes() {
+        let stamp = "COMMIT=abc1234\nCPU_ARCH=znver4\nRUSTC=rustc 1.86.0\n";
+        assert!(native_stamp_is_valid(stamp, "abc1234", "abc1234", "znver4", "rustc 1.86.0"));
+        assert!(native_stamp_is_valid(stamp, "def5678", "abc1234", "znver4", "rustc 1.86.0"));
+        assert!(!native_stamp_is_valid(stamp, "def5678", "9999999", "znver4", "rustc 1.86.0"));
+        assert!(!native_stamp_is_valid(stamp, "abc1234", "abc1234", "znver3", "rustc 1.86.0"));
+        assert!(!native_stamp_is_valid(stamp, "abc1234", "abc1234", "znver4", "rustc 1.87.0"));
+        assert!(!native_stamp_is_valid("", "abc1234", "abc1234", "znver4", "rustc 1.86.0"));
     }
 
     #[test]

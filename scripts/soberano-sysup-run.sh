@@ -12,6 +12,8 @@ SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 DOTFILES_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/soberano"
+NATIVE_STAMP="$STATE_DIR/native-build.stamp"
 SYS_CONF="${CONFIG_DIR}/soberano/system.conf"
 
 C_RESET="\033[0m"
@@ -57,6 +59,7 @@ SCOPE="$SYSUP_REBUILD_SCOPE"
 DRY_RUN=false
 SAVE_DEFAULT=false
 PROJECT_ONLY=false
+FORCE_REBUILD=false
 BOOTSTRAP_PROFILE=""
 
 while [ $# -gt 0 ]; do
@@ -65,7 +68,7 @@ while [ $# -gt 0 ]; do
             cat <<EOF
 soberano-sysup-run — Atualizador Soberano com compilação nativa opcional
 Uso:
-  soberano-sysup-run.sh [--mode fast|aur|source] [--scope desktop|all] [--project-only] [--save-default] [--dry-run]
+  soberano-sysup-run.sh [--mode fast|aur|source] [--scope desktop|all] [--project-only] [--force-rebuild] [--save-default] [--dry-run]
   soberano-sysup-run.sh --bootstrap-source [minimal|full]
 EOF
             exit 0
@@ -80,6 +83,8 @@ EOF
             SCOPE="${1#--scope=}" ;;
         --project-only)
             PROJECT_ONLY=true ;;
+        --force-rebuild|--force)
+            FORCE_REBUILD=true ;;
         --save-default)
             SAVE_DEFAULT=true ;;
         --dry-run)
@@ -320,19 +325,95 @@ if [ "$SAVE_DEFAULT" = true ] && [ "$DRY_RUN" != true ]; then
     save_system_conf
 fi
 
+# Returns 0 if the local native-build.stamp already matches this CPU, rustc, and commit
+# (either current HEAD or pre-pull OLD_HEAD when soberano-update already rebuilt changed crates).
+# Sets NATIVE_STAMP_REASON with a human-readable explanation.
+NATIVE_STAMP_REASON=""
+native_suite_is_current() {
+    local old_head="${1:-}"
+    local cur_head cur_rustc st_commit st_cpu st_rustc
+    cur_head="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+    cur_rustc="$(rustc --version 2>/dev/null || echo unknown)"
+
+    if [ "$FORCE_REBUILD" = true ]; then
+        NATIVE_STAMP_REASON="recompilação forçada (--force-rebuild)"
+        return 1
+    fi
+    if [ ! -f "$NATIVE_STAMP" ]; then
+        NATIVE_STAMP_REASON="primeira compilação nativa para $CPU_ARCH"
+        return 1
+    fi
+    st_commit="$(grep -m1 '^COMMIT=' "$NATIVE_STAMP" 2>/dev/null | cut -d= -f2- || true)"
+    st_cpu="$(grep -m1 '^CPU_ARCH=' "$NATIVE_STAMP" 2>/dev/null | cut -d= -f2- || true)"
+    st_rustc="$(grep -m1 '^RUSTC=' "$NATIVE_STAMP" 2>/dev/null | cut -d= -f2- || true)"
+
+    if [ "$st_cpu" != "$CPU_ARCH" ]; then
+        NATIVE_STAMP_REASON="CPU alterada (${st_cpu:-desconhecida} -> $CPU_ARCH)"
+        return 1
+    fi
+    if [ "$st_rustc" != "$cur_rustc" ]; then
+        NATIVE_STAMP_REASON="toolchain Rust atualizada (${st_rustc:-desconhecida} -> $cur_rustc)"
+        return 1
+    fi
+    if [ "$st_commit" = "$cur_head" ] || { [ -n "$old_head" ] && [ "$st_commit" = "$old_head" ]; }; then
+        NATIVE_STAMP_REASON="já compilada nativamente para $CPU_ARCH (commit ${cur_head:0:7})"
+        return 0
+    fi
+    NATIVE_STAMP_REASON="commit divergiu do último build nativo (${st_commit:0:7} -> ${cur_head:0:7})"
+    return 1
+}
+
+write_native_stamp() {
+    local cur_head cur_rustc
+    cur_head="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+    cur_rustc="$(rustc --version 2>/dev/null || echo unknown)"
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    printf 'COMMIT=%s\nCPU_ARCH=%s\nRUSTC=%s\n' "$cur_head" "$CPU_ARCH" "$cur_rustc" > "$NATIVE_STAMP" 2>/dev/null || true
+}
+
+# Ensures the 24-binary Rust suite is natively compiled for this CPU without wasting time
+# rebuilding unchanged crates when clicking "Atualizar tudo" again.
+sync_native_rust_suite() {
+    local old_head="${1:-}"
+    local extra_flag="${2:-}"
+    [ -f "$DOTFILES_DIR/tools/build.sh" ] || return 0
+
+    local build_args=()
+    [ -n "$extra_flag" ] && build_args+=("$extra_flag")
+
+    if native_suite_is_current "$old_head"; then
+        info "Verificando suíte Rust ($NATIVE_STAMP_REASON)..."
+        if bash "$DOTFILES_DIR/tools/build.sh" --if-stale --clean "${build_args[@]}"; then
+            write_native_stamp
+        fi
+    else
+        info "Compilando toda a suíte Rust nativamente para $CPU_ARCH ($NATIVE_STAMP_REASON)..."
+        bash "$DOTFILES_DIR/tools/build.sh" --force --clean "${build_args[@]}" || true
+    fi
+}
+
 # Project-only mode: updates Soberano dotfiles + Rust tools without touching pacman/sudo
 if [ "$PROJECT_ONLY" = true ]; then
     info "Soberano Update (Somente Projeto) — Modo: ${MODE^^} | CPU: ${CPU_ARCH} (-j${SAFE_JOBS})"
     if [ "$DRY_RUN" = true ]; then
-        printf " • Ação: soberano-update.sh (git pull + migrações + unidades)%s\n" \
-            "$([ "$MODE" != "fast" ] && echo " + tools/build.sh --force --clean (compilação nativa)" || echo "")"
+        _dry_rust=" (modo pré-compilado)"
+        if [ "$MODE" != "fast" ]; then
+            if native_suite_is_current ""; then
+                _dry_rust=" + verificação rápida --if-stale ($NATIVE_STAMP_REASON)"
+            else
+                _dry_rust=" + tools/build.sh --force --clean ($NATIVE_STAMP_REASON)"
+            fi
+        fi
+        printf " • Ação: soberano-update.sh (git pull + migrações + unidades)%s\n" "$_dry_rust"
         exit 0
     fi
+    _pre_head="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || echo "")"
     info "[1/2] Sincronizando repositório Soberano e migrações..."
-    SOBERANO_SKIP_LEGACY_PROMPT=1 bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
+    SOBERANO_SKIP_LEGACY_PROMPT=1 SOBERANO_BUILD_MODE_OVERRIDE="$MODE" \
+        bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
     if [ "$MODE" != "fast" ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
-        info "[2/2] Recompilando toda a suíte Rust do Soberano nativamente para $CPU_ARCH..."
-        bash "$DOTFILES_DIR/tools/build.sh" --force --clean --no-sudo || true
+        info "[2/2] Validando suíte Rust nativa para $CPU_ARCH..."
+        sync_native_rust_suite "$_pre_head" "--no-sudo"
     else
         info "[2/2] Binários portáteis verificados (modo pré-compilado)."
     fi
@@ -368,6 +449,13 @@ if [ "$DRY_RUN" = true ]; then
     printf " • Flags nativas:       %s | %s (-j%s)\n" "$OPTIMIZED_CFLAGS" "$OPTIMIZED_RUSTFLAGS" "$SAFE_JOBS"
     printf " • Updates oficiais:    %d pacote(s) [%s]\n" "${#PENDING_REPO[@]}" "${PENDING_REPO[*]:-nenhum}"
     printf " • Updates AUR:         %d pacote(s) [%s]\n" "${#PENDING_AUR[@]}" "${PENDING_AUR[*]:-nenhum}"
+    if [ "$MODE" != "fast" ]; then
+        if native_suite_is_current ""; then
+            printf " • Suíte Rust (24 bin): verificação rápida --if-stale (%s)\n" "$NATIVE_STAMP_REASON"
+        else
+            printf " • Suíte Rust (24 bin): compilação nativa completa (%s)\n" "$NATIVE_STAMP_REASON"
+        fi
+    fi
     if [ "$MODE" = "source" ] && [ ${#PENDING_REPO[@]} -gt 0 ]; then
         printf " • Alvos PKGBUILD:\n"
         for pkg in "${PENDING_REPO[@]}"; do
@@ -423,7 +511,8 @@ case "$MODE" in
             env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm || true
         fi
         info "[3/3] Sincronizando dotfiles Soberano..."
-        SOBERANO_SKIP_LEGACY_PROMPT=1 bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
+        SOBERANO_SKIP_LEGACY_PROMPT=1 SOBERANO_BUILD_MODE_OVERRIDE="binary" \
+            bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
         ;;
     aur)
         info "[1/4] Atualizando pacotes oficiais (pacman -Syu)..."
@@ -434,12 +523,12 @@ case "$MODE" in
         else
             info "[2/4] Nenhuma atualização AUR pendente."
         fi
-        info "[3/4] Sincronizando dotfiles Soberano antes da compilação nativa..."
-        SOBERANO_SKIP_LEGACY_PROMPT=1 bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
-        info "[4/4] Compilando toda a suíte Rust local para $CPU_ARCH..."
-        if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
-            bash "$DOTFILES_DIR/tools/build.sh" --force --clean || true
-        fi
+        info "[3/4] Sincronizando dotfiles Soberano antes da verificação nativa..."
+        _pre_head="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || echo "")"
+        SOBERANO_SKIP_LEGACY_PROMPT=1 SOBERANO_BUILD_MODE_OVERRIDE="partial" \
+            bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
+        info "[4/4] Validando suíte Rust local para $CPU_ARCH..."
+        sync_native_rust_suite "$_pre_head"
         ;;
     source)
         info "[1/4] Sincronizando sistema e bibliotecas base (pacman -Syu) antes de compilar..."
@@ -480,11 +569,11 @@ case "$MODE" in
             env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --rebuild --noconfirm || env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm || true
         fi
 
-        info "[4/4] Sincronizando dotfiles e compilando suíte Rust Soberano nativamente..."
-        SOBERANO_SKIP_LEGACY_PROMPT=1 bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
-        if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
-            bash "$DOTFILES_DIR/tools/build.sh" --force --clean || true
-        fi
+        info "[4/4] Sincronizando dotfiles e validando suíte Rust Soberano nativa..."
+        _pre_head="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || echo "")"
+        SOBERANO_SKIP_LEGACY_PROMPT=1 SOBERANO_BUILD_MODE_OVERRIDE="source" \
+            bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
+        sync_native_rust_suite "$_pre_head"
         ;;
     *)
         echo "Modo inválido: $MODE (use fast, aur ou source)" >&2
@@ -498,6 +587,15 @@ if [ -x "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" ] \
     if [ -n "$_legacy_ready" ]; then
         info "Verificando pacotes legados substituídos pela suíte Rust Soberano..."
         bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --only all || true
+    fi
+fi
+
+if [ -x "$DOTFILES_DIR/scripts/soberano-cleanup-orphans.sh" ] \
+    && { { [ -t 0 ] && [ -t 1 ]; } || [ "${SOBERANO_CLEANUP_FORCE_TTY:-0}" = "1" ]; }; then
+    _orphans_ready="$(bash "$DOTFILES_DIR/scripts/soberano-cleanup-orphans.sh" --list 2>/dev/null || true)"
+    if [ -n "$_orphans_ready" ]; then
+        info "Verificando pacotes órfãos do sistema (pacman -Qdtq)..."
+        bash "$DOTFILES_DIR/scripts/soberano-cleanup-orphans.sh" || true
     fi
 fi
 
