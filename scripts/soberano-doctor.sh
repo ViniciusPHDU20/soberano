@@ -95,6 +95,40 @@ json_escape() {
     printf '%s' "$s"
 }
 
+# Same light-mode detection as soberano-theme-style: cache marker is authoritative,
+# falling back to the perceived luminance of the applied GTK palette when missing.
+theme_is_light_active() {
+    local light_file="$CACHE_DIR/soberano_matugen_light.txt"
+    if [ -f "$light_file" ]; then
+        local marker
+        marker="$(tr -d '[:space:]' < "$light_file" 2>/dev/null || true)"
+        case "$marker" in
+            true|TRUE|True) return 0 ;;
+            false|FALSE|False) return 1 ;;
+        esac
+    fi
+    local colors="$CONFIG_DIR/gtk-4.0/colors.css" line hex r g b lum
+    [ -r "$colors" ] || return 1
+    while IFS= read -r line; do
+        case "$line" in
+            *"@define-color window_bg_color "*)
+                hex="${line#*@define-color window_bg_color }"
+                hex="${hex%%;*}"
+                hex="$(printf '%s' "$hex" | tr -d '[:space:]')"
+                [ "${#hex}" -eq 7 ] || return 1
+                case "$hex" in '#'*) ;; *) return 1 ;; esac
+                hex="${hex#\#}"
+                case "$hex" in *[!0-9A-Fa-f]*) return 1 ;; esac
+                r=$((16#${hex:0:2})); g=$((16#${hex:2:2})); b=$((16#${hex:4:2}))
+                lum=$((299 * r + 587 * g + 114 * b))
+                [ "$lum" -gt 114750 ]
+                return $?
+                ;;
+        esac
+    done < "$colors"
+    return 1
+}
+
 add_json_row() {
     local status="$1" item="$2" detail="$3"
     JSON_ROWS+=("{\"status\":\"$(json_escape "$status")\",\"item\":\"$(json_escape "$item")\",\"detail\":\"$(json_escape "$detail")\"}")
@@ -149,7 +183,11 @@ if [ -d "$DOTFILES_DIR/.git" ]; then
         rec_warn "Git (index.lock órfão)" "Lock antigo em .git/index.lock sem processo git ativo"
         if [ "$DO_FIX" = true ]; then
             rm -f "$DOTFILES_DIR/.git/index.lock" 2>/dev/null || true
-            rec_fix "Git (index.lock órfão)" "Lock órfão removido com segurança"
+            if [ ! -f "$DOTFILES_DIR/.git/index.lock" ]; then
+                rec_fix "Git (index.lock órfão)" "Lock órfão removido com segurança"
+            else
+                rec_warn "Git (index.lock órfão)" "Não foi possível remover .git/index.lock"
+            fi
         fi
     fi
 
@@ -157,8 +195,12 @@ if [ -d "$DOTFILES_DIR/.git" ]; then
     if [ "$UNMERGED" -gt 0 ]; then
         rec_fail "Git (conflitos)" "${UNMERGED} arquivo(s) não resolvidos em ${DOTFILES_DIR}"
         if [ "$DO_FIX" = true ] && [ -x "$DOTFILES_DIR/scripts/soberano-update.sh" ]; then
-            bash "$DOTFILES_DIR/scripts/soberano-update.sh" >/dev/null 2>&1 || true
-            rec_fix "Git (conflitos)" "Backup de conflito salvo e árvore recuperada via soberano-update"
+            if bash "$DOTFILES_DIR/scripts/soberano-update.sh" >/dev/null 2>&1 \
+                && [ "$(git -C "$DOTFILES_DIR" ls-files -u 2>/dev/null | wc -l)" -eq 0 ]; then
+                rec_fix "Git (conflitos)" "Backup de conflito salvo e árvore recuperada via soberano-update"
+            else
+                rec_warn "Git (conflitos)" "soberano-update executou, mas ainda há arquivos não resolvidos"
+            fi
         fi
     elif [ "$GIT_BR" = "detached" ]; then
         rec_warn "Git / Versão" "${GIT_TAG} (${GIT_SHA} · detached HEAD — auto-update pula commits até voltar para main)"
@@ -175,7 +217,11 @@ if [ -d "$DOTFILES_DIR/.git" ]; then
             else
                 bash "$DOTFILES_DIR/scripts/soberano-update.sh" --resume >/dev/null 2>&1 || true
             fi
-            rec_fix "Update incompleto" "post_pull() retomado automaticamente"
+            if [ ! -f "$STATE_DIR/update-pending-from" ]; then
+                rec_fix "Update incompleto" "post_pull() retomado automaticamente"
+            else
+                rec_warn "Update incompleto" "Retomada não concluiu; marcador update-pending-from ainda presente"
+            fi
         fi
     fi
 else
@@ -226,7 +272,7 @@ if [ -e /var/lib/pacman/db.lck ]; then
 fi
 
 # ==============================================================================
-# 3. All 24 Rust binaries, CPU ISA compatibility, shared library ABI (ldd) & shim
+# 3. All 25 Rust executables (24 crates), CPU ISA compatibility, shared library ABI (ldd) & shim
 # ==============================================================================
 BINARIES=(
     wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs
@@ -278,9 +324,62 @@ else
         detail="${detail}libs .so ausentes: ${ABI_MISSING[*]}"
     fi
     rec_fail "Binários Rust / ABI" "$detail"
-    if [ "$DO_FIX" = true ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
-        bash "$DOTFILES_DIR/tools/build.sh" --if-broken --no-sudo >/dev/null 2>&1 || true
-        rec_fix "Binários Rust / ABI" "Recompilação seletiva executada (tools/build.sh --if-broken)"
+    if [ ${#BAD_BINS[@]} -gt 0 ] && [ "$DO_FIX" = true ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
+        if bash "$DOTFILES_DIR/tools/build.sh" --if-broken --no-sudo >/dev/null 2>&1; then
+            _still_bad=0
+            for _bad in "${BAD_BINS[@]}"; do
+                _bn="${_bad%%(*}"
+                _brc=0
+                WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$DOTFILES_DIR/scripts/$_bn" --help >/dev/null 2>&1 || _brc=$?
+                if [ "$_brc" -eq 126 ] || [ "$_brc" -eq 127 ] || [ "$_brc" -eq 132 ] || [ "$_brc" -eq 139 ]; then
+                    _still_bad=$((_still_bad + 1))
+                fi
+            done
+            if [ "$_still_bad" -eq 0 ] && [ ${#ABI_MISSING[@]} -eq 0 ]; then
+                rec_fix "Binários Rust / ABI" "Recompilação seletiva resolveu os binários inválidos (tools/build.sh --if-broken)"
+            elif [ "$_still_bad" -eq 0 ]; then
+                rec_fix "Binários Rust / ABI" "Binários recompilados; bibliotecas .so ausentes ainda exigem pacotes do sistema"
+            else
+                rec_fail "Binários Rust / ABI" "Recompilação executou, mas ${_still_bad} binário(s) continuam inválidos"
+            fi
+        else
+            rec_fail "Binários Rust / ABI" "tools/build.sh --if-broken falhou (ver execução manual)"
+        fi
+    fi
+fi
+
+# 3a. Native build stamp vs HEAD (partial/source modes only)
+DOC_BUILD_MODE="binary"
+if [ -f "$CONFIG_DIR/soberano/system.conf" ]; then
+    _DOC_BM="$(grep -m1 '^BUILD_MODE=' "$CONFIG_DIR/soberano/system.conf" 2>/dev/null | cut -d= -f2 | tr -d '"' || true)"
+    case "$_DOC_BM" in
+        source) DOC_BUILD_MODE="source" ;;
+        partial|aur) DOC_BUILD_MODE="partial" ;;
+        binary|fast) DOC_BUILD_MODE="binary" ;;
+    esac
+elif [ -f "$CONFIG_DIR/soberano/build-profile.env" ]; then
+    _DOC_BM="$(grep -m1 '^BUILD_MODE=' "$CONFIG_DIR/soberano/build-profile.env" 2>/dev/null | cut -d= -f2 | tr -d '"' || true)"
+    case "$_DOC_BM" in
+        source) DOC_BUILD_MODE="source" ;;
+        partial|aur) DOC_BUILD_MODE="partial" ;;
+    esac
+fi
+if [ "$DOC_BUILD_MODE" != "binary" ]; then
+    if [ -f "$STATE_DIR/native-build.stamp" ]; then
+        ST_COMMIT="$(grep -m1 '^COMMIT=' "$STATE_DIR/native-build.stamp" 2>/dev/null | cut -d= -f2- || true)"
+        ST_RUSTC="$(grep -m1 '^RUSTC=' "$STATE_DIR/native-build.stamp" 2>/dev/null | cut -d= -f2- || true)"
+        CUR_HEAD_FULL="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+        CUR_RUSTC_FULL="$(rustc --version 2>/dev/null || echo unknown)"
+        if [ -n "$ST_COMMIT" ] && [ "$ST_COMMIT" = "$CUR_HEAD_FULL" ] \
+            && { [ "$ST_RUSTC" = "$CUR_RUSTC_FULL" ] || [ "$CUR_RUSTC_FULL" = "unknown" ]; }; then
+            rec_ok "Suíte nativa (stamp)" "Binários nativos no HEAD ${CUR_HEAD_FULL:0:7} (modo ${DOC_BUILD_MODE})"
+        elif [ "$ST_COMMIT" != "$CUR_HEAD_FULL" ]; then
+            rec_warn "Suíte nativa (stamp)" "Carimbo em ${ST_COMMIT:0:7} != HEAD ${CUR_HEAD_FULL:0:7} (modo ${DOC_BUILD_MODE}) — rode soberano-sysup-run ou tools/build.sh"
+        else
+            rec_warn "Suíte nativa (stamp)" "rustc mudou desde a última compilação nativa (${ST_RUSTC} -> ${CUR_RUSTC_FULL})"
+        fi
+    else
+        rec_warn "Suíte nativa (stamp)" "Modo ${DOC_BUILD_MODE} sem native-build.stamp — rode tools/build.sh para compilar nativo"
     fi
 fi
 
@@ -302,8 +401,13 @@ if [ -d "$DOTFILES_DIR/tools/soberano-lwe-mouse-shim" ]; then
     else
         rec_warn "Shim Live Mouse" "libsoberano_lwe_mouse.so ausente ou corrompido"
         if [ "$DO_FIX" = true ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
-            bash "$DOTFILES_DIR/tools/build.sh" --only soberano-lwe-mouse-shim --no-sudo >/dev/null 2>&1 || true
-            rec_fix "Shim Live Mouse" "libsoberano_lwe_mouse.so recompilado"
+            if bash "$DOTFILES_DIR/tools/build.sh" --only soberano-lwe-mouse-shim --no-sudo >/dev/null 2>&1 \
+                && [ -s "$LWE_SHIM" ] \
+                && { ! command -v file >/dev/null 2>&1 || file "$LWE_SHIM" 2>/dev/null | grep -q 'ELF.*shared object'; }; then
+                rec_fix "Shim Live Mouse" "libsoberano_lwe_mouse.so recompilado"
+            else
+                rec_warn "Shim Live Mouse" "Recompilação de libsoberano_lwe_mouse.so falhou"
+            fi
         fi
     fi
 fi
@@ -348,10 +452,27 @@ else
         for dlnk in "${DANGLING_LINKS[@]}"; do
             rm -f "$HOME/.local/bin/$dlnk" 2>/dev/null || true
         done
+        _rep_ok=true
         if [ -x "$DOTFILES_DIR/scripts/soberano-update.sh" ]; then
-            bash "$DOTFILES_DIR/scripts/soberano-update.sh" --repair-local >/dev/null 2>&1 || true
+            bash "$DOTFILES_DIR/scripts/soberano-update.sh" --repair-local >/dev/null 2>&1 || _rep_ok=false
+        else
+            _rep_ok=false
         fi
-        rec_fix "Symlinks bin & ~/.config" "Links quebrados limpos e symlinks/units ressincronizados"
+        _still_missing=0
+        for b in "${BINARIES[@]}"; do
+            [ -e "$HOME/.local/bin/$b" ] || _still_missing=$((_still_missing + 1))
+        done
+        _still_drift=false
+        for cdir in hypr wayle matugen; do
+            expected_cfg="$(readlink -f "$DOTFILES_DIR/config/$cdir" 2>/dev/null || echo "$DOTFILES_DIR/config/$cdir")"
+            actual_cfg="$(readlink -f "$CONFIG_DIR/$cdir" 2>/dev/null || true)"
+            [ "$actual_cfg" = "$expected_cfg" ] || _still_drift=true
+        done
+        if [ "$_rep_ok" = true ] && [ "$_still_missing" -eq 0 ] && [ "$_still_drift" = false ]; then
+            rec_fix "Symlinks bin & ~/.config" "Links quebrados limpos e symlinks/units ressincronizados"
+        else
+            rec_warn "Symlinks bin & ~/.config" "Ressincronização incompleta (ausentes=${_still_missing}, drift=${_still_drift}, repair_rc_ok=${_rep_ok})"
+        fi
     fi
 fi
 
@@ -364,8 +485,16 @@ if [ "${AU_TO:-0}" -ge 900 ]; then
 else
     rec_warn "Auto-updater systemd" "TimeoutStartSec=${AU_TO:-ausente}s (< 900s) · timer=${AU_TMR}"
     if [ "$DO_FIX" = true ] && [ -x "$DOTFILES_DIR/scripts/soberano-update.sh" ]; then
-        bash "$DOTFILES_DIR/scripts/soberano-update.sh" --repair-local >/dev/null 2>&1 || true
-        rec_fix "Auto-updater systemd" "Unit atualizada e systemd daemon-reload executado"
+        if bash "$DOTFILES_DIR/scripts/soberano-update.sh" --repair-local >/dev/null 2>&1; then
+            AU_TO_NEW="$(grep -m1 '^TimeoutStartSec=' "$AU_UNIT" 2>/dev/null | cut -d= -f2 || echo 0)"
+            if [ "${AU_TO_NEW:-0}" -ge 900 ]; then
+                rec_fix "Auto-updater systemd" "Unit atualizada (TimeoutStartSec=${AU_TO_NEW}s) e systemd daemon-reload executado"
+            else
+                rec_warn "Auto-updater systemd" "Repair executou mas TimeoutStartSec segue em ${AU_TO_NEW:-ausente}s"
+            fi
+        else
+            rec_warn "Auto-updater systemd" "soberano-update.sh --repair-local falhou"
+        fi
     fi
 fi
 
@@ -440,31 +569,49 @@ if command -v pacman >/dev/null 2>&1 && [ -x "$DOTFILES_DIR/scripts/soberano-cle
 fi
 
 # ==============================================================================
-# 6. GTK3 / GTK4 dark mode, Nemo palette & inode/directory MIME
+# 6. GTK3 / GTK4 theme (dark or light), Nemo palette & inode/directory MIME
 # ==============================================================================
+THEME_MODE_LABEL="dark"
+EXPECTED_PREFER_DARK="1"
+EXPECTED_ADW_DIR="adw-gtk3-dark"
+if theme_is_light_active; then
+    THEME_MODE_LABEL="light"
+    EXPECTED_PREFER_DARK="0"
+    EXPECTED_ADW_DIR="adw-gtk3"
+fi
 GTK_ISSUES=()
 grep -q 'colors\.css' "$CONFIG_DIR/gtk-3.0/gtk.css" 2>/dev/null || GTK_ISSUES+=("gtk-3.0/gtk.css")
 grep -q 'colors\.css' "$CONFIG_DIR/gtk-4.0/gtk.css" 2>/dev/null || GTK_ISSUES+=("gtk-4.0/gtk.css")
-grep -q 'gtk-application-prefer-dark-theme=1' "$CONFIG_DIR/gtk-3.0/settings.ini" 2>/dev/null || GTK_ISSUES+=("prefer-dark")
+grep -q "^gtk-application-prefer-dark-theme=${EXPECTED_PREFER_DARK}$" "$CONFIG_DIR/gtk-3.0/settings.ini" 2>/dev/null || GTK_ISSUES+=("prefer-${THEME_MODE_LABEL}")
 grep -q 'theme_bg_color' "$CONFIG_DIR/gtk-3.0/colors.css" 2>/dev/null || GTK_ISSUES+=("gtk3-colors")
 HAS_ADW_GTK3=false
-if [ -d /usr/share/themes/adw-gtk3-dark ] || [ -d "$HOME/.local/share/themes/adw-gtk3-dark" ]; then
+if [ -d "/usr/share/themes/${EXPECTED_ADW_DIR}" ] || [ -d "$HOME/.local/share/themes/${EXPECTED_ADW_DIR}" ]; then
     HAS_ADW_GTK3=true
 fi
 
 if [ ${#GTK_ISSUES[@]} -eq 0 ] && [ "$HAS_ADW_GTK3" = true ]; then
-    rec_ok "GTK3/GTK4 & Nemo dark" "adw-gtk3-dark + gtk.css + paleta Material You ativos"
+    rec_ok "GTK3/GTK4 & Nemo (${THEME_MODE_LABEL})" "${EXPECTED_ADW_DIR} + gtk.css + paleta Material You ativos"
 else
     msg="Pendências: ${GTK_ISSUES[*]:-nenhuma}"
     [ "$HAS_ADW_GTK3" = false ] && msg="${msg} | pacote adw-gtk-theme ausente"
-    rec_warn "GTK3/GTK4 & Nemo dark" "$msg"
+    rec_warn "GTK3/GTK4 & Nemo (${THEME_MODE_LABEL})" "$msg"
     if [ "$DO_FIX" = true ] && [ -x "$DOTFILES_DIR/scripts/soberano-update.sh" ]; then
-        bash "$DOTFILES_DIR/scripts/soberano-update.sh" --repair-local >/dev/null 2>&1 || true
-        if [ -f "$CACHE_DIR/soberano_wallpaper.txt" ] && [ ! -f "$CONFIG_DIR/gtk-3.0/colors.css" -o ! -s "$CONFIG_DIR/gtk-3.0/colors.css" ]; then
-            WP_CUR="$(tr -d '\r\n' < "$CACHE_DIR/soberano_wallpaper.txt" 2>/dev/null || true)"
-            [ -f "$WP_CUR" ] && command -v matugen >/dev/null 2>&1 && matugen image "$WP_CUR" -t scheme-vibrant -m dark >/dev/null 2>&1 || true
+        if bash "$DOTFILES_DIR/scripts/soberano-update.sh" --repair-local >/dev/null 2>&1; then
+            if [ -f "$CACHE_DIR/soberano_wallpaper.txt" ] && { [ ! -f "$CONFIG_DIR/gtk-3.0/colors.css" ] || [ ! -s "$CONFIG_DIR/gtk-3.0/colors.css" ]; }; then
+                WP_CUR="$(tr -d '\r\n' < "$CACHE_DIR/soberano_wallpaper.txt" 2>/dev/null || true)"
+                [ -f "$WP_CUR" ] && command -v matugen >/dev/null 2>&1 && matugen image "$WP_CUR" -t scheme-vibrant -m "${THEME_MODE_LABEL}" >/dev/null 2>&1 || true
+            fi
+            if grep -q "^gtk-application-prefer-dark-theme=${EXPECTED_PREFER_DARK}$" "$CONFIG_DIR/gtk-3.0/settings.ini" 2>/dev/null \
+                && grep -q "^gtk-application-prefer-dark-theme=${EXPECTED_PREFER_DARK}$" "$CONFIG_DIR/gtk-4.0/settings.ini" 2>/dev/null \
+                && grep -q 'colors\.css' "$CONFIG_DIR/gtk-3.0/gtk.css" 2>/dev/null \
+                && grep -q 'colors\.css' "$CONFIG_DIR/gtk-4.0/gtk.css" 2>/dev/null; then
+                rec_fix "GTK3/GTK4 & Nemo (${THEME_MODE_LABEL})" "gtk.css, settings.ini e gsettings (${THEME_MODE_LABEL}) sincronizados"
+            else
+                rec_warn "GTK3/GTK4 & Nemo (${THEME_MODE_LABEL})" "Auto-correção executou mas settings.ini/gtk.css continuam divergentes"
+            fi
+        else
+            rec_warn "GTK3/GTK4 & Nemo (${THEME_MODE_LABEL})" "soberano-update.sh --repair-local falhou"
         fi
-        rec_fix "GTK3/GTK4 & Nemo dark" "gtk.css, settings.ini e gsettings dark sincronizados"
     fi
     if [ "$HAS_ADW_GTK3" = false ]; then
         ROOT_ACTIONS+=("sudo pacman -S --needed adw-gtk-theme")
@@ -479,7 +626,11 @@ if command -v xdg-mime >/dev/null 2>&1 && [ -f /usr/share/applications/nemo.desk
         rec_warn "MIME inode/directory" "Atual: '${CUR_MIME:-vazio}' (abrir pasta abre terminal)"
         if [ "$DO_FIX" = true ]; then
             xdg-mime default nemo.desktop inode/directory >/dev/null 2>&1 || true
-            rec_fix "MIME inode/directory" "Definido para nemo.desktop"
+            if [ "$(xdg-mime query default inode/directory 2>/dev/null || true)" = "nemo.desktop" ]; then
+                rec_fix "MIME inode/directory" "Definido para nemo.desktop"
+            else
+                rec_warn "MIME inode/directory" "xdg-mime não confirmou a troca para nemo.desktop"
+            fi
         fi
     fi
 fi
@@ -492,8 +643,12 @@ if [ -s "$DOTFILES_DIR/config/hypr/config/hardware.lua" ]; then
 else
     rec_warn "Perfil hardware.lua" "Ausente ou vazio em config/hypr/config/hardware.lua"
     if [ "$DO_FIX" = true ] && [ -x "$DOTFILES_DIR/scripts/soberano-hardware-probe.sh" ]; then
-        bash "$DOTFILES_DIR/scripts/soberano-hardware-probe.sh" >/dev/null 2>&1 || true
-        rec_fix "Perfil hardware.lua" "Regerado automaticamente via soberano-hardware-probe.sh"
+        if bash "$DOTFILES_DIR/scripts/soberano-hardware-probe.sh" >/dev/null 2>&1 \
+            && [ -s "$DOTFILES_DIR/config/hypr/config/hardware.lua" ]; then
+            rec_fix "Perfil hardware.lua" "Regerado automaticamente via soberano-hardware-probe.sh"
+        else
+            rec_warn "Perfil hardware.lua" "soberano-hardware-probe.sh não gerou hardware.lua"
+        fi
     fi
 fi
 
@@ -542,14 +697,22 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
             systemctl --user disable --now wayle.service >/dev/null 2>&1 || true
             systemctl --user reset-failed soberano-bar.service >/dev/null 2>&1 || true
             systemctl --user enable --now soberano-bar.service >/dev/null 2>&1 || true
-            rec_fix "soberano-bar.service" "Migrado de wayle.service para soberano-bar.service"
+            if systemctl --user is-active --quiet soberano-bar.service 2>/dev/null; then
+                rec_fix "soberano-bar.service" "Migrado de wayle.service para soberano-bar.service"
+            else
+                rec_warn "soberano-bar.service" "Migração executou, mas soberano-bar.service não ficou ativo"
+            fi
         fi
     else
         rec_warn "soberano-bar.service" "Inativo durante sessão Hyprland"
         if [ "$DO_FIX" = true ]; then
             systemctl --user reset-failed soberano-bar.service >/dev/null 2>&1 || true
             systemctl --user start soberano-bar.service >/dev/null 2>&1 || true
-            rec_fix "soberano-bar.service" "Reiniciado via systemd --user"
+            if systemctl --user is-active --quiet soberano-bar.service 2>/dev/null; then
+                rec_fix "soberano-bar.service" "Iniciado via systemd --user"
+            else
+                rec_warn "soberano-bar.service" "systemctl --user start não ativou soberano-bar.service"
+            fi
         fi
     fi
 
@@ -558,19 +721,32 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
     if systemctl --user is-active --quiet awww-daemon.service 2>/dev/null && [ "${AWWW_Z:-0}" -eq 0 ]; then
         rec_ok "awww-daemon.service" "Ativo (0 processos zumbis)"
     elif [ "${AWWW_Z:-0}" -gt 0 ]; then
-        rec_warn "awww-daemon.service" "${AWWW_Z} processo(s) <defunct> detectado(s) — reinicie wayle/awww-daemon"
+        rec_warn "awww-daemon.service" "${AWWW_Z} processo(s) <defunct> detectado(s) — reinicie awww-daemon/soberano-bar"
         if [ "$DO_FIX" = true ]; then
-            systemctl --user reset-failed awww-daemon.service wayle.service >/dev/null 2>&1 || true
+            systemctl --user reset-failed awww-daemon.service soberano-bar.service >/dev/null 2>&1 || true
             systemctl --user restart awww-daemon.service >/dev/null 2>&1 || true
-            systemctl --user restart wayle.service >/dev/null 2>&1 || true
-            rec_fix "awww-daemon.service" "awww-daemon e wayle reiniciados em ordem síncrona"
+            if [ -f "$CONFIG_DIR/systemd/user/soberano-bar.service" ]; then
+                systemctl --user reset-failed soberano-bar.service >/dev/null 2>&1 || true
+                systemctl --user restart soberano-bar.service >/dev/null 2>&1 || true
+            elif systemctl --user is-active --quiet wayle.service 2>/dev/null; then
+                systemctl --user restart wayle.service >/dev/null 2>&1 || true
+            fi
+            if systemctl --user is-active --quiet awww-daemon.service 2>/dev/null; then
+                rec_fix "awww-daemon.service" "awww-daemon e shell da barra reiniciados em ordem síncrona"
+            else
+                rec_warn "awww-daemon.service" "Restart executou, mas awww-daemon.service não ficou ativo"
+            fi
         fi
     elif [ ! -f "$RUNTIME_DIR/hypr_gamemode.state" ] && [ ! -f /tmp/soberano_gamemode.state ]; then
         rec_warn "awww-daemon.service" "Inativo durante sessão Hyprland"
         if [ "$DO_FIX" = true ] && [ -f "$CONFIG_DIR/systemd/user/awww-daemon.service" ]; then
             systemctl --user reset-failed awww-daemon.service >/dev/null 2>&1 || true
             systemctl --user enable --now awww-daemon.service >/dev/null 2>&1 || true
-            rec_fix "awww-daemon.service" "Daemon iniciado (systemd --user)"
+            if systemctl --user is-active --quiet awww-daemon.service 2>/dev/null; then
+                rec_fix "awww-daemon.service" "Daemon iniciado (systemd --user)"
+            else
+                rec_warn "awww-daemon.service" "systemctl --user enable --now não ativou awww-daemon.service"
+            fi
         fi
     fi
 
@@ -586,7 +762,11 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
             else
                 setsid -f "$DOTFILES_DIR/scripts/soberano-soundd-rs" >/dev/null 2>&1 || true
             fi
-            rec_fix "soberano-soundd-rs" "Daemon iniciado (systemd --user)"
+            if pgrep -f '(^|/)soberano-soundd-rs([[:space:]]|$)' >/dev/null 2>&1; then
+                rec_fix "soberano-soundd-rs" "Daemon iniciado (systemd --user)"
+            else
+                rec_warn "soberano-soundd-rs" "Tentativa de start não deixou o processo em execução"
+            fi
         fi
     fi
 
@@ -602,19 +782,28 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
         if [ "$DO_FIX" = true ] && [ -f "$CONFIG_DIR/systemd/user/soberano-audiod.service" ]; then
             systemctl --user reset-failed soberano-audiod.service >/dev/null 2>&1 || true
             systemctl --user enable --now soberano-audiod.service >/dev/null 2>&1 || true
-            rec_fix "soberano-audiod.service" "Daemon iniciado (systemd --user)"
+            if systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null; then
+                rec_fix "soberano-audiod.service" "Daemon iniciado (systemd --user)"
+            else
+                rec_warn "soberano-audiod.service" "systemctl --user enable --now não ativou soberano-audiod.service"
+            fi
         fi
     fi
 
     # Headless Polkit daemon + legacy hyprpolkitagent conflict detector
     if systemctl --user is-active --quiet soberano-polkit.service 2>/dev/null; then
-        if pgrep -f '/usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1; then
+        if pgrep -f '[/]usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1; then
             rec_warn "soberano-polkit.service" "Ativo, mas hyprpolkitagent legado também está em execução"
             if [ "$DO_FIX" = true ]; then
                 systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
-                pkill -f '/usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1 || true
+                pkill -f '[/]usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1 || true
                 systemctl --user restart soberano-polkit.service >/dev/null 2>&1 || true
-                rec_fix "soberano-polkit.service" "hyprpolkitagent encerrado e soberano-polkit.service reiniciado"
+                if systemctl --user is-active --quiet soberano-polkit.service 2>/dev/null \
+                    && ! pgrep -f '[/]usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1; then
+                    rec_fix "soberano-polkit.service" "hyprpolkitagent encerrado e soberano-polkit.service reiniciado"
+                else
+                    rec_warn "soberano-polkit.service" "Conflito com hyprpolkitagent ainda presente após correção"
+                fi
             fi
         else
             rec_ok "soberano-polkit.service" "Ativo (daemon headless Polkit 1,09 MB PSS)"
@@ -623,10 +812,14 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
         rec_warn "soberano-polkit.service" "Inativo durante sessão Hyprland"
         if [ "$DO_FIX" = true ] && [ -f "$CONFIG_DIR/systemd/user/soberano-polkit.service" ]; then
             systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
-            pkill -f '/usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1 || true
+            pkill -f '[/]usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1 || true
             systemctl --user reset-failed soberano-polkit.service >/dev/null 2>&1 || true
             systemctl --user enable --now soberano-polkit.service >/dev/null 2>&1 || true
-            rec_fix "soberano-polkit.service" "hyprpolkitagent desativado e soberano-polkit.service iniciado"
+            if systemctl --user is-active --quiet soberano-polkit.service 2>/dev/null; then
+                rec_fix "soberano-polkit.service" "hyprpolkitagent desativado e soberano-polkit.service iniciado"
+            else
+                rec_warn "soberano-polkit.service" "systemctl --user enable --now não ativou soberano-polkit.service"
+            fi
         fi
     fi
 
@@ -658,7 +851,11 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
             rec_warn "Live Wallpaper (estado)" "Arquivo soberano_livewallpaper.state ativo sem backend rodando (estado órfão)"
             if [ "$DO_FIX" = true ]; then
                 rm -f "$CACHE_DIR/soberano_livewallpaper.state" 2>/dev/null || true
-                rec_fix "Live Wallpaper (estado)" "Estado órfão limpo com segurança"
+                if [ ! -f "$CACHE_DIR/soberano_livewallpaper.state" ]; then
+                    rec_fix "Live Wallpaper (estado)" "Estado órfão limpo com segurança"
+                else
+                    rec_warn "Live Wallpaper (estado)" "Não foi possível remover o estado órfão"
+                fi
             fi
         fi
     fi
@@ -669,7 +866,12 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
         rec_warn "Units systemd em falha" "$FAILED_UNITS"
         if [ "$DO_FIX" = true ]; then
             systemctl --user reset-failed 2>/dev/null || true
-            rec_fix "Units systemd em falha" "reset-failed executado nas units de usuário"
+            FAILED_AFTER="$(systemctl --user list-units --state=failed --no-legend --plain 2>/dev/null | awk '/^(soberano-|wayle\.|awww-daemon\.)/{print $1}' | paste -sd, - || true)"
+            if [ -z "$FAILED_AFTER" ]; then
+                rec_fix "Units systemd em falha" "reset-failed executado nas units de usuário"
+            else
+                rec_warn "Units systemd em falha" "Ainda em falha após reset-failed: ${FAILED_AFTER}"
+            fi
         fi
     fi
 else
@@ -730,7 +932,7 @@ if [ "$DO_REPORT" = true ]; then
     collect_resident_mem_table() {
         local proc pid pss rss anon
         printf "| Processo | PID | Privado (anon) | PSS | RSS |\n|---|---:|---:|---:|---:|\n"
-        for proc in Hyprland wayle awww-daemon soberano-soundd-rs soberano-audiod soberano-polkitd; do
+        for proc in Hyprland soberano-bar-rs awww-daemon soberano-soundd-rs soberano-audiod soberano-polkitd; do
             pid="$(pgrep -f "(^|/)${proc}([[:space:]]|$)" | head -n1 || true)"
             if [ -n "$pid" ] && [ -r "/proc/$pid/smaps_rollup" ]; then
                 read -r anon pss rss < <(awk '
@@ -824,7 +1026,7 @@ if [ "$DO_REPORT" = true ]; then
         fi
 
         if command -v journalctl >/dev/null 2>&1; then
-            printf "\n## Journal (autoupdate, wayle, awww, polkit, audiod e soundd — últimas 60 linhas)\n\n\`\`\`log\n%s\n\`\`\`\n" \
+            printf "\n## Journal (autoupdate, soberano-bar, awww, polkit, audiod e soundd — últimas 60 linhas)\n\n\`\`\`log\n%s\n\`\`\`\n" \
                 "$(journalctl --user -u soberano-autoupdate.service -u soberano-bar.service -u awww-daemon.service -u soberano-polkit.service -u soberano-audiod.service -u soberano-soundd.service -n 60 --no-pager 2>/dev/null || true)"
         fi
     } | sanitize > "$REPORT_PATH"

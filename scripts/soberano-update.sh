@@ -47,6 +47,42 @@ done
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 UPDATE_LOG="$STATE_DIR/last-update.log"
 PENDING_MARKER="$STATE_DIR/update-pending-from"
+# Durable backup across interruptions/reboots; removed only after post_pull completes.
+BACKUP_DIR="$STATE_DIR/update-runtime-backup"
+
+# Same light-mode detection as soberano-theme-style: cache marker is authoritative,
+# falling back to the perceived luminance of the active GTK palette when missing.
+theme_is_light_active() {
+    local light_file="${XDG_CACHE_HOME:-$HOME/.cache}/soberano_matugen_light.txt"
+    if [ -f "$light_file" ]; then
+        local marker
+        marker="$(tr -d '[:space:]' < "$light_file" 2>/dev/null || true)"
+        case "$marker" in
+            true|TRUE|True) return 0 ;;
+            false|FALSE|False) return 1 ;;
+        esac
+    fi
+    local colors="$CONFIG_DIR/gtk-4.0/colors.css" line hex r g b lum
+    [ -r "$colors" ] || return 1
+    while IFS= read -r line; do
+        case "$line" in
+            *"@define-color window_bg_color "*)
+                hex="${line#*@define-color window_bg_color }"
+                hex="${hex%%;*}"
+                hex="$(printf '%s' "$hex" | tr -d '[:space:]')"
+                [ "${#hex}" -eq 7 ] || return 1
+                case "$hex" in '#'*) ;; *) return 1 ;; esac
+                hex="${hex#\#}"
+                case "$hex" in *[!0-9A-Fa-f]*) return 1 ;; esac
+                r=$((16#${hex:0:2})); g=$((16#${hex:2:2})); b=$((16#${hex:4:2}))
+                lum=$((299 * r + 587 * g + 114 * b))
+                [ "$lum" -gt 114750 ]
+                return $?
+                ;;
+        esac
+    done < "$colors"
+    return 1
+}
 
 log_event() {
     printf '[%s] %s\n' "$(date -Is)" "$1" >> "$UPDATE_LOG" 2>/dev/null || true
@@ -338,8 +374,7 @@ reexec_if_updater_changed() {
     [ "$BACKGROUND" = true ] && args+=("--background")
     [ "${STASH_CONFLICT:-false}" = true ] && args+=("--stash-conflict")
     [ "$IS_TTY" = true ] && printf ':: Novo atualizador recebido; retomando com a lógica nova...\n'
-    # O exec não dispara o trap EXIT; a cauda já restaurou tudo o que precisava.
-    [ -n "${BACKUP_DIR:-}" ] && rm -rf "$BACKUP_DIR"
+    # Mantém o backup durável até o post_pull concluir; o --resume restaura e limpa.
     exec bash "$SCRIPT_PATH" "${args[@]}"
 }
 
@@ -349,8 +384,7 @@ ensure_gtk_and_mime_defaults() {
     mkdir -p "$CONFIG_DIR/gtk-3.0" "$CONFIG_DIR/gtk-4.0" 2>/dev/null || true
 
     local is_light="false"
-    local light_file="${XDG_CACHE_HOME:-$HOME/.cache}/soberano_matugen_light.txt"
-    if [ -f "$light_file" ] && [ "$(tr -d '[:space:]' < "$light_file" 2>/dev/null || true)" = "true" ]; then
+    if theme_is_light_active; then
         is_light="true"
     fi
 
@@ -395,9 +429,14 @@ ensure_gtk_and_mime_defaults() {
                 printf 'gtk-application-prefer-dark-theme=%s\n' "$prefer_dark" >> "$gini"
             fi
             if grep -q '^gtk-theme-name=' "$gini"; then
-                # Atualiza apenas se estava no Adwaita claro padrão ou vazio
-                sed -i "s/^gtk-theme-name=Adwaita$/gtk-theme-name=${gtk_theme}/" "$gini"
-                sed -i "s/^gtk-theme-name=$/gtk-theme-name=${gtk_theme}/" "$gini"
+                # Atualiza os temas gerenciados pelo Soberano (claro/escuro) sem
+                # sobrescrever um tema customizado escolhido pelo cliente.
+                _cur_gt_name="$(sed -n 's/^gtk-theme-name=//p' "$gini" | head -n1)"
+                case "$_cur_gt_name" in
+                    ""|Adwaita|Adwaita-dark|adw-gtk3|adw-gtk3-dark)
+                        sed -i "s/^gtk-theme-name=.*/gtk-theme-name=${gtk_theme}/" "$gini"
+                        ;;
+                esac
             else
                 printf 'gtk-theme-name=%s\n' "$gtk_theme" >> "$gini"
             fi
@@ -408,7 +447,8 @@ ensure_gtk_and_mime_defaults() {
         gsettings set org.gnome.desktop.interface color-scheme "$color_scheme" >/dev/null 2>&1 || true
         local cur_gt
         cur_gt="$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null | tr -d "'" || true)"
-        if [ -z "$cur_gt" ] || [ "$cur_gt" = "Adwaita" ] || [ "$cur_gt" = "Adwaita-dark" ]; then
+        if [ -z "$cur_gt" ] || [ "$cur_gt" = "Adwaita" ] || [ "$cur_gt" = "Adwaita-dark" ] \
+            || [ "$cur_gt" = "adw-gtk3" ] || [ "$cur_gt" = "adw-gtk3-dark" ]; then
             gsettings set org.gnome.desktop.interface gtk-theme "$gtk_theme" >/dev/null 2>&1 || true
         fi
     fi
@@ -623,99 +663,6 @@ DESKTOP_EOF
     ensure_gtk_and_mime_defaults
 }
 
-if [ "$REPAIR_LOCAL" = true ]; then
-    sync_symlinks_and_units
-    exit 0
-fi
-
-# Single-instance lock (prevents systemd timer / Wayle click / CLI collisions)
-LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/soberano-update.lock"
-exec 9>"$LOCK_FILE"
-if ! flock -n 9; then
-    [ "$IS_TTY" = true ] && printf ":: Outra atualização do Soberano já está em andamento.\n"
-    exit 0
-fi
-
-export GIT_TERMINAL_PROMPT=0
-
-# 1. Verify Git Repository & Connectivity
-if [ ! -d "$DOTFILES_DIR/.git" ]; then
-    notify "Soberano" "Erro: Diretório $DOTFILES_DIR não é um repositório git." "critical"
-    exit 1
-fi
-
-if [ "$RESUME" = false ]; then
-    notify "Soberano" "Verificando atualizações no GitHub..." "low"
-
-    if ! curl -fsS --head --request GET https://github.com --max-time 4 >/dev/null 2>&1; then
-        notify "Soberano" "Sem conexão ou GitHub inacessível no momento." "low"
-        exit 0
-    fi
-fi
-
-cd "$DOTFILES_DIR"
-
-# Recover from any aborted prior rebase/merge state
-if [ -d ".git/rebase-merge" ] || [ -d ".git/rebase-apply" ]; then
-    git rebase --abort 2>/dev/null || true
-fi
-if [ -f ".git/MERGE_HEAD" ]; then
-    git merge --abort 2>/dev/null || true
-fi
-
-recover_unmerged_tree
-
-BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || echo "")
-if [ -z "$BRANCH" ]; then
-    notify "Soberano" "Repositório em detached HEAD; atualização automática ignorada." "normal"
-    exit 0
-fi
-
-# 2. Fetch Remote Changes
-if [ "$RESUME" = false ]; then
-    git -c gc.auto=0 fetch origin "$BRANCH" --quiet 2>/dev/null || exit 0
-    REMOTE=$(git rev-parse "origin/$BRANCH" 2>/dev/null || true)
-
-    if [ -z "$REMOTE" ]; then
-        notify "Soberano" "Não foi possível contactar origin/$BRANCH." "low"
-        exit 0
-    fi
-
-    BEHIND=$(git rev-list --count "HEAD..origin/$BRANCH" 2>/dev/null || echo "0")
-
-    if [ "$BEHIND" -eq 0 ]; then
-        SHORT_LOCAL=$(git rev-parse --short HEAD 2>/dev/null || echo "ok")
-        if [ -f "$PENDING_MARKER" ]; then
-            PEND_FROM="$(tr -d '[:space:]' < "$PENDING_MARKER" 2>/dev/null || true)"
-            log_event "resuming interrupted post_pull from ${PEND_FROM:-HEAD}"
-            RESUME_ARGS=("--resume=${PEND_FROM:-$(git rev-parse HEAD)}")
-            [ "$BACKGROUND" = true ] && RESUME_ARGS+=("--background")
-            exec bash "$SCRIPT_PATH" "${RESUME_ARGS[@]}"
-        fi
-        # Auto-recuperação barata e idempotente caso um update anterior tenha sido interrompido
-        sync_symlinks_and_units
-        if [ "$BACKGROUND" = false ] && [ -x "$DOTFILES_DIR/scripts/soberano-theme-rs" ]; then
-            "$DOTFILES_DIR/scripts/soberano-theme-rs" store upgrade --quiet 2>/dev/null || true
-        fi
-        run_migrations
-        offer_legacy_retirement
-        check_power_helper_notice
-        check_sysup_helper_notice
-        check_system_updates_notice
-        log_event "up-to-date (${SHORT_LOCAL})"
-        notify "Soberano" "✓ Seu sistema já está na versão mais recente (${SHORT_LOCAL})." "low"
-        exit 0
-    fi
-fi
-
-# 3. Backup Runtime / Machine-Specific State Before Pulling
-if [ "$RESUME" = false ]; then
-    notify "Atualização Detectada" "Aplicando ${BEHIND} atualização(ões) do Soberano..." "normal"
-fi
-
-BACKUP_DIR=$(mktemp -d)
-trap 'rm -rf "$BACKUP_DIR"' EXIT
-
 RUNTIME_FILES=(
     "config/btop/themes/matugen.theme"
     "config/fish/fish_variables"
@@ -735,6 +682,7 @@ LOCAL_BINARIES=(
     "scripts/display-picker-rs"
     "scripts/wallpaper-picker-rs"
     "scripts/libsoberano_lwe_mouse.so"
+    "scripts/soberano-bar-rs"
     "scripts/soberano-cockpit-bar-rs"
     "scripts/soberano-draft-ruler-rs"
     "scripts/soberano-theme-hud-rs"
@@ -758,44 +706,53 @@ LOCAL_BINARIES=(
     "scripts/soberano-polkitd"
     "scripts/soberano-session-rs"
 )
-
 BACKED_UP_RUNTIME=()
-STASHED=false
-STASH_CONFLICT=false
-if [ "$RESUME" = false ]; then
-    # Cópia durável das edições do cliente antes de qualquer checkout/stash.
-    backup_tracked_edits
 
-    for rel in "${RUNTIME_FILES[@]}" "${LOCAL_BINARIES[@]}"; do
-        if git ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
-            if [ -f "$DOTFILES_DIR/$rel" ] && ! git diff --quiet HEAD -- "$rel" 2>/dev/null; then
-                mkdir -p "$BACKUP_DIR/$(dirname "$rel")"
-                cp -a "$DOTFILES_DIR/$rel" "$BACKUP_DIR/$rel"
-                BACKED_UP_RUNTIME+=("$rel")
-                git checkout -- "$rel" 2>/dev/null || true
-            fi
-        fi
-    done
+runtime_backup_meta_get() {
+    local key="$1"
+    [ -f "$BACKUP_DIR/meta" ] || return 0
+    sed -n "s/^${key}=//p" "$BACKUP_DIR/meta" 2>/dev/null | tail -n1
+}
 
-    # Stash only remaining non-runtime local modifications (if any)
-    BEFORE_STASH=$(git rev-parse -q --verify refs/stash 2>/dev/null || echo "")
-    if ! git diff-index --quiet HEAD -- 2>/dev/null; then
-        git stash push -m "soberano-auto-update" --quiet 2>/dev/null || true
-        AFTER_STASH=$(git rev-parse -q --verify refs/stash 2>/dev/null || echo "")
-        if [ "$BEFORE_STASH" != "$AFTER_STASH" ]; then
-            STASHED=true
-        fi
+runtime_backup_meta_set() {
+    local key="$1" val="$2" tmp
+    mkdir -p "$BACKUP_DIR" 2>/dev/null || return 0
+    tmp="$BACKUP_DIR/meta.tmp.$$"
+    if [ -f "$BACKUP_DIR/meta" ]; then
+        grep -v "^${key}=" "$BACKUP_DIR/meta" > "$tmp" 2>/dev/null || true
+    else
+        : > "$tmp"
     fi
-fi
+    printf '%s=%s\n' "$key" "$val" >> "$tmp"
+    mv -f "$tmp" "$BACKUP_DIR/meta" 2>/dev/null || rm -f "$tmp"
+}
+
+runtime_backup_meta_del() {
+    local key="$1" tmp
+    [ -f "$BACKUP_DIR/meta" ] || return 0
+    tmp="$BACKUP_DIR/meta.tmp.$$"
+    grep -v "^${key}=" "$BACKUP_DIR/meta" > "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$BACKUP_DIR/meta" 2>/dev/null || rm -f "$tmp"
+}
+
+load_runtime_backup_list() {
+    BACKED_UP_RUNTIME=()
+    [ -f "$BACKUP_DIR/files.list" ] || return 0
+    mapfile -t BACKED_UP_RUNTIME < "$BACKUP_DIR/files.list"
+}
 
 restore_runtime_backups() {
     local changed_files="${1:-}"
     local wayle_upstream_changed=false
+    if [ ${#BACKED_UP_RUNTIME[@]} -eq 0 ] && [ -f "$BACKUP_DIR/files.list" ]; then
+        load_runtime_backup_list
+    fi
     if printf '%s\n' "$changed_files" | grep -qx "config/wayle/config.toml"; then
         wayle_upstream_changed=true
     fi
 
     for rel in "${BACKED_UP_RUNTIME[@]}"; do
+        [ -n "$rel" ] || continue
         [ -f "$BACKUP_DIR/$rel" ] || continue
 
         # Skip restoring precompiled binaries if their Rust crate, binary, or shared style lib changed upstream
@@ -882,6 +839,162 @@ restore_runtime_backups() {
         cp -a "$BACKUP_DIR/$rel" "$_tmp_restore" && mv -f "$_tmp_restore" "$DOTFILES_DIR/$rel"
     done
 }
+
+pop_pending_stash() {
+    local changed_files="${1:-}" stash_hash top_hash
+    stash_hash="$(runtime_backup_meta_get STASH_HASH)"
+    [ -n "$stash_hash" ] || return 0
+    top_hash="$(git -C "$DOTFILES_DIR" stash list --format='%H' 2>/dev/null | head -n1 || true)"
+    if [ "$top_hash" = "$stash_hash" ]; then
+        if ! git -C "$DOTFILES_DIR" stash pop --quiet 2>/dev/null; then
+            STASH_CONFLICT=true
+            git -C "$DOTFILES_DIR" reset --hard HEAD --quiet 2>/dev/null || true
+            restore_runtime_backups "$changed_files"
+            runtime_backup_meta_set STASH_CONFLICT 1
+        fi
+    fi
+    runtime_backup_meta_del STASH_HASH
+}
+
+recover_abandoned_update_backup() {
+    [ -d "$BACKUP_DIR" ] || return 0
+    if [ -f "$BACKUP_DIR/files.list" ]; then
+        log_event "recovering interrupted update backup at ${BACKUP_DIR}"
+        load_runtime_backup_list
+        restore_runtime_backups ""
+        pop_pending_stash ""
+    fi
+    rm -f "$PENDING_MARKER" 2>/dev/null || true
+    rm -rf "$BACKUP_DIR" 2>/dev/null || true
+}
+
+if [ "$REPAIR_LOCAL" = true ]; then
+    sync_symlinks_and_units
+    exit 0
+fi
+
+# Single-instance lock (prevents systemd timer / Wayle click / CLI collisions)
+LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/soberano-update.lock"
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+    [ "$IS_TTY" = true ] && printf ":: Outra atualização do Soberano já está em andamento.\n"
+    exit 0
+fi
+
+export GIT_TERMINAL_PROMPT=0
+
+# 1. Verify Git Repository & Connectivity
+if [ ! -d "$DOTFILES_DIR/.git" ]; then
+    notify "Soberano" "Erro: Diretório $DOTFILES_DIR não é um repositório git." "critical"
+    exit 1
+fi
+
+if [ "$RESUME" = false ]; then
+    notify "Soberano" "Verificando atualizações no GitHub..." "low"
+
+    if ! curl -fsS --head --request GET https://github.com --max-time 4 >/dev/null 2>&1; then
+        notify "Soberano" "Sem conexão ou GitHub inacessível no momento." "low"
+        exit 0
+    fi
+fi
+
+cd "$DOTFILES_DIR"
+
+# Recover from any aborted prior rebase/merge state
+if [ -d ".git/rebase-merge" ] || [ -d ".git/rebase-apply" ]; then
+    git rebase --abort 2>/dev/null || true
+fi
+if [ -f ".git/MERGE_HEAD" ]; then
+    git merge --abort 2>/dev/null || true
+fi
+
+recover_unmerged_tree
+
+BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || echo "")
+if [ -z "$BRANCH" ]; then
+    notify "Soberano" "Repositório em detached HEAD; atualização automática ignorada." "normal"
+    exit 0
+fi
+
+# 2. Fetch Remote Changes
+if [ "$RESUME" = false ]; then
+    git -c gc.auto=0 fetch origin "$BRANCH" --quiet 2>/dev/null || exit 0
+    REMOTE=$(git rev-parse "origin/$BRANCH" 2>/dev/null || true)
+
+    if [ -z "$REMOTE" ]; then
+        notify "Soberano" "Não foi possível contactar origin/$BRANCH." "low"
+        exit 0
+    fi
+
+    BEHIND=$(git rev-list --count "HEAD..origin/$BRANCH" 2>/dev/null || echo "0")
+
+    if [ "$BEHIND" -eq 0 ]; then
+        SHORT_LOCAL=$(git rev-parse --short HEAD 2>/dev/null || echo "ok")
+        if [ -f "$PENDING_MARKER" ]; then
+            PEND_FROM="$(tr -d '[:space:]' < "$PENDING_MARKER" 2>/dev/null || true)"
+            log_event "resuming interrupted post_pull from ${PEND_FROM:-HEAD}"
+            RESUME_ARGS=("--resume=${PEND_FROM:-$(git rev-parse HEAD)}")
+            [ "$BACKGROUND" = true ] && RESUME_ARGS+=("--background")
+            exec bash "$SCRIPT_PATH" "${RESUME_ARGS[@]}"
+        fi
+        # Auto-recuperação barata e idempotente caso um update anterior tenha sido interrompido
+        recover_abandoned_update_backup
+        sync_symlinks_and_units
+        if [ "$BACKGROUND" = false ] && [ -x "$DOTFILES_DIR/scripts/soberano-theme-rs" ]; then
+            "$DOTFILES_DIR/scripts/soberano-theme-rs" store upgrade --quiet 2>/dev/null || true
+        fi
+        run_migrations
+        offer_legacy_retirement
+        check_power_helper_notice
+        check_sysup_helper_notice
+        check_system_updates_notice
+        log_event "up-to-date (${SHORT_LOCAL})"
+        notify "Soberano" "✓ Seu sistema já está na versão mais recente (${SHORT_LOCAL})." "low"
+        exit 0
+    fi
+fi
+
+# 3. Backup Runtime / Machine-Specific State Before Pulling
+if [ "$RESUME" = false ]; then
+    notify "Atualização Detectada" "Aplicando ${BEHIND} atualização(ões) do Soberano..." "normal"
+fi
+
+BACKED_UP_RUNTIME=()
+STASHED=false
+STASH_CONFLICT=false
+if [ "$RESUME" = false ]; then
+    # Recupera qualquer backup durável deixado por um update interrompido antes de refazer o snapshot.
+    recover_abandoned_update_backup
+    # Cópia durável das edições do cliente antes de qualquer checkout/stash.
+    backup_tracked_edits
+
+    rm -rf "$BACKUP_DIR"
+    mkdir -p "$BACKUP_DIR"
+    : > "$BACKUP_DIR/files.list"
+
+    for rel in "${RUNTIME_FILES[@]}" "${LOCAL_BINARIES[@]}"; do
+        if git ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+            if [ -f "$DOTFILES_DIR/$rel" ] && ! git diff --quiet HEAD -- "$rel" 2>/dev/null; then
+                mkdir -p "$BACKUP_DIR/$(dirname "$rel")"
+                cp -a "$DOTFILES_DIR/$rel" "$BACKUP_DIR/$rel"
+                printf '%s\n' "$rel" >> "$BACKUP_DIR/files.list"
+                BACKED_UP_RUNTIME+=("$rel")
+                git checkout -- "$rel" 2>/dev/null || true
+            fi
+        fi
+    done
+
+    # Stash only remaining non-runtime local modifications (if any)
+    BEFORE_STASH=$(git rev-parse -q --verify refs/stash 2>/dev/null || echo "")
+    if ! git diff-index --quiet HEAD -- 2>/dev/null; then
+        git stash push -m "soberano-auto-update" --quiet 2>/dev/null || true
+        AFTER_STASH=$(git rev-parse -q --verify refs/stash 2>/dev/null || echo "")
+        if [ "$BEFORE_STASH" != "$AFTER_STASH" ]; then
+            STASHED=true
+            runtime_backup_meta_set STASH_HASH "$AFTER_STASH"
+        fi
+    fi
+fi
 
 # 4. Pull Upstream Updates
 # A cauda pós-pull vive em post_pull(), definida abaixo: o caminho de re-exec
@@ -1018,13 +1131,22 @@ post_pull() {
         fi
     fi
 
+    local _native_build_failed=false
     if [ ${#CRATES_TO_BUILD[@]} -gt 0 ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
         ONLY_ARG=$(IFS=','; echo "${CRATES_TO_BUILD[*]}")
-        bash "$DOTFILES_DIR/tools/build.sh" --only "$ONLY_ARG" --no-sudo >/dev/null 2>&1 || true
+        _native_build_log="$STATE_DIR/last-native-build.log"
+        mkdir -p "$STATE_DIR" 2>/dev/null || true
+        # Uma falha de compilação não pode ser silenciada: guarda o log, avisa o
+        # usuário e NÃO avança o carimbo nativo para um commit que não compilou.
+        if ! DOTFILES_DIR="$DOTFILES_DIR" bash "$DOTFILES_DIR/tools/build.sh" --only "$ONLY_ARG" --no-sudo >"$_native_build_log" 2>&1; then
+            _native_build_failed=true
+            log_event "native build FAILED for ${ONLY_ARG} (log: ${_native_build_log})"
+        fi
     fi
 
-    # Keep native-build.stamp aligned with HEAD when incremental native updates ran cleanly
-    if [ "$build_mode" != "binary" ] && [ -f "$STATE_DIR/native-build.stamp" ]; then
+    # Keep native-build.stamp aligned with HEAD only when the incremental native
+    # update (or no-op update with no Rust changes) finished without failures.
+    if [ "$_native_build_failed" = false ] && [ "$build_mode" != "binary" ] && [ -f "$STATE_DIR/native-build.stamp" ]; then
         local _st_cpu _st_rustc _cur_cpu _cur_rustc _new_head
         _st_cpu="$(grep -m1 '^CPU_ARCH=' "$STATE_DIR/native-build.stamp" 2>/dev/null | cut -d= -f2- || true)"
         _st_rustc="$(grep -m1 '^RUSTC=' "$STATE_DIR/native-build.stamp" 2>/dev/null | cut -d= -f2- || true)"
@@ -1190,7 +1312,7 @@ post_pull() {
     # Native Polkit authentication agent (soberano-polkit): retire hyprpolkitagent cleanly
     if command -v systemctl >/dev/null 2>&1 && [ -f "$CONFIG_DIR/systemd/user/soberano-polkit.service" ]; then
         systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
-        pkill -f /usr/lib/hyprpolkitagent/hyprpolkitagent >/dev/null 2>&1 || true
+        pkill -f '[/]usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1 || true
         systemctl --user enable soberano-polkit.service >/dev/null 2>&1 || true
         if [ -n "${WAYLAND_DISPLAY:-}${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
             if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-polkit(d|-rs)$|tools/soberano-polkit-rs/|config/systemd/user/soberano-polkit\.service$)" \
@@ -1238,6 +1360,10 @@ post_pull() {
     check_power_helper_notice
     check_sysup_helper_notice
     check_system_updates_notice
+    # Backup durável já cumpriu seu papel (restauração + pop do stash concluídos).
+    # Limpa o backup ANTES do marcador: se cair entre os dois, o --resume apenas
+    # reexecuta um post_pull idempotente sem reaplicar snapshot antigo.
+    rm -rf "$BACKUP_DIR" 2>/dev/null || true
     rm -f "$PENDING_MARKER"
 
     NEW_REV=$(git rev-parse --short HEAD 2>/dev/null || echo "revisão recente")
@@ -1246,6 +1372,8 @@ post_pull() {
         local where=""
         [ -n "${EDIT_BACKUP_DIR:-}" ] && where=" Cópia das edições: ${EDIT_BACKUP_DIR}."
         notify "Atualizado com Aviso ($NEW_REV)" "Sistema atualizado; suas edições manuais em arquivos rastreados foram salvas no git stash.${where} Use config/hypr/config/user_binds.lua para o futuro." "normal"
+    elif [ "${_native_build_failed:-false}" = true ]; then
+        notify "Atualizado com Aviso ($NEW_REV)" "Sistema atualizado, mas a compilação nativa falhou; os binários portáteis foram mantidos e o carimbo nativo não avançou. Log: ${STATE_DIR}/last-native-build.log" "normal"
     else
         notify "Soberano Atualizado" "Upgrade concluído para (${NEW_REV})!" "normal"
     fi
@@ -1292,6 +1420,8 @@ else
     if [ "$STASHED" = true ]; then
         git stash pop --quiet 2>/dev/null || true
     fi
+    runtime_backup_meta_del STASH_HASH
+    rm -rf "$BACKUP_DIR" 2>/dev/null || true
     log_event "rebase failed on origin/${BRANCH}"
     notify "Falha na Sincronização" "Não foi possível aplicar o rebase automático em $DOTFILES_DIR. Verifique git status." "critical"
     exit 1
