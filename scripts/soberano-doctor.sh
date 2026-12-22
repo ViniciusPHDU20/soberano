@@ -104,13 +104,15 @@ else
     rec_fail "Git / Repositório" "$DOTFILES_DIR não é um repositório git"
 fi
 
-# 2. All Rust binaries health & ~/.local/bin symlinks
+# 2. All 24 Rust binaries health & ~/.local/bin symlinks
 BINARIES=(
     wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs
     soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs
     soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs
     soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs
     soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod
+    soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd
+    soberano-session-rs
 )
 BAD_BINS=()
 MISSING_LINKS=()
@@ -152,7 +154,17 @@ if [ -d "$DOTFILES_DIR/tools/soberano-lwe-mouse-shim" ]; then
     fi
 fi
 
-if [ ${#MISSING_LINKS[@]} -eq 0 ] && [ -L "$HOME/.local/bin/soberano-doctor" ] && [ -L "$HOME/.local/bin/soberano-power" ] && [ -L "$HOME/.local/bin/soberano-lock" ] && [ -L "$HOME/.local/bin/soberano-audio" ]; then
+if [ ${#MISSING_LINKS[@]} -eq 0 ] \
+    && [ -L "$HOME/.local/bin/soberano-doctor" ] \
+    && [ -L "$HOME/.local/bin/soberano-power" ] \
+    && [ -L "$HOME/.local/bin/soberano-lock" ] \
+    && [ -L "$HOME/.local/bin/soberano-greeter" ] \
+    && [ -L "$HOME/.local/bin/soberano-audio" ] \
+    && [ -L "$HOME/.local/bin/soberano-launcher" ] \
+    && [ -L "$HOME/.local/bin/soberano-shot" ] \
+    && [ -L "$HOME/.local/bin/soberano-polkit" ] \
+    && [ -L "$HOME/.local/bin/soberano-session" ] \
+    && [ -L "$HOME/.local/bin/soberano-cleanup-legacy" ]; then
     rec_ok "Symlinks ~/.local/bin" "Todos os links de binários e comandos ativos"
 else
     rec_warn "Symlinks ~/.local/bin" "Faltando: ${MISSING_LINKS[*]:-atalhos auxiliares}"
@@ -177,23 +189,59 @@ fi
 
 # 4. Hardened root power helper (non-interactive sudo -n -l check, zero faillock risk)
 if [ -x /usr/local/libexec/soberano-power-helper ] && timeout 2 sudo -n -l /usr/local/libexec/soberano-power-helper --apply-hw balanced >/dev/null 2>&1; then
-    rec_ok "Helper GameMode/Energia" "/usr/local/libexec/soberano-power-helper ativo via visudo"
+    if [ -x "$DOTFILES_DIR/scripts/soberano-power-rs" ] && ! cmp -s /usr/local/libexec/soberano-power-helper "$DOTFILES_DIR/scripts/soberano-power-rs" 2>/dev/null; then
+        rec_warn "Helper GameMode/Energia" "Ativo via visudo, porém cópia root difere do binário atual em scripts/soberano-power-rs"
+        ROOT_ACTIONS+=("soberano-power --install-helper")
+    else
+        rec_ok "Helper GameMode/Energia" "/usr/local/libexec/soberano-power-helper ativo e sincronizado via visudo"
+    fi
 else
     rec_warn "Helper GameMode/Energia" "Helper root ausente/desatualizado — tuning CPU/GPU fica pulado no GameMode"
     ROOT_ACTIONS+=("soberano-power --install-helper")
 fi
 
-# 4b. Optional Autonomous System Updater (opt-in; OK when off or fully active, WARN only if half-installed)
+# 4b. Optional Autonomous System Updater (opt-in; OK when off or synced, WARN if half-installed or outdated)
 if [ -x /usr/local/libexec/soberano-sysup-helper ] || [ -f /etc/soberano/sysup-auto.conf ] || [ -f /etc/systemd/system/soberano-sysup-auto.timer ]; then
     if [ -x /usr/local/libexec/soberano-sysup-helper ] && [ -f /etc/soberano/sysup-auto.conf ] \
         && timeout 2 sudo -n -l /usr/local/libexec/soberano-sysup-helper --helper-sync-schedule >/dev/null 2>&1; then
         AUTO_TMR="$(systemctl is-active soberano-sysup-auto.timer 2>/dev/null || echo inactive)"
-        rec_ok "Modo Autônomo SysUp" "Ativo via visudo (timer: ${AUTO_TMR})"
+        if [ -x "$DOTFILES_DIR/scripts/soberano-sysup-rs" ] && ! cmp -s /usr/local/libexec/soberano-sysup-helper "$DOTFILES_DIR/scripts/soberano-sysup-rs" 2>/dev/null; then
+            rec_warn "Modo Autônomo SysUp" "Ativo (timer: ${AUTO_TMR}), porém helper root está numa versão anterior à de scripts/soberano-sysup-rs"
+            ROOT_ACTIONS+=("sudo ${DOTFILES_DIR}/scripts/soberano-sysup-rs --install-auto-helper --user \"${USER}\"")
+        else
+            rec_ok "Modo Autônomo SysUp" "Ativo e sincronizado via visudo (timer: ${AUTO_TMR})"
+        fi
     else
         rec_warn "Modo Autônomo SysUp" "Instalação parcial detectada — reative ou revogue via soberano-sysup"
     fi
 else
     rec_ok "Modo Autônomo SysUp" "Sob demanda / com senha (opt-in no Soberano Update)"
+fi
+
+# 4c. Soberano Greeter (login 60 FPS WGSL — opt-in when another DM is already active)
+if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
+    if bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --check 2>/dev/null; then
+        if [ -x /usr/local/bin/soberano-greeter ] && [ -x "$DOTFILES_DIR/scripts/soberano-lock-rs" ] \
+            && ! cmp -s /usr/local/bin/soberano-greeter "$DOTFILES_DIR/scripts/soberano-lock-rs" 2>/dev/null; then
+            rec_warn "Soberano Greeter" "Ativo em greetd, porém /usr/local/bin/soberano-greeter está defasado em relação a scripts/soberano-lock-rs"
+            ROOT_ACTIONS+=("soberano-setup-greeter")
+        else
+            rec_ok "Soberano Greeter" "Ativo em greetd e sincronizado (WGSL 60 FPS + fallback tuigreet)"
+        fi
+    else
+        rec_ok "Soberano Greeter" "Outro gerenciador de login mantido (opt-in via soberano-setup-greeter)"
+    fi
+fi
+
+# 4d. Retired legacy packages replaced by Soberano's native Rust suite
+if command -v pacman >/dev/null 2>&1 && [ -x "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" ]; then
+    LEGACY_REM="$(bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --list 2>/dev/null | paste -sd, - || true)"
+    if [ -z "$LEGACY_REM" ]; then
+        rec_ok "Pacotes Legados" "Nenhum pacote legado elegível para remoção"
+    else
+        rec_warn "Pacotes Legados" "Removíveis com segurança (Required By: None): ${LEGACY_REM}"
+        ROOT_ACTIONS+=("soberano-cleanup-legacy")
+    fi
 fi
 
 # 5. GTK3 / GTK4 dark mode, Nemo palette & inode/directory MIME
@@ -284,6 +332,29 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
             rec_fix "soberano-audiod.service" "Daemon iniciado (systemd --user)"
         fi
     fi
+
+    if systemctl --user is-active --quiet soberano-polkit.service 2>/dev/null; then
+        if pgrep -f '/usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1; then
+            rec_warn "soberano-polkit.service" "Ativo, mas hyprpolkitagent legado também está em execução"
+            if [ "$DO_FIX" = true ]; then
+                systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
+                pkill -f '/usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1 || true
+                systemctl --user restart soberano-polkit.service >/dev/null 2>&1 || true
+                rec_fix "soberano-polkit.service" "hyprpolkitagent encerrado e soberano-polkit.service reiniciado"
+            fi
+        else
+            rec_ok "soberano-polkit.service" "Ativo (daemon headless Polkit 1,09 MB PSS)"
+        fi
+    else
+        rec_warn "soberano-polkit.service" "Inativo durante sessão Hyprland"
+        if [ "$DO_FIX" = true ] && [ -f "$CONFIG_DIR/systemd/user/soberano-polkit.service" ]; then
+            systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
+            pkill -f '/usr/lib/hyprpolkitagent/hyprpolkitagent' >/dev/null 2>&1 || true
+            systemctl --user reset-failed soberano-polkit.service >/dev/null 2>&1 || true
+            systemctl --user enable --now soberano-polkit.service >/dev/null 2>&1 || true
+            rec_fix "soberano-polkit.service" "hyprpolkitagent desativado e soberano-polkit.service iniciado"
+        fi
+    fi
 else
     rec_ok "Sessão gráfica" "Fora de sessão Hyprland ativa (checagens de compositor puladas)"
 fi
@@ -312,10 +383,14 @@ if [ "$DO_REPORT" = true ]; then
     KERNEL="$(uname -r)"
     CPU_MODEL="$(grep -m1 '^model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^[[:space:]]*//' || uname -m)"
     GPU_INFO="$(lspci 2>/dev/null | grep -iE 'vga|3d|display' | head -n 3 || echo 'n/a')"
-    THEME_ID="$(tr -d '[:space:]' < "$CACHE_DIR/soberano_active_theme.txt" 2>/dev/null || echo 'n/a')"
-    PRESET_ID="$(tr -d '[:space:]' < "$CACHE_DIR/soberano_wayle_preset.txt" 2>/dev/null || echo 'n/a')"
-    LIVE_ST="$(tr -d '\r\n' < "$CACHE_DIR/soberano_livewallpaper.state" 2>/dev/null || echo 'inactive')"
-    BUILD_PROFILE="$(cat "$CONFIG_DIR/soberano/build-profile.env" 2>/dev/null || echo 'n/a')"
+    THEME_ID="n/a"
+    [ -f "$CACHE_DIR/soberano_active_theme.txt" ] && THEME_ID="$(tr -d '[:space:]' < "$CACHE_DIR/soberano_active_theme.txt" 2>/dev/null || echo 'n/a')"
+    PRESET_ID="n/a"
+    [ -f "$CACHE_DIR/soberano_wayle_preset.txt" ] && PRESET_ID="$(tr -d '[:space:]' < "$CACHE_DIR/soberano_wayle_preset.txt" 2>/dev/null || echo 'n/a')"
+    LIVE_ST="inactive"
+    [ -f "$CACHE_DIR/soberano_livewallpaper.state" ] && LIVE_ST="$(tr -d '\r\n' < "$CACHE_DIR/soberano_livewallpaper.state" 2>/dev/null || echo 'inactive')"
+    BUILD_PROFILE="n/a"
+    [ -f "$CONFIG_DIR/soberano/build-profile.env" ] && BUILD_PROFILE="$(cat "$CONFIG_DIR/soberano/build-profile.env" 2>/dev/null || echo 'n/a')"
 
     {
         printf "# Relatório de Diagnóstico — Soberano\n\n"
@@ -361,9 +436,14 @@ if [ "$DO_REPORT" = true ]; then
                 "$(tail -n 60 "$STATE_DIR/last-update.log" 2>/dev/null || true)"
         fi
 
+        if [ -r /var/log/soberano-sysup-auto.log ] && [ -s /var/log/soberano-sysup-auto.log ]; then
+            printf "\n## Log do Modo Autônomo (/var/log/soberano-sysup-auto.log — últimas 30 linhas)\n\n\`\`\`log\n%s\n\`\`\`\n" \
+                "$(tail -n 30 /var/log/soberano-sysup-auto.log 2>/dev/null || true)"
+        fi
+
         if command -v journalctl >/dev/null 2>&1; then
-            printf "\n## Journal (soberano-autoupdate & wayle — últimas 40 linhas)\n\n\`\`\`log\n%s\n\`\`\`\n" \
-                "$(journalctl --user -u soberano-autoupdate.service -u wayle.service -n 40 --no-pager 2>/dev/null || true)"
+            printf "\n## Journal (autoupdate, wayle, polkit e audiod — últimas 50 linhas)\n\n\`\`\`log\n%s\n\`\`\`\n" \
+                "$(journalctl --user -u soberano-autoupdate.service -u wayle.service -u soberano-polkit.service -u soberano-audiod.service -n 50 --no-pager 2>/dev/null || true)"
         fi
     } | sanitize > "$REPORT_PATH"
 

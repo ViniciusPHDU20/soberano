@@ -447,6 +447,33 @@ check_power_helper_notice() {
     fi
 }
 
+# Avisa (1x por revisão) apenas quando o Modo Autônomo JÁ está ativo e a cópia root
+# /usr/local/libexec/soberano-sysup-helper ficou numa versão anterior à de scripts/soberano-sysup-rs.
+check_sysup_helper_notice() {
+    local helper="/usr/local/libexec/soberano-sysup-helper"
+    local src="$DOTFILES_DIR/scripts/soberano-sysup-rs"
+    [ -x "$helper" ] && [ -f /etc/soberano/sysup-auto.conf ] && [ -x "$src" ] || return 0
+    if cmp -s "$helper" "$src" 2>/dev/null; then
+        rm -f "$STATE_DIR/sysup-helper-notice-rev" 2>/dev/null || true
+        return 0
+    fi
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    local marker="$STATE_DIR/sysup-helper-notice-rev"
+    local cur_rev
+    cur_rev="$(git -C "$DOTFILES_DIR" rev-parse --short HEAD 2>/dev/null || echo 'v2')"
+    if [ -f "$marker" ] && [ "$(cat "$marker" 2>/dev/null)" = "$cur_rev" ]; then
+        return 0
+    fi
+    printf '%s\n' "$cur_rev" > "$marker"
+    if [ "$IS_TTY" = true ]; then
+        printf ':: Dica Modo Autônomo: o helper root está numa versão anterior. Para atualizar (1 senha): sudo "%s" --install-auto-helper --user "%s"\n' "$src" "$USER"
+    else
+        notify "Modo Autônomo: helper atualizado disponível" \
+            "Sua cópia root do Modo Autônomo está numa versão anterior. Para atualizar: abra Alt + U (Revogar/Ativar) ou rode soberano-doctor." \
+            "low"
+    fi
+}
+
 sync_symlinks_and_units() {
     mkdir -p "$CONFIG_DIR" "$CONFIG_DIR/systemd/user" "$HOME/.local/bin"
     chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR"/scripts/soberano-audiod "$DOTFILES_DIR"/scripts/soberano-polkitd "$DOTFILES_DIR"/scripts/*.so "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
@@ -670,6 +697,7 @@ if [ "$RESUME" = false ]; then
         run_migrations
         offer_legacy_retirement
         check_power_helper_notice
+        check_sysup_helper_notice
         check_system_updates_notice
         log_event "up-to-date (${SHORT_LOCAL})"
         notify "Soberano" "✓ Seu sistema já está na versão mais recente (${SHORT_LOCAL})." "low"
@@ -1167,6 +1195,7 @@ post_pull() {
         fi
     fi
     check_power_helper_notice
+    check_sysup_helper_notice
     check_system_updates_notice
     rm -f "$PENDING_MARKER"
 
