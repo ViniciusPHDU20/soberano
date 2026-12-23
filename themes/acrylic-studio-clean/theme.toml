@@ -1,11 +1,11 @@
 schema = 1
-slug = "atrium"
-name = "Atrium"
+slug = "acrylic-studio-clean"
+name = "Acrylic Studio Clean"
 tagline = "Três Ilhas de Vidro • Acrílico Fosco Adaptativo • Acentos Matugen"
 author = "ViniciusPHDU20"
-version = "1.0.0"
+version = "3.0.0"
 min_soberano = "2.2.3"
-tags = ["light", "glass", "atrium", "islands", "adaptive", "teal"]
+tags = ["light", "acrylic", "glass", "atrium", "islands", "adaptive", "teal"]
 
 base_theme_id = 15
 base_preset = 1
@@ -13,12 +13,13 @@ matugen_scheme = "tonal-spot"
 matugen_contrast = "0.10"
 matugen_light = true
 anim_profile = "2. Smooth-Fluid"
-sound_slug = "atrium"
+sound_slug = "acrylic-studio-clean"
 icon_theme = "Papirus-Light"
 cursor_theme = "acrylic-studio-clean"
 kitty_opacity = "0.92"
 dash_icon = "emblem.svg"
 wallpaper = "wallpaper.webp"
+preview = "preview.webp"
 bar_scss = "bar.scss"
 replace_base_scss = true
 shader = "shader.glsl"
@@ -36,7 +37,7 @@ monitor = "*"
 show = true
 left = [{ name = "island-brand", modules = ["dashboard", "hyprland-workspaces", "window-title"] }]
 center = [{ name = "island-pulse", modules = ["media", "cava", "clock"] }]
-right = [{ name = "island-status", modules = ["weather", "cpu", "ram", "volume", "network", "notifications", "systray", "control-center"] }]
+right = [{ name = "island-status", modules = ["weather", "cpu", "ram", "volume", "network", "custom-updates", "notifications", "systray", "control-center"] }]
 """
 
 [wayle.bar]

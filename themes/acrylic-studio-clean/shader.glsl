@@ -1,5 +1,5 @@
 #version 300 es
-// Soberano Store — atrium (adaptive glass daylight, Matugen-driven)
+// Soberano Store — acrylic-studio-clean (adaptive glass daylight, Matugen-driven)
 precision highp float;
 
 in vec2 v_texcoord;
