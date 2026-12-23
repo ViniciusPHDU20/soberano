@@ -275,11 +275,14 @@ fn handle_store_list() {
     }
 }
 
-fn variant_from_arg(raw: &str) -> Option<bool> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "dark" | "escuro" | "on" => Some(true),
-        "light" | "claro" | "off" => Some(false),
-        _ => None,
+fn parse_variant_arg(extra: Option<&String>) -> Result<Option<bool>, String> {
+    match extra.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None => Ok(None),
+        Some("dark") | Some("escuro") => Ok(Some(true)),
+        Some("light") | Some("claro") => Ok(Some(false)),
+        Some(other) => Err(format!(
+            "Variante inválida '{other}'. Use: soberano-theme-rs <tema|ext:slug> [light|dark]"
+        )),
     }
 }
 
@@ -504,19 +507,14 @@ fn main() {
                 return;
             }
             sel => {
+                let variant = match parse_variant_arg(args.get(1)) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        eprintln!("{msg}");
+                        process::exit(1);
+                    }
+                };
                 if sel.trim().to_ascii_lowercase().starts_with("ext:") {
-                    let variant = match args.get(1).map(|s| s.trim().to_ascii_lowercase()).as_deref()
-                    {
-                        None => None,
-                        Some("dark") | Some("escuro") => Some(true),
-                        Some("light") | Some("claro") => Some(false),
-                        Some(other) => {
-                            eprintln!(
-                                "Variante inválida '{other}'. Use: soberano-theme-rs <tema|ext:slug> [light|dark]"
-                            );
-                            process::exit(1);
-                        }
-                    };
                     if let Some(ext) = find_installed_external_theme(sel) {
                         if let Err(e) = apply_external_theme(&ext, variant) {
                             eprintln!("Erro ao aplicar tema externo '{}': {e}", ext.name);
@@ -528,7 +526,6 @@ fn main() {
                     process::exit(1);
                 }
                 if let Some(theme) = resolve_theme(sel) {
-                    let variant = args.get(1).and_then(|s| variant_from_arg(s));
                     if let Err(e) = apply_theme_variant(theme, variant) {
                         eprintln!("Erro ao aplicar tema '{}': {e}", theme.name);
                         process::exit(1);
@@ -536,7 +533,7 @@ fn main() {
                     return;
                 }
                 if let Some(ext) = find_installed_external_theme(sel) {
-                    if let Err(e) = apply_external_theme(&ext, None) {
+                    if let Err(e) = apply_external_theme(&ext, variant) {
                         eprintln!("Erro ao aplicar tema externo '{}': {e}", ext.name);
                         process::exit(1);
                     }
