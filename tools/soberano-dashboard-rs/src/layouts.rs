@@ -13,6 +13,7 @@ use crate::cairo_art::{
     draw_tape_deck_vu_canvas, draw_zen_hanko_canvas,
 };
 use crate::metrics::LiveTelemetry;
+use crate::profiles::ProfileSpec;
 use crate::widgets::{build_av_card, build_header_row, make_stat_box, DashControls};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,7 @@ pub struct ThemeMeta {
     pub subtitle: &'static str,
     pub icon_file: &'static str,
     pub archetype: DashArchetype,
+    pub profile: Option<&'static ProfileSpec>,
 }
 
 pub fn theme_meta(id: u8) -> ThemeMeta {
@@ -61,6 +63,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "FIORDES & ARDÓSIA • MODO SÓBRIO",
             icon_file: "cm-theme-nordic-symbolic.svg",
             archetype: DashArchetype::NordicFjord,
+            profile: None,
         },
         2 => ThemeMeta {
             id: 2,
@@ -68,6 +71,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "SYS // NIGHT CITY OVERRIDE",
             icon_file: "cm-theme-cyberpunk-symbolic.svg",
             archetype: DashArchetype::CyberDeck,
+            profile: None,
         },
         3 => ThemeMeta {
             id: 3,
@@ -75,6 +79,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "Suave • Tonal Spot • Conforto",
             icon_file: "cm-theme-velvet-symbolic.svg",
             archetype: DashArchetype::VelvetLounge,
+            profile: None,
         },
         4 => ThemeMeta {
             id: 4,
@@ -82,6 +87,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "和 • WABI-SABI ZEN",
             icon_file: "cm-theme-zen-symbolic.svg",
             archetype: DashArchetype::ZenShoji,
+            profile: None,
         },
         5 => ThemeMeta {
             id: 5,
@@ -89,6 +95,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "NÉVOA ORGÂNICA • REPOUSO",
             icon_file: "cm-theme-everforest-symbolic.svg",
             archetype: DashArchetype::EverforestGrove,
+            profile: None,
         },
         6 => ThemeMeta {
             id: 6,
@@ -96,6 +103,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "OPS // ECLIPSE TÁTICO",
             icon_file: "cm-theme-eclipse-symbolic.svg",
             archetype: DashArchetype::CoronaOrbital,
+            profile: None,
         },
         7 => ThemeMeta {
             id: 7,
@@ -103,6 +111,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "Espectro Boreal & Áudio",
             icon_file: "cm-theme-aurora-symbolic.svg",
             archetype: DashArchetype::AudioConsole,
+            profile: None,
         },
         8 => ThemeMeta {
             id: 8,
@@ -110,6 +119,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "Sakura Spring • Expressivo",
             icon_file: "cm-theme-sakura-symbolic.svg",
             archetype: DashArchetype::SakuraPavilion,
+            profile: None,
         },
         9 => ThemeMeta {
             id: 9,
@@ -117,6 +127,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "Cristal Glacial • Vidro Fosco",
             icon_file: "cm-theme-frost-symbolic.svg",
             archetype: DashArchetype::FrostCluster,
+            profile: None,
         },
         10 => ThemeMeta {
             id: 10,
@@ -124,6 +135,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "ARMORY // TELEMETRIA DUAL-WING",
             icon_file: "cm-theme-rog-symbolic.svg",
             archetype: DashArchetype::RogArmory,
+            profile: None,
         },
         11 => ThemeMeta {
             id: 11,
@@ -131,6 +143,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "GRADE TIPOGRÁFICA • EDIÇÃO 11",
             icon_file: "cm-theme-swiss-symbolic.svg",
             archetype: DashArchetype::SwissPoster,
+            profile: None,
         },
         12 => ThemeMeta {
             id: 12,
@@ -138,6 +151,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "[ MAINFRAME // SOBERANO-TTY ]",
             icon_file: "cm-theme-retro-symbolic.svg",
             archetype: DashArchetype::RetroTui,
+            profile: None,
         },
         13 => ThemeMeta {
             id: 13,
@@ -145,6 +159,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "Ilhas Flutuantes • Espaço Livre",
             icon_file: "cm-theme-archipelago-symbolic.svg",
             archetype: DashArchetype::ArchipelagoCluster,
+            profile: None,
         },
         14 => ThemeMeta {
             id: 14,
@@ -152,6 +167,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "Central de Controle",
             icon_file: "cm-theme-macos-symbolic.svg",
             archetype: DashArchetype::MacosControlCenter,
+            profile: None,
         },
         15 => ThemeMeta {
             id: 15,
@@ -159,6 +175,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "[ NOIR // ZERO DISTRAÇÕES ]",
             icon_file: "cm-theme-stealth-symbolic.svg",
             archetype: DashArchetype::StealthRibbon,
+            profile: None,
         },
         16 => ThemeMeta {
             id: 16,
@@ -166,6 +183,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "FOLHA SOB-016 // ESCALA 1:1",
             icon_file: "cm-theme-blueprint-symbolic.svg",
             archetype: DashArchetype::BlueprintCAD,
+            profile: None,
         },
         17 => ThemeMeta {
             id: 17,
@@ -173,6 +191,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "BANCADA GARAGEM // FLUIDO PORTAL GUN",
             icon_file: "cm-theme-portal-symbolic.svg",
             archetype: DashArchetype::PortalLab,
+            profile: None,
         },
         18 => ThemeMeta {
             id: 18,
@@ -180,6 +199,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "SOLVE ET COAGULA // ORACULUM HERMETICUM",
             icon_file: "cm-theme-baphomet-symbolic.svg",
             archetype: DashArchetype::OccultSanctum,
+            profile: None,
         },
         19 => ThemeMeta {
             id: 19,
@@ -187,6 +207,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "OBSERVATÓRIO HOROLÓGICO // MERIDIANO SIDERAL",
             icon_file: "cm-theme-chronos-symbolic.svg",
             archetype: DashArchetype::HorologyBench,
+            profile: None,
         },
         20 => ThemeMeta {
             id: 20,
@@ -194,6 +215,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "SONAR ABISSAL // TELEMETRIA PPI",
             icon_file: "cm-theme-sonar-symbolic.svg",
             archetype: DashArchetype::RadarConsole,
+            profile: None,
         },
         21 => ThemeMeta {
             id: 21,
@@ -201,6 +223,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "ARQUITETURA DOBRADA // PROPORÇÃO ÁUREA",
             icon_file: "cm-theme-origami-symbolic.svg",
             archetype: DashArchetype::OrigamiStudio,
+            profile: None,
         },
         22 => ThemeMeta {
             id: 22,
@@ -208,6 +231,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "MASTERING DECK // VU ANALÓGICO HI-FI",
             icon_file: "cm-theme-tape-symbolic.svg",
             archetype: DashArchetype::TapeDeck,
+            profile: None,
         },
         23 => ThemeMeta {
             id: 23,
@@ -215,6 +239,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "SANTUÁRIO ABISSAL // PULSO BIOLUMINESCENTE",
             icon_file: "cm-theme-biolum-symbolic.svg",
             archetype: DashArchetype::BioSanctuary,
+            profile: None,
         },
         _ => ThemeMeta {
             id: 1,
@@ -222,6 +247,7 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             subtitle: "Painel do Sistema",
             icon_file: "cm-beastie-symbolic.svg",
             archetype: DashArchetype::NordicFjord,
+            profile: None,
         },
     }
 }
@@ -237,12 +263,30 @@ pub fn resolve_theme_meta(theme_id: u8, profile: Option<&str>) -> ThemeMeta {
             subtitle: "ATRIUM // VIDRO & LUZ",
             icon_file: "cm-theme-stealth-symbolic.svg",
             archetype: DashArchetype::AcrylicAtrium,
+            profile: None,
         },
-        _ => theme_meta(theme_id),
+        Some(slug) => {
+            if let Some(spec) = crate::profiles::lookup(slug) {
+                let base = theme_meta(theme_id);
+                return ThemeMeta {
+                    id: theme_id,
+                    name: spec.name,
+                    subtitle: spec.subtitle,
+                    icon_file: spec.icon_file,
+                    archetype: base.archetype,
+                    profile: Some(spec),
+                };
+            }
+            theme_meta(theme_id)
+        }
+        None => theme_meta(theme_id),
     }
 }
 
 pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
+    if let Some(prof) = meta.profile {
+        return crate::profiles::build_css_for(prof, colors_css);
+    }
     let (
         shell_bg,
         shell_border,
@@ -758,6 +802,53 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
         _ => "",
     };
 
+    build_css_core(
+        CssParams {
+            shell_bg,
+            shell_border,
+            shell_bw,
+            shell_radius,
+            card_bg,
+            card_border,
+            card_radius,
+            btn_radius,
+            font_family,
+            title_transform,
+            extra_css: extra_css.to_string(),
+        },
+        colors_css,
+    )
+}
+
+pub(crate) struct CssParams {
+    pub shell_bg: &'static str,
+    pub shell_border: &'static str,
+    pub shell_bw: i32,
+    pub shell_radius: i32,
+    pub card_bg: &'static str,
+    pub card_border: &'static str,
+    pub card_radius: i32,
+    pub btn_radius: i32,
+    pub font_family: &'static str,
+    pub title_transform: &'static str,
+    pub extra_css: String,
+}
+
+pub(crate) fn build_css_core(p: CssParams, colors_css: &str) -> String {
+    let CssParams {
+        shell_bg,
+        shell_border,
+        shell_bw,
+        shell_radius,
+        card_bg,
+        card_border,
+        card_radius,
+        btn_radius,
+        font_family,
+        title_transform,
+        extra_css,
+    } = p;
+
     let ico_radius: i32 = if btn_radius <= 0 { 0 } else { (btn_radius - 3).max(2) };
 
     format!(
@@ -841,6 +932,23 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
             color: alpha(@window_fg_color, 0.62);
             letter-spacing: 0.5px;
             text-transform: uppercase;
+        }}
+        .dash-mini-stat {{
+            background-color: alpha(@window_fg_color, 0.05);
+            border: 1px solid {card_border};
+            border-radius: {btn_radius}px;
+            padding: 4px 8px;
+        }}
+        .dash-ornament {{
+            font-size: 9px;
+            font-weight: 800;
+            letter-spacing: 0.8px;
+            color: alpha(@window_fg_color, 0.58);
+            text-transform: uppercase;
+        }}
+        separator {{
+            background-color: {card_border};
+            min-height: 1px;
         }}
         .dash-tile {{
             background-image: linear-gradient(180deg, alpha(@window_fg_color, 0.08), alpha(@window_fg_color, 0.03));
@@ -988,7 +1096,7 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
     )
 }
 
-fn attach_grid(btns: &[gtk4::Button], cols: i32) -> Grid {
+pub(crate) fn attach_grid(btns: &[gtk4::Button], cols: i32) -> Grid {
     let g = Grid::new();
     g.set_column_spacing(6);
     g.set_row_spacing(6);
@@ -999,7 +1107,7 @@ fn attach_grid(btns: &[gtk4::Button], cols: i32) -> Grid {
     g
 }
 
-fn attach_power_row(btns: &[gtk4::Button]) -> gtk4::Widget {
+pub(crate) fn attach_power_row(btns: &[gtk4::Button]) -> gtk4::Widget {
     if btns.len() > 5 {
         attach_grid(btns, 3).upcast()
     } else {
@@ -1012,7 +1120,7 @@ fn attach_power_row(btns: &[gtk4::Button]) -> gtk4::Widget {
     }
 }
 
-fn make_section(title: &str, child: &impl IsA<Widget>) -> GtkBox {
+pub(crate) fn make_section(title: &str, child: &impl IsA<Widget>) -> GtkBox {
     let card = GtkBox::new(Orientation::Vertical, 6);
     card.add_css_class("dash-card");
     let lbl = Label::new(Some(title));
@@ -1023,7 +1131,7 @@ fn make_section(title: &str, child: &impl IsA<Widget>) -> GtkBox {
     card
 }
 
-fn make_canvas(
+pub(crate) fn make_canvas(
     width: i32,
     height: i32,
     telemetry: &Rc<RefCell<LiveTelemetry>>,
@@ -1040,14 +1148,15 @@ fn make_canvas(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BarEdge {
+pub(crate) enum BarEdge {
     Top,
     Bottom,
     Left,
+    Right,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DashPlacement {
+pub(crate) enum DashPlacement {
     TopLeft,
     TopCenter,
     TopRight,
@@ -1056,6 +1165,7 @@ enum DashPlacement {
     BottomRight,
     LeftCenter,
     RightCenter,
+    Fill,
 }
 
 /// Floating bar clearance: 54 px bar + ~14 px inset + breathing gap. The old
@@ -1063,6 +1173,7 @@ enum DashPlacement {
 const BAR_TOP_CLEARANCE: i32 = 84;
 const BAR_BOTTOM_CLEARANCE: i32 = 84;
 const BAR_LEFT_CLEARANCE: i32 = 88;
+const BAR_RIGHT_CLEARANCE: i32 = 88;
 const EDGE_GAP: i32 = 20;
 
 fn bar_edge_for_preset(preset_id: u8) -> BarEdge {
@@ -1073,7 +1184,26 @@ fn bar_edge_for_preset(preset_id: u8) -> BarEdge {
     }
 }
 
+/// Resolves the edge that actually holds the Wayle bar. External Store themes
+/// can override `[bar] location` via `wayle_location`, so that value wins over
+/// the base preset table; without it we keep the historical preset mapping.
+pub(crate) fn bar_edge_for(preset_id: u8, wayle_location: Option<&str>) -> BarEdge {
+    if let Some(loc) = wayle_location {
+        match loc.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+            "top" => return BarEdge::Top,
+            "bottom" => return BarEdge::Bottom,
+            "left" => return BarEdge::Left,
+            "right" => return BarEdge::Right,
+            _ => {}
+        }
+    }
+    bar_edge_for_preset(preset_id)
+}
+
 fn placement_for(meta: ThemeMeta, preset_id: u8) -> DashPlacement {
+    if let Some(prof) = meta.profile {
+        return prof.placement;
+    }
     // Some archetypes carry their own screen silhouette; keep those anchors
     // distinct instead of stacking every dashboard in the same corner.
     match meta.archetype {
@@ -1093,10 +1223,10 @@ fn placement_for(meta: ThemeMeta, preset_id: u8) -> DashPlacement {
     }
 }
 
-pub fn anchor_shell(shell: &GtkBox, meta: ThemeMeta, preset_id: u8) {
+pub fn anchor_shell(shell: &GtkBox, meta: ThemeMeta, preset_id: u8, wayle_location: Option<&str>) {
     shell.set_hexpand(true);
     shell.set_vexpand(true);
-    let edge = bar_edge_for_preset(preset_id);
+    let edge = bar_edge_for(preset_id, wayle_location);
     let top_gap = if edge == BarEdge::Top {
         BAR_TOP_CLEARANCE
     } else {
@@ -1112,7 +1242,11 @@ pub fn anchor_shell(shell: &GtkBox, meta: ThemeMeta, preset_id: u8) {
     } else {
         EDGE_GAP - 4
     };
-    let right_gap = EDGE_GAP;
+    let right_gap = if edge == BarEdge::Right {
+        BAR_RIGHT_CLEARANCE
+    } else {
+        EDGE_GAP
+    };
 
     match placement_for(meta, preset_id) {
         DashPlacement::TopLeft => {
@@ -1159,6 +1293,14 @@ pub fn anchor_shell(shell: &GtkBox, meta: ThemeMeta, preset_id: u8) {
             shell.set_valign(gtk4::Align::Center);
             shell.set_margin_end(right_gap);
         }
+        DashPlacement::Fill => {
+            shell.set_halign(gtk4::Align::Fill);
+            shell.set_valign(gtk4::Align::Fill);
+            shell.set_margin_top(top_gap);
+            shell.set_margin_bottom(bottom_gap);
+            shell.set_margin_start(left_gap);
+            shell.set_margin_end(right_gap);
+        }
     }
 }
 
@@ -1168,6 +1310,9 @@ pub fn compose_dashboard(
     ctrl: &DashControls,
     telemetry: &Rc<RefCell<LiveTelemetry>>,
 ) -> (GtkBox, Vec<Widget>, Vec<DrawingArea>) {
+    if let Some(prof) = meta.profile {
+        return crate::profiles::compose(meta, prof, ctrl, telemetry);
+    }
     let mut canvases = Vec::new();
     let mut hit_regions: Vec<Widget> = Vec::new();
 
@@ -1992,5 +2137,76 @@ mod tests {
         assert_eq!(acrylic.name, "Acrylic Studio Clean");
         assert!(matches!(acrylic.archetype, DashArchetype::AcrylicAtrium));
         assert_eq!(placement_for(acrylic, 1), DashPlacement::TopLeft);
+    }
+
+    #[test]
+    fn bar_edge_honors_live_wayle_location() {
+        assert_eq!(bar_edge_for(1, Some("bottom")), BarEdge::Bottom);
+        assert_eq!(bar_edge_for(15, Some("left")), BarEdge::Left);
+        assert_eq!(bar_edge_for(12, Some("right")), BarEdge::Right);
+        assert_eq!(bar_edge_for(14, Some("top")), BarEdge::Top);
+        assert_eq!(bar_edge_for(4, None), BarEdge::Bottom);
+        assert_eq!(bar_edge_for(1, Some("garbage")), BarEdge::Top);
+        assert!(BAR_RIGHT_CLEARANCE > 68);
+    }
+
+    #[test]
+    fn store_profiles_cover_every_external_theme() {
+        let profiles = crate::profiles::all_profiles();
+        assert_eq!(profiles.len(), 24, "24 remaining Store themes get bespoke profiles");
+        let mut slugs: Vec<&str> = profiles.iter().map(|p| p.slug).collect();
+        slugs.sort_unstable();
+        slugs.dedup();
+        assert_eq!(slugs.len(), 24, "profile slugs must be unique");
+        for spec in profiles {
+            let meta = resolve_theme_meta(15, Some(spec.slug));
+            assert!(meta.profile.is_some(), "profile {} must resolve", spec.slug);
+            assert_eq!(meta.name, spec.name);
+            assert_eq!(placement_for(meta, 1), spec.placement);
+            let css = build_css(meta, "@define-color accent_color #80d4db;");
+            assert!(css.contains(".dash-shell"), "css for {}", spec.slug);
+        }
+        // base themes and unknown profiles still fall back to historical archetypes
+        let base = resolve_theme_meta(4, Some("nope"));
+        assert!(base.profile.is_none());
+        assert!(matches!(base.archetype, DashArchetype::ZenShoji));
+    }
+
+    fn tally_controls(bands: &[crate::profiles::Band], used: &mut [usize; 6]) {
+        use crate::profiles::Band;
+        for b in bands {
+            match b {
+                Band::Header => used[0] += 1,
+                Band::Stats { .. } | Band::StatsRow => used[1] += 1,
+                Band::Launchers { .. } => used[2] += 1,
+                Band::Toggles { .. } => used[3] += 1,
+                Band::Av | Band::AvWide => used[4] += 1,
+                Band::PowerRow | Band::PowerGrid { .. } | Band::PowerCol => used[5] += 1,
+                Band::Row { body, .. }
+                | Band::Col { body, .. }
+                | Band::ColFixed { body, .. }
+                | Band::Panel { body, .. } => tally_controls(body, used),
+                Band::Canvas { .. } | Band::Rule | Band::Spacer { .. } | Band::Label { .. } => {}
+            }
+        }
+    }
+
+    #[test]
+    fn store_profile_controls_are_parented_at_most_once() {
+        for spec in crate::profiles::all_profiles() {
+            let mut used = [0usize; 6];
+            tally_controls(spec.root, &mut used);
+            let labels = ["Header", "Stats", "Launchers", "Toggles", "Av", "Power"];
+            for (n, slot) in used.iter().enumerate() {
+                assert!(
+                    *slot <= 1,
+                    "{} reuses {} ({}x); shared DashControls widgets cannot be parented twice",
+                    spec.slug,
+                    labels[n],
+                    slot
+                );
+            }
+            assert!(used.iter().any(|n| *n > 0), "{} has no controls", spec.slug);
+        }
     }
 }

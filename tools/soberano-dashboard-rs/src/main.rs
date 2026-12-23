@@ -5,6 +5,8 @@ mod creative_fx;
 mod hermetic;
 mod layouts;
 mod metrics;
+mod profiles;
+mod store_art;
 mod widgets;
 
 use gtk4::glib;
@@ -24,9 +26,10 @@ use std::time::Duration;
 
 use layouts::{anchor_shell, build_css, compose_dashboard, resolve_theme_meta, DashArchetype};
 use metrics::{
-    load_matugen_colors, read_active_dashboard_profile, read_active_preset_id,
-    read_active_theme_id, read_cpu_pair, read_ram_gib, read_temp_c, read_uptime,
-    refresh_hypr_snapshot, socket_path, start_aurora_spectrum_reader, LiveTelemetry, BANDS_LEN,
+    load_matugen_colors, read_active_bar_location, read_active_dashboard_profile,
+    read_active_preset_id, read_active_theme_id, read_cpu_pair, read_ram_gib, read_temp_c,
+    read_uptime, refresh_hypr_snapshot, socket_path, start_aurora_spectrum_reader, LiveTelemetry,
+    BANDS_LEN,
 };
 use widgets::{build_controls, LaunchCtx};
 
@@ -91,7 +94,8 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     let telemetry = Rc::new(RefCell::new(init_tel));
 
     let (shell, hit_regions, canvases) = compose_dashboard(meta, &ctrl, &telemetry);
-    anchor_shell(&shell, meta, preset_id);
+    let bar_loc = read_active_bar_location();
+    anchor_shell(&shell, meta, preset_id, bar_loc.as_deref());
 
     let prev_cpu = Rc::new(RefCell::new(read_cpu_pair()));
     let refresh_all = {
@@ -155,9 +159,11 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
         });
     }
 
-    // Live PipeWire audio spectrum pump while AudioConsole or TapeDeck dashboard is open
+    // Live PipeWire audio spectrum pump while AudioConsole / TapeDeck / audio-reactive profile is open
     let audio_stop = Arc::new(AtomicBool::new(false));
-    if matches!(meta.archetype, DashArchetype::AudioConsole | DashArchetype::TapeDeck)
+    let profile_audio = meta.profile.map(|p| p.audio_reactive).unwrap_or(false);
+    if (matches!(meta.archetype, DashArchetype::AudioConsole | DashArchetype::TapeDeck)
+        || profile_audio)
         && !canvases.is_empty()
     {
         let audio_slot = Arc::new(Mutex::new(([0.0_f64; BANDS_LEN], 0.0_f64)));
@@ -261,11 +267,43 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
 fn main() -> glib::ExitCode {
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!("soberano-dashboard-rs — Adaptive GTK4 Dashboard Menu for Soberano (Desktop Wayland em Rust)");
-        println!("Usage: soberano-dashboard-rs [--help|--version]");
+        println!("Usage: soberano-dashboard-rs [--help|--version|--print-profile]");
         return glib::ExitCode::SUCCESS;
     }
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!("soberano-dashboard-rs {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
+    if std::env::args().any(|a| a == "--print-profile") {
+        let theme_id = read_active_theme_id();
+        let preset_id = read_active_preset_id();
+        let profile = read_active_dashboard_profile();
+        let meta = resolve_theme_meta(theme_id, profile.as_deref());
+        let slug = if meta.profile.is_some() {
+            meta.profile.map(|p| p.slug).unwrap_or("base")
+        } else if matches!(meta.archetype, DashArchetype::AcrylicAtrium) {
+            "acrylic-atrium"
+        } else {
+            "base"
+        };
+        let placement = meta
+            .profile
+            .map(|p| format!("{:?}", p.placement))
+            .unwrap_or_else(|| {
+                if matches!(meta.archetype, DashArchetype::AcrylicAtrium) {
+                    "TopLeft".to_string()
+                } else {
+                    "archetype".to_string()
+                }
+            });
+        let bar_edge = read_active_bar_location().unwrap_or_else(|| {
+            let edge = layouts::bar_edge_for(preset_id, None);
+            format!("{edge:?}").to_lowercase()
+        });
+        println!("profile={slug}");
+        println!("name={}", meta.name);
+        println!("placement={placement}");
+        println!("bar_edge={bar_edge}");
         return glib::ExitCode::SUCCESS;
     }
 

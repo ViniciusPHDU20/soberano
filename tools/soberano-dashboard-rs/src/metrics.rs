@@ -107,6 +107,48 @@ pub fn read_active_preset_id() -> u8 {
         .unwrap_or(2)
 }
 
+/// Reads the live Wayle bar edge from `~/.config/wayle/config.toml`
+/// (`[bar] location = "top|bottom|left|right"`). External Store themes can
+/// override the preset's bar location, so the dashboard anchors against the
+/// effective edge instead of trusting `soberano_wayle_preset.txt` alone.
+pub fn read_active_bar_location() -> Option<String> {
+    let home = home_dir();
+    let cfg_path = Path::new(&home).join(".config/wayle/config.toml");
+    let raw = fs::read_to_string(&cfg_path)
+        .or_else(|_| fs::read_to_string(Path::new(&home).join("dotfiles/config/wayle/config.toml")))
+        .ok()?;
+    let mut section = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed[1..trimmed.len() - 1].trim().to_string();
+            continue;
+        }
+        if section != "bar" {
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once('=') {
+            if key.trim() == "location" {
+                let loc = value
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .to_ascii_lowercase();
+                if matches!(loc.as_str(), "top" | "bottom" | "left" | "right") {
+                    return Some(loc);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// External themes may declare `[dashboard] profile = "<slug>"` in their own
 /// manifest. Unknown/absent profiles keep the historical base-theme archetype.
 fn parse_dashboard_profile(raw: &str) -> Option<String> {
