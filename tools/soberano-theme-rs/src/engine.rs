@@ -1399,6 +1399,10 @@ fn import_store_svg_emblem(slug: &str, svg_path: &Path) -> Option<String> {
     Some(icon_name)
 }
 
+/// Every theme application starts with no screen shader. Themes may advertise a
+/// suggested shader, but activation is opt-in via `soberano-theme-rs shader <nome>`.
+pub const DEFAULT_THEME_SHADER: &str = "off";
+
 pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
     let dotfiles = dotfiles_dir();
     let cache = cache_dir();
@@ -1527,9 +1531,9 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
         }
     }
 
-    // 7. Refresh open GTK3/GTK4 file manager windows + apply adaptive GLSL shader
+    // 7. Refresh open GTK3/GTK4 file manager windows + ensure default no-shader state
     refresh_open_gtk_windows(false);
-    let _ = apply_shader(theme.shader, &dotfiles);
+    let _ = apply_shader(DEFAULT_THEME_SHADER, &dotfiles);
 
     // 8. Reload Hyprland + Kitty + sync system greeter cache if writable
     soberano_theme_style::write_external_launcher_defaults(None, None);
@@ -1552,14 +1556,13 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
         .unwrap_or(theme.anim_profile);
     let title = format!("󰏘 {}", theme.name);
     let body = format!(
-        "Barra: {} • {} ({})\nÍcones: {} • Cursor: {}\nAnimação: {} • Shader: {}",
+        "Barra: {} • {} ({})\nÍcones: {} • Cursor: {}\nAnimação: {} • Shader: desativado (padrão)",
         preset.short_name,
         theme.matugen_scheme,
         theme.matugen_contrast,
         theme.icon_theme,
         theme.cursor_theme,
-        anim_short,
-        theme.shader
+        anim_short
     );
     let _ = Command::new("notify-send")
         .args(["-u", "normal", "-a", "Soberano", &title, &body])
@@ -1906,17 +1909,9 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
         }
     }
 
-    // 6. Refresh open GTK3/GTK4 file manager windows + adaptive GLSL screen shader
+    // 6. Refresh open GTK3/GTK4 file manager windows + ensure default no-shader state
     refresh_open_gtk_windows(effective_light);
-    let shader_name = ext.shader_for(dark);
-    if shader_name.ends_with(".glsl") {
-        let sh_abs = ext.dir.join(shader_name);
-        if sh_abs.is_file() {
-            let _ = apply_shader(&sh_abs.to_string_lossy(), &dotfiles);
-        }
-    } else {
-        let _ = apply_shader(shader_name, &dotfiles);
-    }
+    let _ = apply_shader(DEFAULT_THEME_SHADER, &dotfiles);
 
     // 7. Reload Hyprland + Kitty + sync system greeter cache if writable
     soberano_theme_style::write_external_launcher_defaults(
@@ -2078,6 +2073,11 @@ pub fn spawn_self_detached(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_default_shader_is_off() {
+        assert_eq!(DEFAULT_THEME_SHADER, "off");
+    }
 
     #[test]
     fn adaptive_shader_substitutes_soberano_and_legacy_constants() {

@@ -1276,9 +1276,6 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let chips = GtkBox::new(Orientation::Horizontal, 4);
         chips.append(&make_chip(preset.location.label_pt(), false));
         chips.append(&make_chip(preset.hud_companion.badge(), false));
-        if t.shader != "off" {
-            chips.append(&make_chip(t.shader, false));
-        }
         card.append(&chips);
 
         btn.set_child(Some(&card));

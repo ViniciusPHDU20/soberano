@@ -44,7 +44,7 @@ fn print_help() {
            soberano-theme-rs store upgrade [slug] [--quiet] [--no-apply] Atualiza temas instalados\n\
            soberano-theme-rs store remove <slug>   Remove tema externo instalado\n\
            soberano-theme-rs shader <nome|refresh|off|toggle|toggle-vibrance|toggle-night|menu|status|list>\n\
-                                                    Gerencia shaders GLSL adaptativos do Hyprland\n\
+                                                    Gerencia shaders GLSL adaptativos (temas aplicam sem shader por padrão)\n\
            soberano-theme-rs scheme [menu|<esquema>|list]\n\
                                                     Seleciona esquema Matugen e atualiza shaders\n\
            soberano-theme-rs animations [menu|<perfil>|list]\n\

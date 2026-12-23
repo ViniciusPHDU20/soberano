@@ -166,6 +166,9 @@ impl ExternalTheme {
         self.preview_path()
     }
 
+    /// Theme shader suggestion (metadata only). The engine applies themes with
+    /// shaders disabled by default; activation is an explicit `shader` command.
+    #[allow(dead_code)]
     pub fn shader_for(&self, dark: bool) -> &str {
         if dark {
             if let Some(ref d) = self.dark {
