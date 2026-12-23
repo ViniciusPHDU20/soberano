@@ -193,9 +193,7 @@ impl ExternalTheme {
         self.preview_path()
     }
 
-    /// Theme shader suggestion (metadata only). The engine applies themes with
-    /// shaders disabled by default; activation is an explicit `shader` command.
-    #[allow(dead_code)]
+    /// Active shader file or preset name for the requested polarity variant.
     pub fn shader_for(&self, dark: bool) -> &str {
         if let Some(v) = self.variant_for(dark) {
             if let Some(ref sh) = v.shader {

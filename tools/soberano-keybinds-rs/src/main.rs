@@ -119,10 +119,10 @@ const SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         category: CategoryId::Rice,
-        name: "Configurações da Barra Wayle",
-        desc: "Abre o painel de ajustes do Wayle",
-        keys: &[("SUPER", "+"), ("Z", "")],
-        search_tags: "wayle barra configuracoes painel settings",
+        name: "Dashboard Soberano",
+        desc: "Toque isolado na tecla Meta/Super abre ou fecha o Dashboard adaptativo",
+        keys: &[("SUPER", "")],
+        search_tags: "dashboard meta super painel controle inicio home",
         requires_live_wallpaper: false,
     },
     ShortcutDef {
