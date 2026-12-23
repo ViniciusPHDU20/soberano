@@ -968,70 +968,125 @@ fn make_canvas(
     da
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BarEdge {
+    Top,
+    Bottom,
+    Left,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DashPlacement {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    LeftCenter,
+    RightCenter,
+}
+
+/// Floating bar clearance: 54 px bar + ~14 px inset + breathing gap. The old
+/// 54 px anchors left every floating/flush dashboard touching the bar.
+const BAR_TOP_CLEARANCE: i32 = 84;
+const BAR_BOTTOM_CLEARANCE: i32 = 84;
+const BAR_LEFT_CLEARANCE: i32 = 88;
+const EDGE_GAP: i32 = 20;
+
+fn bar_edge_for_preset(preset_id: u8) -> BarEdge {
+    match preset_id {
+        4 | 14 | 19 | 22 | 25 => BarEdge::Bottom,
+        11 | 24 => BarEdge::Left,
+        _ => BarEdge::Top,
+    }
+}
+
+fn placement_for(meta: ThemeMeta, preset_id: u8) -> DashPlacement {
+    // Some archetypes carry their own screen silhouette; keep those anchors
+    // distinct instead of stacking every dashboard in the same corner.
+    match meta.archetype {
+        DashArchetype::CoronaOrbital => return DashPlacement::TopRight,
+        DashArchetype::AudioConsole => return DashPlacement::BottomLeft,
+        DashArchetype::RetroTui => return DashPlacement::BottomRight,
+        DashArchetype::RadarConsole => return DashPlacement::RightCenter,
+        _ => {}
+    }
+    match preset_id {
+        4 => DashPlacement::BottomCenter,
+        14 | 19 | 22 | 25 => DashPlacement::BottomLeft,
+        11 => DashPlacement::TopLeft,
+        24 | 21 => DashPlacement::LeftCenter,
+        6 | 10 | 13 => DashPlacement::TopCenter,
+        _ => DashPlacement::TopLeft,
+    }
+}
+
 pub fn anchor_shell(shell: &GtkBox, meta: ThemeMeta, preset_id: u8) {
     shell.set_hexpand(true);
     shell.set_vexpand(true);
-    match preset_id {
-        4 => {
+    let edge = bar_edge_for_preset(preset_id);
+    let top_gap = if edge == BarEdge::Top {
+        BAR_TOP_CLEARANCE
+    } else {
+        EDGE_GAP
+    };
+    let bottom_gap = if edge == BarEdge::Bottom {
+        BAR_BOTTOM_CLEARANCE
+    } else {
+        EDGE_GAP + 4
+    };
+    let left_gap = if edge == BarEdge::Left {
+        BAR_LEFT_CLEARANCE
+    } else {
+        EDGE_GAP - 4
+    };
+    let right_gap = EDGE_GAP;
+
+    match placement_for(meta, preset_id) {
+        DashPlacement::TopLeft => {
+            shell.set_halign(gtk4::Align::Start);
+            shell.set_valign(gtk4::Align::Start);
+            shell.set_margin_top(top_gap);
+            shell.set_margin_start(left_gap);
+        }
+        DashPlacement::TopCenter => {
+            shell.set_halign(gtk4::Align::Center);
+            shell.set_valign(gtk4::Align::Start);
+            shell.set_margin_top(top_gap);
+        }
+        DashPlacement::TopRight => {
+            shell.set_halign(gtk4::Align::End);
+            shell.set_valign(gtk4::Align::Start);
+            shell.set_margin_top(top_gap);
+            shell.set_margin_end(right_gap);
+        }
+        DashPlacement::BottomLeft => {
+            shell.set_halign(gtk4::Align::Start);
+            shell.set_valign(gtk4::Align::End);
+            shell.set_margin_bottom(bottom_gap);
+            shell.set_margin_start(left_gap);
+        }
+        DashPlacement::BottomCenter => {
             shell.set_halign(gtk4::Align::Center);
             shell.set_valign(gtk4::Align::End);
-            shell.set_margin_bottom(68);
+            shell.set_margin_bottom(bottom_gap);
         }
-        14 => {
-            shell.set_halign(gtk4::Align::Start);
+        DashPlacement::BottomRight => {
+            shell.set_halign(gtk4::Align::End);
             shell.set_valign(gtk4::Align::End);
-            shell.set_margin_bottom(50);
-            shell.set_margin_start(14);
+            shell.set_margin_bottom(bottom_gap);
+            shell.set_margin_end(right_gap);
         }
-        19 => {
-            shell.set_halign(gtk4::Align::Start);
-            shell.set_valign(gtk4::Align::End);
-            shell.set_margin_bottom(74);
-            shell.set_margin_start(20);
-        }
-        11 => {
-            shell.set_halign(gtk4::Align::Start);
-            shell.set_valign(gtk4::Align::Start);
-            shell.set_margin_top(16);
-            shell.set_margin_start(62);
-        }
-        6 | 10 | 13 => {
-            shell.set_halign(gtk4::Align::Center);
-            shell.set_valign(gtk4::Align::Start);
-            shell.set_margin_top(if meta.id == 8 { 44 } else { 54 });
-        }
-        21 => {
-            // Centered vertically in the open left sanctum band beside the Baphomet monument
+        DashPlacement::LeftCenter => {
             shell.set_halign(gtk4::Align::Start);
             shell.set_valign(gtk4::Align::Center);
-            shell.set_margin_top(38);
-            shell.set_margin_start(16);
+            shell.set_margin_start(left_gap);
         }
-        22 | 25 => {
-            // Bottom floating observatory / mastering deck bars: anchor bottom-left over clean dark space
-            shell.set_halign(gtk4::Align::Start);
-            shell.set_valign(gtk4::Align::End);
-            shell.set_margin_bottom(64);
-            shell.set_margin_start(18);
-        }
-        24 => {
-            // Origami Paper left vertical rail: open beside the rail
-            shell.set_halign(gtk4::Align::Start);
+        DashPlacement::RightCenter => {
+            shell.set_halign(gtk4::Align::End);
             shell.set_valign(gtk4::Align::Center);
-            shell.set_margin_start(64);
-        }
-        23 | 26 => {
-            // Top Sonar / Biolum bars: open top-left over dark abyssal space
-            shell.set_halign(gtk4::Align::Start);
-            shell.set_valign(gtk4::Align::Start);
-            shell.set_margin_top(54);
-            shell.set_margin_start(18);
-        }
-        _ => {
-            shell.set_halign(gtk4::Align::Start);
-            shell.set_valign(gtk4::Align::Start);
-            shell.set_margin_top(54);
-            shell.set_margin_start(14);
+            shell.set_margin_end(right_gap);
         }
     }
 }
@@ -1754,5 +1809,37 @@ pub fn compose_dashboard(
             hit_regions.push(shell.clone().upcast());
             (shell, hit_regions, canvases)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_edge_matches_all_26_presets() {
+        for preset in 1..=26u8 {
+            let expected = match preset {
+                4 | 14 | 19 | 22 | 25 => BarEdge::Bottom,
+                11 | 24 => BarEdge::Left,
+                _ => BarEdge::Top,
+            };
+            assert_eq!(bar_edge_for_preset(preset), expected, "preset {preset}");
+        }
+    }
+
+    #[test]
+    fn placement_keeps_custom_silhouettes_apart() {
+        assert_eq!(placement_for(theme_meta(6), 17), DashPlacement::TopRight);
+        assert_eq!(placement_for(theme_meta(7), 8), DashPlacement::BottomLeft);
+        assert_eq!(placement_for(theme_meta(12), 15), DashPlacement::BottomRight);
+        assert_eq!(placement_for(theme_meta(20), 23), DashPlacement::RightCenter);
+        assert_eq!(placement_for(theme_meta(14), 4), DashPlacement::BottomCenter);
+        assert_eq!(placement_for(theme_meta(8), 13), DashPlacement::TopCenter);
+        assert_eq!(placement_for(theme_meta(21), 24), DashPlacement::LeftCenter);
+        assert_eq!(placement_for(theme_meta(1), 2), DashPlacement::TopLeft);
+        assert!(BAR_TOP_CLEARANCE > 68, "clearance must exceed max bar thickness");
+        assert!(BAR_BOTTOM_CLEARANCE > 68);
+        assert!(BAR_LEFT_CLEARANCE > 68);
     }
 }
