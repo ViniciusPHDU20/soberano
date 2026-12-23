@@ -1464,3 +1464,261 @@ pub fn draw_biolum_reef_canvas(cr: &cairo::Context, w: i32, h: i32, st: &LiveTel
     let tmp_s = st.temp_c.map(|t| format!("{t:.0}°C")).unwrap_or_else(|| "—".into());
     draw_mono(cr, 14.0, h - 12.0, &format!("PULSE {} bpm  ·  TEMP {}  ·  CPU {:02.0}%  ·  MEM {:.1}G", bio.bpm, tmp_s, st.cpu_pct, st.ram_used_g), fr, fg, fb, 0.84, 8.0, true);
 }
+
+/// Acrylic Studio Clean — caustic light sheet with live refracted telemetry.
+pub fn draw_acrylic_caustics_canvas(cr: &cairo::Context, w: i32, h: i32, st: &LiveTelemetry) {
+    let w = w as f64;
+    let h = h as f64;
+    let (ar, ag, ab) = st.accent_rgb;
+    let (fr, fg, fb) = st.fg_rgb;
+    let hi = (
+        ar * 0.42 + fr * 0.58,
+        ag * 0.42 + fg * 0.58,
+        ab * 0.42 + fb * 0.58,
+    );
+    let ram_f = (st.ram_used_g / st.ram_total_g.max(1.0)).clamp(0.0, 1.0);
+
+    let bg = cairo::LinearGradient::new(0.0, 0.0, w, h);
+    bg.add_color_stop_rgba(0.0, ar, ag, ab, 0.22);
+    bg.add_color_stop_rgba(0.48, ar, ag, ab, 0.05);
+    bg.add_color_stop_rgba(1.0, ar, ag, ab, 0.14);
+    let _ = cr.set_source(&bg);
+    cr.rectangle(0.0, 0.0, w, h);
+    let _ = cr.fill();
+
+    // Slanted acrylic bevel with a specular edge.
+    cr.set_source_rgba(hi.0, hi.1, hi.2, 0.10);
+    cr.move_to(w * 0.58, 0.0);
+    cr.line_to(w * 0.86, 0.0);
+    cr.line_to(w * 0.70, h);
+    cr.line_to(w * 0.42, h);
+    cr.close_path();
+    let _ = cr.fill();
+    cr.set_source_rgba(fr, fg, fb, 0.22);
+    cr.set_line_width(1.0);
+    cr.move_to(w * 0.86, 0.0);
+    cr.line_to(w * 0.70, h);
+    let _ = cr.stroke();
+
+    // Caustic ripples drifting with live load.
+    let drift = (st.cpu_pct * 0.013 + ram_f * 1.9).sin() * 0.8;
+    for layer in 0..4 {
+        let la = 0.10 + layer as f64 * 0.07;
+        cr.set_source_rgba(ar, ag, ab, la);
+        cr.set_line_width(1.0 + (3 - layer) as f64 * 0.35);
+        let steps = 44;
+        for i in 0..=steps {
+            let t = i as f64 / steps as f64;
+            let x = 10.0 + t * (w - 20.0);
+            let phase = t * PI * (2.2 + layer as f64 * 0.55) + drift + layer as f64 * 0.85;
+            let y = h * 0.46 + phase.sin() * (5.0 + layer as f64 * 2.2)
+                - (phase * 0.5).cos() * 2.0;
+            if i == 0 {
+                cr.move_to(x, y);
+            } else {
+                cr.line_to(x, y);
+            }
+        }
+        let _ = cr.stroke();
+    }
+
+    // Live CPU history as a soft refracted ribbon near the base.
+    let hist = &st.cpu_hist;
+    let n = hist.len();
+    let x0 = 12.0;
+    let x1 = w - 12.0;
+    let base_y = h - 22.0;
+    let span = (h * 0.26).max(8.0);
+    let mut first = true;
+    for (i, val) in hist.iter().enumerate() {
+        let t = i as f64 / (n - 1) as f64;
+        let x = x0 + t * (x1 - x0);
+        let y = base_y - (val.clamp(0.0, 100.0) / 100.0) * span;
+        if first {
+            cr.move_to(x, y);
+            first = false;
+        } else {
+            cr.line_to(x, y);
+        }
+    }
+    cr.line_to(x1, base_y);
+    cr.line_to(x0, base_y);
+    cr.close_path();
+    let fill = cairo::LinearGradient::new(0.0, base_y - span, 0.0, base_y);
+    fill.add_color_stop_rgba(0.0, ar, ag, ab, 0.22);
+    fill.add_color_stop_rgba(1.0, ar, ag, ab, 0.0);
+    let _ = cr.set_source(&fill);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(ar, ag, ab, 0.78);
+    cr.set_line_width(1.2);
+    let _ = cr.stroke();
+
+    // Refraction hotspots.
+    let glow = 0.5 + 0.5 * (drift * 2.0 + st.cpu_pct * 0.07).sin();
+    for (gx, gy, gr) in [(0.20, 0.30, 7.0), (0.74, 0.24, 5.0), (0.88, 0.54, 4.0)] {
+        let g = cairo::RadialGradient::new(
+            w * gx,
+            h * gy,
+            0.0,
+            w * gx,
+            h * gy,
+            gr * (0.7 + glow * 0.5),
+        );
+        g.add_color_stop_rgba(0.0, hi.0, hi.1, hi.2, 0.42);
+        g.add_color_stop_rgba(1.0, hi.0, hi.1, hi.2, 0.0);
+        let _ = cr.set_source(&g);
+        cr.arc(w * gx, h * gy, gr, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
+
+    draw_mono(
+        cr,
+        12.0,
+        18.0,
+        "ACRYLIC // CÁUSTICAS",
+        hi.0,
+        hi.1,
+        hi.2,
+        0.94,
+        8.6,
+        true,
+    );
+    draw_mono(
+        cr,
+        12.0,
+        h - 8.0,
+        &format!(
+            "LUZ {:.0}%  ·  CPU {:02.0}%  ·  RAM {:.1}G",
+            38.0 + glow * 52.0,
+            st.cpu_pct,
+            st.ram_used_g
+        ),
+        fr,
+        fg,
+        fb,
+        0.84,
+        8.0,
+        true,
+    );
+}
+
+/// Acrylic Studio Clean — three faceted glass prisms (CPU / RAM / TMP) plus uptime.
+pub fn draw_acrylic_prisms_canvas(cr: &cairo::Context, w: i32, h: i32, st: &LiveTelemetry) {
+    let w = w as f64;
+    let h = h as f64;
+    let (ar, ag, ab) = st.accent_rgb;
+    let (fr, fg, fb) = st.fg_rgb;
+    let hi = (
+        ar * 0.42 + fr * 0.58,
+        ag * 0.42 + fg * 0.58,
+        ab * 0.42 + fb * 0.58,
+    );
+    let ram_f = (st.ram_used_g / st.ram_total_g.max(1.0)).clamp(0.0, 1.0);
+    let tmp_f = ((st.temp_c.unwrap_or(45.0) - 25.0) / 70.0).clamp(0.0, 1.0);
+
+    let bg = cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
+    bg.add_color_stop_rgba(0.0, ar, ag, ab, 0.10);
+    bg.add_color_stop_rgba(1.0, ar, ag, ab, 0.02);
+    let _ = cr.set_source(&bg);
+    cr.rectangle(0.0, 0.0, w, h);
+    let _ = cr.fill();
+
+    draw_mono(
+        cr,
+        6.0,
+        12.0,
+        &format!("UPTIME {}", st.uptime),
+        hi.0,
+        hi.1,
+        hi.2,
+        0.86,
+        7.8,
+        true,
+    );
+
+    let base_y = h - 30.0;
+    let max_h = (h - 72.0).max(22.0);
+    let pw = 34.0;
+    let gap = 17.0;
+    let total = pw * 3.0 + gap * 2.0;
+    let lx = (w - total) / 2.0;
+    let items: [(&str, f64, String); 3] = [
+        ("CPU", st.cpu_pct / 100.0, format!("{:.0}%", st.cpu_pct)),
+        ("RAM", ram_f, format!("{:.1}G", st.ram_used_g)),
+        (
+            "TMP",
+            tmp_f,
+            st.temp_c
+                .map(|c| format!("{c:.0}°"))
+                .unwrap_or_else(|| "—".into()),
+        ),
+    ];
+
+    for (idx, (lbl, frac, val)) in items.iter().enumerate() {
+        let x = lx + idx as f64 * (pw + gap);
+        let f = frac.clamp(0.0, 1.0);
+
+        // Ghost glass blade.
+        cr.set_source_rgba(fr, fg, fb, 0.07);
+        cr.move_to(x, base_y);
+        cr.line_to(x, base_y - max_h);
+        cr.line_to(x + pw, base_y - max_h - 8.0);
+        cr.line_to(x + pw, base_y);
+        cr.close_path();
+        let _ = cr.fill();
+        cr.set_source_rgba(fr, fg, fb, 0.24);
+        cr.set_line_width(1.0);
+        cr.move_to(x, base_y);
+        cr.line_to(x, base_y - max_h);
+        cr.line_to(x + pw, base_y - max_h - 8.0);
+        cr.line_to(x + pw, base_y);
+        cr.close_path();
+        let _ = cr.stroke();
+
+        // Faceted accent fill.
+        let top_y = base_y - (max_h * f).max(3.0);
+        let top_facet = ((top_y - base_y) / max_h * 8.0).max(0.0);
+        let fill = cairo::LinearGradient::new(0.0, top_y - top_facet, 0.0, base_y);
+        fill.add_color_stop_rgba(0.0, ar, ag, ab, 0.66);
+        fill.add_color_stop_rgba(1.0, ar, ag, ab, 0.14);
+        let _ = cr.set_source(&fill);
+        cr.move_to(x, base_y);
+        cr.line_to(x, top_y);
+        cr.line_to(x + pw, top_y - top_facet);
+        cr.line_to(x + pw, base_y);
+        cr.close_path();
+        let _ = cr.fill();
+
+        // Specular glint + internal level lines.
+        cr.set_source_rgba(hi.0, hi.1, hi.2, 0.28);
+        cr.set_line_width(1.4);
+        cr.move_to(x + 6.0, base_y - 2.0);
+        cr.line_to(x + 6.0, top_y + 2.0);
+        let _ = cr.stroke();
+        cr.set_source_rgba(fr, fg, fb, 0.09);
+        cr.set_line_width(0.7);
+        for step in 1..4 {
+            let ly = base_y - max_h * step as f64 / 4.0;
+            cr.move_to(x + 1.0, ly);
+            cr.line_to(x + pw - 1.0, ly);
+        }
+        let _ = cr.stroke();
+
+        // Value above the blade, label below the base.
+        draw_mono(cr, x + 2.0, top_y.min(base_y - max_h - 12.0) - 4.0, val, hi.0, hi.1, hi.2, 0.95, 9.0, true);
+        draw_mono(cr, x + 3.0, base_y + 13.0, lbl, fr, fg, fb, 0.62, 8.2, false);
+    }
+
+    // Reflection line where the blades touch the shelf.
+    let refl = cairo::LinearGradient::new(0.0, base_y, 0.0, base_y + 14.0);
+    refl.add_color_stop_rgba(0.0, ar, ag, ab, 0.16);
+    refl.add_color_stop_rgba(1.0, ar, ag, ab, 0.0);
+    let _ = cr.set_source(&refl);
+    cr.rectangle(lx - 6.0, base_y, total + 12.0, 14.0);
+    let _ = cr.fill();
+    cr.set_source_rgba(hi.0, hi.1, hi.2, 0.30);
+    cr.set_line_width(0.9);
+    cr.move_to(lx - 6.0, base_y);
+    cr.line_to(lx + total + 6.0, base_y);
+    let _ = cr.stroke();
+}

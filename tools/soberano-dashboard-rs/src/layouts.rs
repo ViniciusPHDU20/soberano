@@ -4,9 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::cairo_art::{
-    draw_aurora_spectrum_canvas, draw_baphomet_altar_canvas, draw_biolum_reef_canvas,
-    draw_blueprint_cad_canvas, draw_contour_canvas, draw_corona_orbital_canvas,
-    draw_cyber_deck_canvas, draw_horology_astrolabe_canvas, draw_origami_tessellation_canvas,
+    draw_acrylic_caustics_canvas, draw_acrylic_prisms_canvas, draw_aurora_spectrum_canvas,
+    draw_baphomet_altar_canvas, draw_biolum_reef_canvas, draw_blueprint_cad_canvas,
+    draw_contour_canvas, draw_corona_orbital_canvas, draw_cyber_deck_canvas,
+    draw_horology_astrolabe_canvas, draw_origami_tessellation_canvas,
     draw_portal_fluid_tube_canvas, draw_radar_ppi_canvas, draw_retro_sparkline_canvas,
     draw_rings_trio_canvas, draw_sakura_canopy_canvas, draw_swiss_poster_pillar,
     draw_tape_deck_vu_canvas, draw_zen_hanko_canvas,
@@ -39,10 +40,12 @@ pub enum DashArchetype {
     OrigamiStudio,
     TapeDeck,
     BioSanctuary,
+    AcrylicAtrium,
 }
 
 #[derive(Clone, Copy)]
 pub struct ThemeMeta {
+    #[allow(dead_code)]
     pub id: u8,
     pub name: &'static str,
     pub subtitle: &'static str,
@@ -220,6 +223,22 @@ pub fn theme_meta(id: u8) -> ThemeMeta {
             icon_file: "cm-beastie-symbolic.svg",
             archetype: DashArchetype::NordicFjord,
         },
+    }
+}
+
+/// Resolves a dashboard-specific visual profile declared by the active external
+/// theme (`[dashboard] profile = "..."`). Anything unknown or absent falls back
+/// to the base theme's historical archetype, keeping old packages untouched.
+pub fn resolve_theme_meta(theme_id: u8, profile: Option<&str>) -> ThemeMeta {
+    match profile {
+        Some("acrylic-atrium") => ThemeMeta {
+            id: theme_id,
+            name: "Acrylic Studio Clean",
+            subtitle: "ATRIUM // VIDRO & LUZ",
+            icon_file: "cm-theme-stealth-symbolic.svg",
+            archetype: DashArchetype::AcrylicAtrium,
+        },
+        _ => theme_meta(theme_id),
     }
 }
 
@@ -512,10 +531,22 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
             "'Noto Sans', 'JetBrainsMono Nerd Font', sans-serif",
             "none",
         ),
+        DashArchetype::AcrylicAtrium => (
+            "alpha(@window_bg_color, 0.97)",
+            "alpha(@accent_color, 0.42)",
+            1,
+            22,
+            "alpha(@card_bg_color, 0.34)",
+            "alpha(@window_fg_color, 0.10)",
+            14,
+            14,
+            "'Noto Sans', 'JetBrainsMono Nerd Font', sans-serif",
+            "none",
+        ),
     };
 
-    let extra_css = match meta.id {
-        2 => "
+    let extra_css = match meta.archetype {
+        DashArchetype::CyberDeck => "
         .dash-shell {
             background-image: repeating-linear-gradient(-45deg, alpha(@accent_color, 0.045) 0px, alpha(@accent_color, 0.045) 4px, transparent 4px, transparent 10px);
             border-top: 3px solid @accent_color;
@@ -524,7 +555,7 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
         }
         .dash-card { border-left: 3px solid alpha(@accent_color, 0.85); }
         ",
-        4 => "
+        DashArchetype::ZenShoji => "
         .dash-shell {
             border-left: 3px solid alpha(@accent_color, 0.85);
             outline: 1px solid alpha(@window_fg_color, 0.12);
@@ -536,7 +567,7 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
             color: @accent_fg_color;
         }
         ",
-        6 => "
+        DashArchetype::CoronaOrbital => "
         .dash-shell {
             background-image: linear-gradient(180deg, alpha(@accent_color, 0.14) 0%, transparent 40%);
             border-top: 3px solid @accent_color;
@@ -548,14 +579,14 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
             color: @accent_fg_color;
         }
         ",
-        7 => "
+        DashArchetype::AudioConsole => "
         .dash-shell {
             background-image: linear-gradient(120deg, alpha(@accent_color, 0.12) 0%, transparent 50%, alpha(@accent_color, 0.08) 100%);
             border-top: 2px solid @accent_color;
             box-shadow: 0 22px 54px rgba(0, 0, 0, 0.60), inset 0 1px 0 rgba(255, 255, 255, 0.20);
         }
         ",
-        8 => "
+        DashArchetype::SakuraPavilion => "
         .dash-shell {
             border-top: none;
             border-top-left-radius: 0px;
@@ -565,13 +596,13 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
             box-shadow: 0 20px 48px rgba(0, 0, 0, 0.58);
         }
         ",
-        9 => "
+        DashArchetype::FrostCluster => "
         .dash-island {
             background-image: linear-gradient(180deg, alpha(@accent_color, 0.14) 0%, transparent 38%);
             box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.45);
         }
         ",
-        10 => "
+        DashArchetype::RogArmory => "
         .dash-shell {
             background-image: repeating-linear-gradient(-55deg, alpha(@accent_color, 0.05) 0px, alpha(@accent_color, 0.05) 6px, transparent 6px, transparent 14px);
             border-top: 3px solid @accent_color;
@@ -579,7 +610,7 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
         }
         .dash-card { border-left: 3px solid @accent_color; }
         ",
-        11 => "
+        DashArchetype::SwissPoster => "
         .dash-shell { padding: 0px; }
         .dash-card { border-left: 3px solid @accent_color; }
         .dash-theme-pill {
@@ -588,7 +619,7 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
             border-radius: 0px;
         }
         ",
-        12 => "
+        DashArchetype::RetroTui => "
         .dash-shell {
             background-image: repeating-linear-gradient(180deg, rgba(0, 0, 0, 0.18) 0px, rgba(0, 0, 0, 0.18) 1px, transparent 1px, transparent 3px);
             outline: 1px solid alpha(@accent_color, 0.36);
@@ -596,28 +627,28 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
         }
         .dash-card { border-style: dashed; }
         ",
-        13 => "
+        DashArchetype::ArchipelagoCluster => "
         .dash-island {
             box-shadow: 0 16px 38px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.18);
         }
         ",
-        14 | 3 => "
+        DashArchetype::MacosControlCenter | DashArchetype::VelvetLounge => "
         .dash-shell {
             background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, transparent 30%);
             box-shadow: 0 22px 52px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.26);
         }
         ",
-        15 => "
+        DashArchetype::StealthRibbon => "
         .dash-shell { border-top: 2px solid alpha(@accent_color, 0.62); }
         ",
-        16 => "
+        DashArchetype::BlueprintCAD => "
         .dash-shell {
             outline: 1px solid alpha(@accent_color, 0.34);
             outline-offset: -6px;
         }
         .dash-header { border-bottom-style: dashed; }
         ",
-        17 => "
+        DashArchetype::PortalLab => "
         .dash-shell {
             background-image: radial-gradient(circle at 14% 18%, alpha(@accent_color, 0.16), transparent 54%);
             border-bottom: 3px solid @accent_color;
@@ -626,7 +657,7 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
         }
         .dash-card { border-left: 2px solid alpha(@accent_color, 0.72); }
         ",
-        18 => "
+        DashArchetype::OccultSanctum => "
         .dash-shell {
             background-image: radial-gradient(circle at 15% 18%, alpha(@accent_color, 0.18), transparent 56%);
             border-bottom: 3px solid @accent_color;
@@ -640,7 +671,7 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
         }
         .dash-card { border-left: 2px solid alpha(@accent_color, 0.65); }
         ",
-        19 => "
+        DashArchetype::HorologyBench => "
         .dash-shell {
             background-image: radial-gradient(circle at 18% 22%, alpha(@accent_color, 0.16), transparent 58%);
             border-top: 3px solid @accent_color;
@@ -649,7 +680,7 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
         }
         .dash-card { border-top: 2px solid alpha(@accent_color, 0.45); }
         ",
-        20 => "
+        DashArchetype::RadarConsole => "
         .dash-shell {
             background-image: repeating-linear-gradient(0deg, alpha(@accent_color, 0.04) 0px, alpha(@accent_color, 0.04) 1px, transparent 1px, transparent 6px);
             border-top: 3px solid @accent_color;
@@ -658,7 +689,7 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
         }
         .dash-card { border-left: 3px solid alpha(@accent_color, 0.80); }
         ",
-        21 => "
+        DashArchetype::OrigamiStudio => "
         .dash-shell {
             background-image: linear-gradient(135deg, alpha(@accent_color, 0.14) 0%, transparent 44%);
             border-left: 4px solid @accent_color;
@@ -667,7 +698,7 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
         }
         .dash-card { border-bottom: 2px solid alpha(@accent_color, 0.52); }
         ",
-        22 => "
+        DashArchetype::TapeDeck => "
         .dash-shell {
             background-image: linear-gradient(180deg, alpha(@accent_color, 0.14) 0%, transparent 32%, alpha(@accent_color, 0.08) 100%);
             border-top: 3px solid @accent_color;
@@ -675,13 +706,53 @@ pub fn build_css(meta: ThemeMeta, colors_css: &str) -> String {
         }
         .dash-card { border-top: 1px solid alpha(@window_fg_color, 0.18); }
         ",
-        23 => "
+        DashArchetype::BioSanctuary => "
         .dash-shell {
             background-image: radial-gradient(circle at 80% 18%, alpha(@accent_color, 0.22), transparent 58%);
             box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62), inset 0 1px 0 alpha(@accent_color, 0.32);
         }
         .dash-card {
             background-image: linear-gradient(155deg, alpha(@accent_color, 0.10), transparent 72%);
+        }
+        ",
+        DashArchetype::AcrylicAtrium => "
+        .dash-island {
+            background-image: linear-gradient(155deg, alpha(@accent_color, 0.16) 0%, transparent 42%, alpha(@accent_color, 0.10) 100%);
+            border-top-color: alpha(@window_fg_color, 0.30);
+            box-shadow: 0 20px 46px rgba(0, 0, 0, 0.48), inset 0 1px 0 alpha(white, 0.28);
+        }
+        .acrylic-isle-a {
+            border-top-left-radius: 28px;
+            border-top-right-radius: 10px;
+            border-bottom-left-radius: 10px;
+            border-bottom-right-radius: 28px;
+        }
+        .acrylic-isle-b {
+            border-top-left-radius: 10px;
+            border-top-right-radius: 28px;
+            border-bottom-left-radius: 28px;
+            border-bottom-right-radius: 10px;
+            background-image: linear-gradient(200deg, alpha(@accent_color, 0.15) 0%, transparent 56%);
+        }
+        .acrylic-isle-c {
+            border-top-left-radius: 28px;
+            border-top-right-radius: 28px;
+            border-bottom-left-radius: 10px;
+            border-bottom-right-radius: 10px;
+            background-image: linear-gradient(20deg, alpha(@accent_color, 0.13) 0%, transparent 62%);
+        }
+        .dash-island .dash-card {
+            background-color: alpha(@window_bg_color, 0.32);
+            border-color: alpha(@window_fg_color, 0.10);
+            border-radius: 14px;
+        }
+        .dash-theme-pill {
+            background-color: @accent_color;
+            border-color: transparent;
+            color: @accent_fg_color;
+        }
+        .dash-emblem-wrap {
+            border-radius: 16px;
         }
         ",
         _ => "",
@@ -1809,6 +1880,70 @@ pub fn compose_dashboard(
             hit_regions.push(shell.clone().upcast());
             (shell, hit_regions, canvases)
         }
+        DashArchetype::AcrylicAtrium => {
+            // Acrylic Studio Clean — tríptico Atrium: three staggered glass islands.
+            // Identity lives on the left, commands in the middle, prisms + power on
+            // the right, so it never repeats the Frost/Archipelago two-column grid.
+            let shell = GtkBox::new(Orientation::Horizontal, 12);
+            shell.add_css_class("dash-shell-transparent");
+            shell.set_size_request(786, -1);
+
+            let isle_a = GtkBox::new(Orientation::Vertical, 9);
+            isle_a.add_css_class("dash-island");
+            isle_a.add_css_class("acrylic-isle-a");
+            isle_a.set_size_request(304, -1);
+            isle_a.append(&build_header_row(meta.name, meta.subtitle, ctrl));
+
+            let caustics = make_canvas(276, 88, telemetry, draw_acrylic_caustics_canvas);
+            canvases.push(caustics.clone());
+            isle_a.append(&caustics);
+            isle_a.append(&build_av_card(ctrl, true));
+
+            let isle_b = GtkBox::new(Orientation::Vertical, 8);
+            isle_b.add_css_class("dash-island");
+            isle_b.add_css_class("acrylic-isle-b");
+            isle_b.set_size_request(258, -1);
+            isle_b.set_valign(gtk4::Align::Start);
+            isle_b.set_margin_top(18);
+            isle_b.append(&make_section(
+                "ATALHOS // ESTÚDIO",
+                &attach_grid(&ctrl.launchers, 2),
+            ));
+            isle_b.append(&make_section(
+                "MODOS // VIDRO",
+                &attach_grid(&ctrl.toggles, 2),
+            ));
+
+            let isle_c = GtkBox::new(Orientation::Vertical, 8);
+            isle_c.add_css_class("dash-island");
+            isle_c.add_css_class("acrylic-isle-c");
+            isle_c.set_size_request(212, -1);
+            isle_c.set_valign(gtk4::Align::Start);
+            isle_c.set_margin_top(8);
+
+            let tel_lbl = Label::new(Some("TELEMETRIA // PRISMAS"));
+            tel_lbl.add_css_class("dash-sec-label");
+            tel_lbl.set_halign(gtk4::Align::Start);
+            isle_c.append(&tel_lbl);
+
+            let prisms = make_canvas(184, 148, telemetry, draw_acrylic_prisms_canvas);
+            canvases.push(prisms.clone());
+            isle_c.append(&prisms);
+
+            let pwr_lbl = Label::new(Some("ENERGIA // SESSÃO"));
+            pwr_lbl.add_css_class("dash-sec-label");
+            pwr_lbl.set_halign(gtk4::Align::Start);
+            isle_c.append(&pwr_lbl);
+            isle_c.append(&attach_grid(&ctrl.power_btns, 2));
+
+            shell.append(&isle_a);
+            shell.append(&isle_b);
+            shell.append(&isle_c);
+            hit_regions.push(isle_a.clone().upcast());
+            hit_regions.push(isle_b.clone().upcast());
+            hit_regions.push(isle_c.clone().upcast());
+            (shell, hit_regions, canvases)
+        }
     }
 }
 
@@ -1841,5 +1976,21 @@ mod tests {
         assert!(BAR_TOP_CLEARANCE > 68, "clearance must exceed max bar thickness");
         assert!(BAR_BOTTOM_CLEARANCE > 68);
         assert!(BAR_LEFT_CLEARANCE > 68);
+    }
+
+    #[test]
+    fn acrylic_profile_overrides_only_when_declared() {
+        let base = resolve_theme_meta(15, None);
+        assert_eq!(base.name, "Stealth Dark");
+        assert!(matches!(base.archetype, DashArchetype::StealthRibbon));
+
+        let unknown = resolve_theme_meta(15, Some("unknown-profile"));
+        assert_eq!(unknown.name, "Stealth Dark");
+        assert!(matches!(unknown.archetype, DashArchetype::StealthRibbon));
+
+        let acrylic = resolve_theme_meta(15, Some("acrylic-atrium"));
+        assert_eq!(acrylic.name, "Acrylic Studio Clean");
+        assert!(matches!(acrylic.archetype, DashArchetype::AcrylicAtrium));
+        assert_eq!(placement_for(acrylic, 1), DashPlacement::TopLeft);
     }
 }

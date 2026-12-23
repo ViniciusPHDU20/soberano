@@ -107,6 +107,60 @@ pub fn read_active_preset_id() -> u8 {
         .unwrap_or(2)
 }
 
+/// External themes may declare `[dashboard] profile = "<slug>"` in their own
+/// manifest. Unknown/absent profiles keep the historical base-theme archetype.
+fn parse_dashboard_profile(raw: &str) -> Option<String> {
+    let mut section = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed[1..trimmed.len() - 1].trim().to_string();
+            continue;
+        }
+        if section != "dashboard" {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "profile" {
+            let profile = value
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+            if !profile.is_empty() {
+                return Some(profile.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn read_active_dashboard_profile() -> Option<String> {
+    let slug = fs::read_to_string(cache_dir().join("soberano_active_ext_theme.txt"))
+        .ok()?
+        .trim()
+        .to_string();
+    if slug.is_empty() || slug.contains('/') || slug.contains("..") {
+        return None;
+    }
+    let data = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(&home_dir()).join(".local/share"));
+    let manifest = data
+        .join("soberano/themes")
+        .join(&slug)
+        .join("theme.toml");
+    let raw = fs::read_to_string(manifest).ok()?;
+    parse_dashboard_profile(&raw)
+}
+
 pub fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
     let s = hex.trim().trim_start_matches('#');
     if s.len() < 6 {
@@ -633,4 +687,32 @@ pub fn start_aurora_spectrum_reader(
         let _ = child.kill();
         let _ = child.wait();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dashboard_profile_reads_only_dashboard_section() {
+        let manifest = r#"
+slug = "demo"
+name = "Demo"
+[dashboard]
+profile = "acrylic-atrium"
+[dark]
+profile = "ignored"
+"#;
+        assert_eq!(
+            parse_dashboard_profile(manifest).as_deref(),
+            Some("acrylic-atrium")
+        );
+        assert_eq!(parse_dashboard_profile("[ui]\nprofile = \"nope\"\n"), None);
+        assert_eq!(parse_dashboard_profile("name = \"root\"\n"), None);
+        assert_eq!(
+            parse_dashboard_profile("[dashboard]\nprofile = \"quoted-profile\" # note\n")
+                .as_deref(),
+            Some("quoted-profile")
+        );
+    }
 }

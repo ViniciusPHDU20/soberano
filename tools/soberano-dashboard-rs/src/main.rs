@@ -22,11 +22,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use layouts::{anchor_shell, build_css, compose_dashboard, theme_meta, DashArchetype};
+use layouts::{anchor_shell, build_css, compose_dashboard, resolve_theme_meta, DashArchetype};
 use metrics::{
-    load_matugen_colors, read_active_preset_id, read_active_theme_id, read_cpu_pair,
-    read_ram_gib, read_temp_c, read_uptime, refresh_hypr_snapshot, socket_path,
-    start_aurora_spectrum_reader, LiveTelemetry, BANDS_LEN,
+    load_matugen_colors, read_active_dashboard_profile, read_active_preset_id,
+    read_active_theme_id, read_cpu_pair, read_ram_gib, read_temp_c, read_uptime,
+    refresh_hypr_snapshot, socket_path, start_aurora_spectrum_reader, LiveTelemetry, BANDS_LEN,
 };
 use widgets::{build_controls, LaunchCtx};
 
@@ -35,7 +35,8 @@ const APP_ID: &str = "org.soberano.dashboard";
 fn build_ui(app: &Application, sock_path: PathBuf) {
     let theme_id = read_active_theme_id();
     let preset_id = read_active_preset_id();
-    let meta = theme_meta(theme_id);
+    let dashboard_profile = read_active_dashboard_profile();
+    let meta = resolve_theme_meta(theme_id, dashboard_profile.as_deref());
     let (colors_css, accent_hex, accent_rgb, fg_rgb) = load_matugen_colors();
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(!metrics::palette_is_light(&colors_css));
