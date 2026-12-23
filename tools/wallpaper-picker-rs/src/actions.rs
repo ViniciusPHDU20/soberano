@@ -2020,7 +2020,7 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
             "-m",
             mode_flag,
             "--prefer",
-            "saturation",
+            MATUGEN_PREFER,
             "--contrast",
             &contrast,
             "-j",
@@ -2359,6 +2359,12 @@ pub(crate) fn is_matugen_black_fallback(json_out: &str) -> bool {
     primary.eq_ignore_ascii_case("#00daf1") && surface.eq_ignore_ascii_case("#091517")
 }
 
+/// Matugen 4.x only accepts `--prefer` values `darkness | lightness | saturation |
+/// less-saturation | value | closest-to-fallback`. An unsupported token (the former
+/// `dominant`) makes matugen exit before rendering templates or JSON, leaving the
+/// bar/GTK/HUD stuck on the previous palette for live Wallpaper Engine scenes.
+const MATUGEN_PREFER: &str = "saturation";
+
 fn matugen_mode_flag(cache: &Path) -> &'static str {
     let is_light = fs::read_to_string(cache.join("soberano_matugen_light.txt"))
         .ok()
@@ -2380,7 +2386,7 @@ fn matugen_would_fallback_black(img: &Path, scheme_arg: &str, contrast: &str, mo
             "-m",
             mode_flag,
             "--prefer",
-            "dominant",
+            MATUGEN_PREFER,
             "--contrast",
             contrast,
             "--dry-run",
@@ -2759,7 +2765,7 @@ pub fn sync_live_palette_async(
             "-m",
             mode_flag,
             "--prefer",
-            "dominant",
+            MATUGEN_PREFER,
             "--contrast",
             &contrast,
             "-j",
@@ -3632,6 +3638,20 @@ Sink Input #219
         assert!(off.contains("[wallpaper]\nengine-enabled = false\ntransition-fps = 144\n"));
         let on = replace_wayle_engine_enabled_toml(&off, true);
         assert!(on.contains("[wallpaper]\nengine-enabled = true\ntransition-fps = 144\n"));
+    }
+
+    #[test]
+    fn matugen_prefer_mode_is_supported_by_current_cli() {
+        // Regression: "dominant" is rejected by matugen 4.x and silently broke live palette sync.
+        assert!(matches!(
+            MATUGEN_PREFER,
+            "darkness"
+                | "lightness"
+                | "saturation"
+                | "less-saturation"
+                | "value"
+                | "closest-to-fallback"
+        ));
     }
 
     #[test]
