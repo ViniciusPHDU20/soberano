@@ -70,38 +70,44 @@ if shader.endswith(".glsl"):
     first_line = next((l.strip() for l in sh_path.read_text(encoding="utf-8").splitlines() if l.strip()), "")
     assert first_line == "#version 300 es", f"shader deve iniciar com #version 300 es (encontrado: {first_line!r})"
 
-# Optional `[dark]` variant (light/dark dual-polarity themes)
-dark_preview = ""
-m_dark = re.search(r'(?ms)^[ \t]*\[dark\][ \t]*\n(.*?)(?=^[ \t]*\[|\Z)', raw)
-if m_dark:
-    dark_body = m_dark.group(1)
-    def get_dark(key):
-        m = re.search(rf'(?m)^\s*{re.escape(key)}\s*=\s*"([^"]*)"', dark_body)
+# Optional `[dark]` / `[light]` variants (dual-polarity themes)
+def parse_variant(section_name):
+    preview_out = ""
+    m_var = re.search(rf'(?ms)^[ \t]*\[{section_name}\][ \t]*\n(.*?)(?=^[ \t]*\[|\Z)', raw)
+    if not m_var:
+        return preview_out
+    body = m_var.group(1)
+    def get_var(key):
+        m = re.search(rf'(?m)^\s*{re.escape(key)}\s*=\s*"([^"]*)"', body)
         return m.group(1).strip() if m else ""
-    d_wp = get_dark("wallpaper")
-    assert d_wp, "[dark] requer wallpaper"
-    assert re.fullmatch(r'[A-Za-z0-9._/-]+', d_wp) and not d_wp.startswith('/') and '..' not in d_wp.split('/'), f"dark wallpaper inseguro: {d_wp}"
-    assert (src_dir / d_wp).is_file(), f"wallpaper escuro ausente: {d_wp}"
-    d_prev = get_dark("preview")
-    if d_prev:
-        assert re.fullmatch(r'[A-Za-z0-9._/-]+', d_prev) and '..' not in d_prev.split('/'), f"preview escuro inseguro: {d_prev}"
-        assert (src_dir / d_prev).is_file(), f"preview escuro ausente: {d_prev}"
-        dark_preview = d_prev
-    d_sh = get_dark("shader")
-    if d_sh:
-        assert d_sh.endswith(".glsl") and '..' not in d_sh.split('/'), f"shader escuro inválido: {d_sh}"
-        d_path = src_dir / d_sh
-        assert d_path.is_file(), f"shader escuro ausente: {d_sh}"
-        d_first = next((l.strip() for l in d_path.read_text(encoding="utf-8").splitlines() if l.strip()), "")
-        assert d_first == "#version 300 es", f"shader escuro deve iniciar com #version 300 es (encontrado: {d_first!r})"
-    d_ico = get_dark("icon_theme")
-    if d_ico:
-        assert re.fullmatch(r'[A-Za-z0-9._ -]{1,64}', d_ico), f"icon_theme escuro inválido: {d_ico}"
+    v_wp = get_var("wallpaper")
+    assert v_wp, f"[{section_name}] requer wallpaper"
+    assert re.fullmatch(r'[A-Za-z0-9._/-]+', v_wp) and not v_wp.startswith('/') and '..' not in v_wp.split('/'), f"{section_name} wallpaper inseguro: {v_wp}"
+    assert (src_dir / v_wp).is_file(), f"wallpaper {section_name} ausente: {v_wp}"
+    v_prev = get_var("preview")
+    if v_prev:
+        assert re.fullmatch(r'[A-Za-z0-9._/-]+', v_prev) and '..' not in v_prev.split('/'), f"preview {section_name} inseguro: {v_prev}"
+        assert (src_dir / v_prev).is_file(), f"preview {section_name} ausente: {v_prev}"
+        preview_out = v_prev
+    v_sh = get_var("shader")
+    if v_sh:
+        assert v_sh.endswith(".glsl") and '..' not in v_sh.split('/'), f"shader {section_name} inválido: {v_sh}"
+        v_path = src_dir / v_sh
+        assert v_path.is_file(), f"shader {section_name} ausente: {v_sh}"
+        v_first = next((l.strip() for l in v_path.read_text(encoding="utf-8").splitlines() if l.strip()), "")
+        assert v_first == "#version 300 es", f"shader {section_name} deve iniciar com #version 300 es (encontrado: {v_first!r})"
+    v_ico = get_var("icon_theme")
+    if v_ico:
+        assert re.fullmatch(r'[A-Za-z0-9._ -]{1,64}', v_ico), f"icon_theme {section_name} inválido: {v_ico}"
+    return preview_out
+
+dark_preview = parse_variant("dark")
+light_preview = parse_variant("light")
 
 for k, v in [
     ("SLUG", slug), ("NAME", name), ("TAGLINE", tagline), ("AUTHOR", author),
     ("VERSION", version), ("WALLPAPER", wallpaper), ("PREVIEW", preview),
-    ("TAGS_CSV", ",".join(tags)), ("DARK_PREVIEW", dark_preview),
+    ("TAGS_CSV", ",".join(tags)), ("DARK_PREVIEW", dark_preview), ("LIGHT_PREVIEW", light_preview),
 ]:
     print(f"{k}={shlex.quote(v)}")
 PY
@@ -119,9 +125,12 @@ else
     cp -f "$SRC_DIR/$WALLPAPER" "$PREVIEW_DST"
 fi
 
-# Optional dark variant preview in the catalog previews/ folder (backward-compatible asset)
+# Optional dark/light variant previews in the catalog previews/ folder (backward-compatible assets)
 if [ -n "$DARK_PREVIEW" ] && [ -f "$SRC_DIR/$DARK_PREVIEW" ]; then
     cp -f "$SRC_DIR/$DARK_PREVIEW" "$OUT_DIR/previews/${SLUG}-dark.webp"
+fi
+if [ -n "$LIGHT_PREVIEW" ] && [ -f "$SRC_DIR/$LIGHT_PREVIEW" ]; then
+    cp -f "$SRC_DIR/$LIGHT_PREVIEW" "$OUT_DIR/previews/${SLUG}-light.webp"
 fi
 
 ARCHIVE_PATH="$OUT_DIR/packages/${SLUG}.tar.zst"

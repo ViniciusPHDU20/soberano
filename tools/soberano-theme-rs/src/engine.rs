@@ -12,10 +12,7 @@ use std::time::Duration;
 use crate::specs::{
     resolve_preset, HudCompanion, PresetSpec, ThemeSpec, BAR_DEFAULTS, PRESETS,
 };
-use crate::store::{
-    active_variant_dark, clear_active_variant, write_active_variant, ExternalTheme,
-    ACTIVE_VARIANT_FILE,
-};
+use crate::store::{write_active_variant, ExternalTheme, ACTIVE_VARIANT_FILE};
 use crate::toml_edit::{replace_bar_layout, update_kitty_opacity, update_toml_table, upsert_ini_key};
 
 pub fn home_dir() -> PathBuf {
@@ -1403,20 +1400,86 @@ fn import_store_svg_emblem(slug: &str, svg_path: &Path) -> Option<String> {
 /// suggested shader, but activation is opt-in via `soberano-theme-rs shader <nome>`.
 pub const DEFAULT_THEME_SHADER: &str = "off";
 
-pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
+/// Maps a dark icon theme to its light counterpart (`Tela-red-dark` →
+/// `Tela-red-light`, `Fluent-dark` → `Fluent-light`, `Papirus-Dark` →
+/// `Papirus-Light`, `breeze-dark` → `breeze`).
+fn light_variant_icon_theme(icon: &str) -> String {
+    if icon.eq_ignore_ascii_case("Papirus-Dark") {
+        return "Papirus-Light".to_string();
+    }
+    if icon.eq_ignore_ascii_case("Adwaita-dark") {
+        return "Adwaita".to_string();
+    }
+    let lower = icon.to_ascii_lowercase();
+    if let Some(base) = lower.strip_suffix("-dark") {
+        if base == "breeze" {
+            return "breeze".to_string();
+        }
+        let suffix_len = "-dark".len();
+        return format!("{}-light", &icon[..icon.len() - suffix_len]);
+    }
+    icon.to_string()
+}
+
+/// Official themes are dark-first; their `[light]` variant uses a pre-rendered
+/// `<stem>-light.webp` wallpaper when present in `wallpapers/`.
+fn official_wallpaper_path(dotfiles: &Path, theme: &ThemeSpec, dark: bool) -> PathBuf {
+    let base = dotfiles.join("wallpapers").join(theme.wallpaper_file);
+    if dark {
+        return base;
+    }
+    let stem = Path::new(theme.wallpaper_file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let light = dotfiles
+        .join("wallpapers")
+        .join(format!("{stem}-light.webp"));
+    if light.is_file() {
+        light
+    } else {
+        base
+    }
+}
+
+/// Applies an official theme. `variant` is `Some(true)` for dark, `Some(false)`
+/// for light, or `None` (base dark, preserving the active polarity when
+/// re-applying the already-active theme).
+pub fn apply_theme_variant(theme: &ThemeSpec, variant: Option<bool>) -> Result<(), String> {
     let dotfiles = dotfiles_dir();
     let cache = cache_dir();
+    let same_active = soberano_theme_style::active_external_slug().is_none()
+        && read_active_theme_id() == theme.id;
+    let dark = match variant {
+        Some(force) => force,
+        None => {
+            if same_active {
+                !soberano_theme_style::is_light_theme_active()
+            } else {
+                true
+            }
+        }
+    };
+    let effective_light = !dark;
+    let effective_icon = if effective_light {
+        light_variant_icon_theme(theme.icon_theme)
+    } else {
+        theme.icon_theme.to_string()
+    };
+    write_active_variant(dark)?;
 
     // Clear any previously active external Store theme overrides
     let _ = fs::remove_file(cache.join(soberano_theme_style::ACTIVE_EXT_SLUG_FILE));
     let _ = fs::remove_file(cache.join(soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE));
-    clear_active_variant();
     let _ = fs::remove_file(dotfiles.join("config/wayle/styles/_external_theme.scss"));
 
     write_file_ensuring_dir(&cache.join("soberano_active_theme.txt"), &format!("{}\n", theme.id))?;
     write_file_ensuring_dir(&cache.join("soberano_matugen_scheme.txt"), &format!("{}\n", theme.matugen_scheme))?;
     write_file_ensuring_dir(&cache.join("soberano_matugen_contrast.txt"), &format!("{}\n", theme.matugen_contrast))?;
-    write_file_ensuring_dir(&cache.join("soberano_matugen_light.txt"), "false\n")?;
+    write_file_ensuring_dir(
+        &cache.join("soberano_matugen_light.txt"),
+        if effective_light { "true\n" } else { "false\n" },
+    )?;
     write_file_ensuring_dir(&cache.join("soberano_active_sound.txt"), &format!("{}\n", theme.sound_slug))?;
 
     let ui_style = soberano_theme_style::ThemeUiStyle::for_theme(theme.id);
@@ -1445,7 +1508,7 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
                 .spawn();
         }
     }
-    apply_icon_theme(theme.icon_theme, &dotfiles, false);
+    apply_icon_theme(&effective_icon, &dotfiles, effective_light);
 
     let cursor_bin = dotfiles.join("scripts/soberano-cursors-gen-rs");
     if cursor_bin.is_file() {
@@ -1467,7 +1530,7 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
             &[
                 ("matugen-scheme", &scheme_val),
                 ("matugen-contrast", theme.matugen_contrast),
-                ("matugen-light", "false"),
+                ("matugen-light", if effective_light { "true" } else { "false" }),
             ],
         );
         next = update_toml_table(&next, "modules.dashboard", &[("icon-override", &icon_val)]);
@@ -1498,8 +1561,8 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
         let _ = fs::write(&kitty_cfg, next);
     }
 
-    // 5. Apply wallpaper + Matugen color extraction
-    let wp_path = dotfiles.join("wallpapers").join(theme.wallpaper_file);
+    // 5. Apply wallpaper + Matugen color extraction (dark or light variant wallpaper)
+    let wp_path = official_wallpaper_path(&dotfiles, theme, dark);
     let wp_bin = dotfiles.join("scripts/wallpaper-picker-rs");
     let wp_script = dotfiles.join("scripts/WallpaperSelect.sh");
     if wp_path.is_file() {
@@ -1532,7 +1595,7 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
     }
 
     // 7. Refresh open GTK3/GTK4 file manager windows + ensure default no-shader state
-    refresh_open_gtk_windows(false);
+    refresh_open_gtk_windows(effective_light);
     let _ = apply_shader(DEFAULT_THEME_SHADER, &dotfiles);
 
     // 8. Reload Hyprland + Kitty + sync system greeter cache if writable
@@ -1556,13 +1619,14 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
         .unwrap_or(theme.anim_profile);
     let title = format!("󰏘 {}", theme.name);
     let body = format!(
-        "Barra: {} • {} ({})\nÍcones: {} • Cursor: {}\nAnimação: {} • Shader: desativado (padrão)",
+        "Barra: {} • {} ({})\nÍcones: {} • Cursor: {}\nAnimação: {} • {} • Shader: desativado (padrão)",
         preset.short_name,
         theme.matugen_scheme,
         theme.matugen_contrast,
-        theme.icon_theme,
+        effective_icon,
         theme.cursor_theme,
-        anim_short
+        anim_short,
+        if dark { "Modo Escuro" } else { "Modo Claro" }
     );
     let _ = Command::new("notify-send")
         .args(["-u", "normal", "-a", "Soberano", &title, &body])
@@ -1572,13 +1636,14 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
         .spawn();
 
     println!(
-        "✓ Tema {} aplicado (Bar: {} • Ícones: {} • Cursor: {} • {} • {})",
+        "✓ Tema {} aplicado (Bar: {} • Ícones: {} • Cursor: {} • {} • {}{})",
         theme.name,
         preset.short_name,
-        theme.icon_theme,
+        effective_icon,
         theme.cursor_theme,
         theme.matugen_scheme,
-        anim_short
+        anim_short,
+        if dark { " • Escuro" } else { " • Claro" }
     );
     Ok(())
 }
@@ -1589,20 +1654,31 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
     let dotfiles = dotfiles_dir();
     let cache = cache_dir();
 
-    let has_dark = ext.has_dark_variant();
-    if variant == Some(true) && !has_dark {
-        return Err(format!(
-            "O tema '{}' ({}) não possui variante escura instalada.",
-            ext.name, ext.slug
-        ));
+    let base_dark = !ext.matugen_light;
+    let has_variant = ext.has_variant();
+    if let Some(force) = variant {
+        if force != base_dark && !has_variant {
+            return Err(format!(
+                "O tema '{}' ({}) não possui variante {} instalada.",
+                ext.name,
+                ext.slug,
+                if force { "escura" } else { "clara" }
+            ));
+        }
     }
     let same_active =
         soberano_theme_style::active_external_slug().as_deref() == Some(ext.slug.as_str());
     let dark = match variant {
-        Some(force) => force && has_dark,
-        None => has_dark && same_active && active_variant_dark(),
+        Some(force) => force,
+        None => {
+            if same_active {
+                !soberano_theme_style::is_light_theme_active()
+            } else {
+                base_dark
+            }
+        }
     };
-    let effective_light = ext.matugen_light && !dark;
+    let effective_light = !dark;
     write_active_variant(dark)?;
 
     write_file_ensuring_dir(
@@ -1641,7 +1717,15 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
         ":: Aplicando Tema da Loja: {} ({}){}",
         ext.name,
         ext.slug,
-        if dark { " — variante escura" } else { "" }
+        if dark != base_dark {
+            if dark {
+                " — variante escura"
+            } else {
+                " — variante clara"
+            }
+        } else {
+            ""
+        }
     );
 
     // Sync unique Store typography (Cairo HUD, Wayle SCSS, Fuzzel, Kitty, File Manager)
@@ -1934,7 +2018,7 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
         "Autor: {} • v{}{}\nBase: Preset #{} • Cursor: {} • {}",
         ext.author,
         ext.version,
-        if dark { " • Modo Escuro" } else { "" },
+        if dark { " • Modo Escuro" } else { " • Modo Claro" },
         ext.base_preset,
         ext.cursor_theme,
         ext.matugen_scheme
@@ -1950,7 +2034,7 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
         "✓ Tema externo '{}' ({}) aplicado com sucesso{}",
         ext.name,
         ext.slug,
-        if dark { " (modo escuro)" } else { "" }
+        if dark { " (modo escuro)" } else { " (modo claro)" }
     );
     Ok(())
 }

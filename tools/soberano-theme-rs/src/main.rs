@@ -10,8 +10,9 @@ use std::env;
 use std::process;
 
 use crate::engine::{
-    apply_external_theme, apply_preset, apply_theme, dotfiles_dir, handle_animations_command,
-    handle_scheme_command, handle_shader_command, restore_hud_companion,
+    apply_external_theme, apply_preset, apply_theme_variant, dotfiles_dir,
+    handle_animations_command, handle_scheme_command, handle_shader_command,
+    restore_hud_companion,
 };
 use crate::lock_cfg::{
     load_lock_settings, normalize_lock_theme_value, save_lock_settings, LOCK_PROFILES,
@@ -31,7 +32,7 @@ fn print_help() {
          Uso:\n\
            soberano-theme-rs                       Abre o Soberano Studio GTK4 (aba Temas)\n\
            soberano-theme-rs <1..23 | nome | ext:slug> [light|dark] Aplica um tema oficial ou instalado da Loja\n\
-           soberano-theme-rs variant [toggle|light|dark|status] Alterna a variante claro/escuro do tema Loja ativo\n\
+           soberano-theme-rs variant [toggle|light|dark|status] Alterna a variante claro/escuro do tema ativo\n\
            soberano-theme-rs preset                Abre o Soberano Studio (aba Barras Wayle)\n\
            soberano-theme-rs preset <1..26 | nome> Aplica um dos 26 presets de barra Wayle\n\
            soberano-theme-rs menu                  Abre o Soberano Studio (aba Menu · 8 layouts)\n\
@@ -71,7 +72,7 @@ fn print_themes_list() {
     if !ext.is_empty() {
         println!("\nTemas instalados da Loja (~/.local/share/soberano/themes):");
         for t in ext {
-            let dual = if t.has_dark_variant() { " • claro/escuro" } else { "" };
+            let dual = if t.has_variant() { " • claro/escuro" } else { "" };
             println!(
                 "ext:{:<20} — {:20} (v{} • {}{})",
                 t.slug, t.name, t.version, t.author, dual
@@ -151,7 +152,7 @@ fn handle_store_cli(args: &[String]) {
                     println!("✓ Tema externo '{slug}' removido.");
                     if was_active {
                         println!(":: Tema removido estava ativo — restaurando Nordic Slate (#01)...");
-                        let _ = apply_theme(&THEMES[0]);
+                        let _ = apply_theme_variant(&THEMES[0], None);
                     }
                 }
                 Err(e) => {
@@ -274,22 +275,31 @@ fn handle_store_list() {
     }
 }
 
-fn handle_variant_cli(extra_args: &[String]) {
-    let Some(slug) = soberano_theme_style::active_external_slug() else {
-        eprintln!("Nenhum tema da Loja está ativo. Aplique um tema ext:<slug> primeiro.");
-        process::exit(1);
-    };
-    let Some(ext) = find_installed_external_theme(&slug) else {
-        eprintln!("Tema externo ativo '{slug}' não encontrado.");
-        process::exit(1);
-    };
-    if !ext.has_dark_variant() {
-        eprintln!(
-            "O tema '{}' ({}) não possui variante escura instalada.",
-            ext.name, ext.slug
-        );
-        process::exit(1);
+fn variant_from_arg(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "dark" | "escuro" | "on" => Some(true),
+        "light" | "claro" | "off" => Some(false),
+        _ => None,
     }
+}
+
+fn handle_variant_cli(extra_args: &[String]) {
+    let active_ext = match soberano_theme_style::active_external_slug() {
+        Some(slug) => match find_installed_external_theme(&slug) {
+            Some(ext) => Some(ext),
+            None => {
+                eprintln!("Tema externo ativo '{slug}' não encontrado.");
+                process::exit(1);
+            }
+        },
+        None => None,
+    };
+    let active_theme = if active_ext.is_none() {
+        let id = soberano_theme_style::active_theme_id();
+        Some(THEMES.iter().find(|t| t.id == id).unwrap_or(&THEMES[0]))
+    } else {
+        None
+    };
     let action = extra_args
         .first()
         .map(|s| s.trim().to_ascii_lowercase())
@@ -300,12 +310,21 @@ fn handle_variant_cli(extra_args: &[String]) {
         "dark" | "escuro" | "on" => true,
         "light" | "claro" | "off" => false,
         "status" => {
-            println!(
-                "{} ({}) — variante ativa: {}",
-                ext.name,
-                ext.slug,
-                if current { "escuro" } else { "claro" }
-            );
+            if let Some(ref ext) = active_ext {
+                println!(
+                    "{} ({}) — variante ativa: {}",
+                    ext.name,
+                    ext.slug,
+                    if current { "escuro" } else { "claro" }
+                );
+            } else if let Some(theme) = active_theme {
+                println!(
+                    "{} (#{:02}) — variante ativa: {}",
+                    theme.name,
+                    theme.id,
+                    if current { "escuro" } else { "claro" }
+                );
+            }
             return;
         }
         other => {
@@ -315,9 +334,26 @@ fn handle_variant_cli(extra_args: &[String]) {
             process::exit(1);
         }
     };
-    if let Err(e) = apply_external_theme(&ext, Some(target_dark)) {
-        eprintln!("Erro ao alternar variante do tema '{}': {e}", ext.name);
-        process::exit(1);
+    if let Some(ext) = active_ext {
+        let base_dark = !ext.matugen_light;
+        if target_dark != base_dark && !ext.has_variant() {
+            eprintln!(
+                "O tema '{}' ({}) não possui variante {} instalada.",
+                ext.name,
+                ext.slug,
+                if target_dark { "escura" } else { "clara" }
+            );
+            process::exit(1);
+        }
+        if let Err(e) = apply_external_theme(&ext, Some(target_dark)) {
+            eprintln!("Erro ao alternar variante do tema '{}': {e}", ext.name);
+            process::exit(1);
+        }
+    } else if let Some(theme) = active_theme {
+        if let Err(e) = apply_theme_variant(theme, Some(target_dark)) {
+            eprintln!("Erro ao alternar variante do tema '{}': {e}", theme.name);
+            process::exit(1);
+        }
     }
 }
 
@@ -476,7 +512,7 @@ fn main() {
                         Some("light") | Some("claro") => Some(false),
                         Some(other) => {
                             eprintln!(
-                                "Variante inválida '{other}'. Use: soberano-theme-rs ext:<slug> [light|dark]"
+                                "Variante inválida '{other}'. Use: soberano-theme-rs <tema|ext:slug> [light|dark]"
                             );
                             process::exit(1);
                         }
@@ -492,7 +528,8 @@ fn main() {
                     process::exit(1);
                 }
                 if let Some(theme) = resolve_theme(sel) {
-                    if let Err(e) = apply_theme(theme) {
+                    let variant = args.get(1).and_then(|s| variant_from_arg(s));
+                    if let Err(e) = apply_theme_variant(theme, variant) {
                         eprintln!("Erro ao aplicar tema '{}': {e}", theme.name);
                         process::exit(1);
                     }
