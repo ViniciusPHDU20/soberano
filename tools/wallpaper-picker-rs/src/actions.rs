@@ -1418,6 +1418,52 @@ pub fn replace_wayle_wallpaper_toml(content: &str, img_path: &str) -> String {
     out
 }
 
+pub fn replace_wayle_matugen_light_toml(content: &str, is_light: bool) -> String {
+    let val = if is_light { "true" } else { "false" };
+    let lines: Vec<&str> = content.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + 1);
+    let mut in_styling = false;
+    let mut found_table = false;
+    let mut wrote = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "[styling]" {
+            in_styling = true;
+            found_table = true;
+            out.push(line.to_string());
+            continue;
+        }
+        if in_styling && trimmed.starts_with('[') {
+            if !wrote {
+                out.push(format!("matugen-light = {val}"));
+                wrote = true;
+            }
+            in_styling = false;
+        }
+        if in_styling {
+            if let Some(after) = trimmed.strip_prefix("matugen-light") {
+                if after.trim_start().starts_with('=') {
+                    out.push(format!("matugen-light = {val}"));
+                    wrote = true;
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    if in_styling && !wrote {
+        out.push(format!("matugen-light = {val}"));
+    }
+    if !found_table {
+        return content.to_string();
+    }
+    let mut result = out.join("\n");
+    if content.ends_with('\n') {
+        result.push('\n');
+    }
+    result
+}
+
 pub fn replace_wayle_engine_enabled_toml(content: &str, enabled: bool) -> String {
     let val = if enabled { "true" } else { "false" };
     let mut out = String::with_capacity(content.len() + 32);
@@ -1996,6 +2042,16 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
         .unwrap_or_else(|| "vibrant".to_string());
 
     let bundle_apply = env::var("SOBERANO_BUNDLE_APPLY").unwrap_or_default() == "1";
+    let current_is_light = current_light_mode_active(&cache);
+    // A theme bundle keeps the theme's designed light/dark polarity; a manual
+    // wallpaper change follows the image brightness instead of staying white on
+    // a dark wallpaper (and vice versa).
+    let auto_light = if bundle_apply {
+        None
+    } else {
+        image_prefers_light_palette(img)
+    };
+    let palette_is_light = auto_light.unwrap_or(current_is_light);
     let contrast = if !bundle_apply {
         atomic_write_string(&contrast_file, "0.05\n");
         "0.05".to_string()
@@ -2008,7 +2064,8 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
     };
 
     let scheme_arg = format!("scheme-{scheme}");
-    let mode_flag = matugen_mode_flag(&cache);
+    let mode_flag = if palette_is_light { "light" } else { "dark" };
+    let mut palette_applied = false;
     if let Ok(out) = Command::new("matugen")
         .args([
             "image",
@@ -2036,7 +2093,15 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
                 let _ = fs::create_dir_all(parent);
             }
             atomic_write_string(&json_path, &String::from_utf8_lossy(&out.stdout));
+            palette_applied = true;
         }
+    }
+    if palette_applied
+        && !bundle_apply
+        && auto_light.is_some()
+        && palette_is_light != current_is_light
+    {
+        sync_palette_polarity(&dotfiles, &cache, palette_is_light);
     }
     let bar_bin = dotfiles.join("scripts/soberano-bar-rs");
     if bar_bin.is_file() {
@@ -2309,17 +2374,15 @@ fn is_static_image_ext(path: &Path) -> bool {
 }
 
 /// Pure-CPU average Rec.709 luminance via gdk-pixbuf (no display server required).
-/// Rejects black fade-in frames (mean luma < 4%) that trigger Matugen's #00daf1 fallback.
-pub(crate) fn is_frame_usable(path: &Path) -> bool {
-    let Ok(pb) = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 32, 32, true) else {
-        return false;
-    };
+/// Returns `None` when the image cannot be decoded or has no readable pixels.
+pub(crate) fn image_mean_luminance(path: &Path) -> Option<f64> {
+    let pb = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 32, 32, true).ok()?;
     let w = pb.width().max(0) as usize;
     let h = pb.height().max(0) as usize;
     let n_ch = pb.n_channels().max(0) as usize;
     let stride = pb.rowstride().max(0) as usize;
     if w == 0 || h == 0 || n_ch < 3 || stride < w * n_ch {
-        return false;
+        return None;
     }
     // SAFETY: gdk_pixbuf owns a contiguous buffer of at least `h * stride` readable bytes.
     let pixels = unsafe { pb.pixels() };
@@ -2339,7 +2402,30 @@ pub(crate) fn is_frame_usable(path: &Path) -> bool {
             count += 1;
         }
     }
-    count > 0 && (sum / count as f64) >= 0.04
+    (count > 0).then_some(sum / count as f64)
+}
+
+/// Mean-luma threshold shared with the adaptive light/dark UI grammar.
+/// Wallpapers brighter than this prefer a light surface; darker ones prefer a dark surface.
+const LIGHT_IMAGE_LUMA_THRESHOLD: f64 = 0.45;
+const FRAME_MIN_USABLE_LUMA: f64 = 0.04;
+
+pub(crate) fn classify_image_lightness(luma: f64) -> bool {
+    luma > LIGHT_IMAGE_LUMA_THRESHOLD
+}
+
+/// Auto polarity for user-initiated wallpaper changes: dark images -> dark surfaces,
+/// light images -> light surfaces. `None` means decode failed; caller keeps current polarity.
+pub(crate) fn image_prefers_light_palette(path: &Path) -> Option<bool> {
+    image_mean_luminance(path).map(classify_image_lightness)
+}
+
+/// Rejects black fade-in frames (mean luma < 4%) that trigger Matugen's #00daf1 fallback.
+pub(crate) fn is_frame_usable(path: &Path) -> bool {
+    matches!(
+        image_mean_luminance(path),
+        Some(luma) if luma >= FRAME_MIN_USABLE_LUMA
+    )
 }
 
 pub(crate) fn is_matugen_black_fallback(json_out: &str) -> bool {
@@ -2365,12 +2451,196 @@ pub(crate) fn is_matugen_black_fallback(json_out: &str) -> bool {
 /// bar/GTK/HUD stuck on the previous palette for live Wallpaper Engine scenes.
 const MATUGEN_PREFER: &str = "saturation";
 
-fn matugen_mode_flag(cache: &Path) -> &'static str {
-    let is_light = fs::read_to_string(cache.join("soberano_matugen_light.txt"))
+fn current_light_mode_active(cache: &Path) -> bool {
+    fs::read_to_string(cache.join("soberano_matugen_light.txt"))
         .ok()
         .map(|s| s.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+fn gtk_theme_for_polarity(is_light: bool) -> &'static str {
+    if is_light {
+        if Path::new("/usr/share/themes/adw-gtk3").is_dir()
+            || home_dir().join(".local/share/themes/adw-gtk3").is_dir()
+        {
+            "adw-gtk3"
+        } else {
+            "Adwaita"
+        }
+    } else if Path::new("/usr/share/themes/adw-gtk3-dark").is_dir()
+        || home_dir().join(".local/share/themes/adw-gtk3-dark").is_dir()
+    {
+        "adw-gtk3-dark"
+    } else {
+        "Adwaita-dark"
+    }
+}
+
+fn upsert_ini_key(text: &str, key: &str, value: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(ToString::to_string).collect();
+    let mut found = false;
+    for line in &mut lines {
+        let trimmed = line.trim();
+        if let Some(after) = trimmed.strip_prefix(key) {
+            if after.trim_start().starts_with('=') {
+                *line = format!("{key}={value}");
+                found = true;
+                break;
+            }
+        }
+    }
+    if !found {
+        lines.push(format!("{key}={value}"));
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+fn read_ini_key(text: &str, key: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(after) = trimmed.strip_prefix(key) {
+            let after = after.trim_start();
+            if let Some(val) = after.strip_prefix('=') {
+                return Some(val.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Keeps GTK3/GTK4 chrome (adw-gtk3, settings.ini, gsettings) aligned with the
+/// auto-selected Matugen polarity after a user wallpaper change.
+fn ensure_gtk_polarity(is_light: bool) {
+    let cfg_dir = dirs_or_home_config();
+    let gtk_theme = gtk_theme_for_polarity(is_light);
+    let prefer_dark = if is_light { "0" } else { "1" };
+    let color_scheme = if is_light { "prefer-light" } else { "prefer-dark" };
+    for sub in ["gtk-3.0", "gtk-4.0"] {
+        let dir = cfg_dir.join(sub);
+        let _ = fs::create_dir_all(&dir);
+        let css_path = dir.join("gtk.css");
+        let cur_css = fs::read_to_string(&css_path).unwrap_or_default();
+        let mut next_css = cur_css.clone();
+        if !next_css.contains("colors.css") {
+            next_css = if next_css.trim().is_empty() {
+                "@import url(\"colors.css\");\n".to_string()
+            } else {
+                format!("@import url(\"colors.css\");\n{next_css}")
+            };
+        }
+        if !next_css.contains("soberano-theme.css") {
+            if !next_css.ends_with('\n') && !next_css.is_empty() {
+                next_css.push('\n');
+            }
+            next_css.push_str("@import url(\"soberano-theme.css\");\n");
+        }
+        if next_css != cur_css || !css_path.is_file() {
+            let _ = fs::write(&css_path, next_css);
+        }
+
+        let ini_path = dir.join("settings.ini");
+        let cur_ini = fs::read_to_string(&ini_path).unwrap_or_default();
+        let base_ini = if cur_ini.trim().is_empty() {
+            "[Settings]\n".to_string()
+        } else {
+            cur_ini.clone()
+        };
+        let next_ini = upsert_ini_key(&base_ini, "gtk-application-prefer-dark-theme", prefer_dark);
+        let next_ini = upsert_ini_key(&next_ini, "gtk-theme-name", gtk_theme);
+        if next_ini != cur_ini || !ini_path.is_file() {
+            let _ = fs::write(&ini_path, next_ini);
+        }
+    }
+
+    run_quiet(
+        "gsettings",
+        &["set", "org.gnome.desktop.interface", "color-scheme", color_scheme],
+    );
+    run_quiet(
+        "gsettings",
+        &["set", "org.gnome.desktop.interface", "gtk-theme", gtk_theme],
+    );
+    let has_wayland = env::var("WAYLAND_DISPLAY")
+        .map(|v| !v.is_empty())
         .unwrap_or(false);
-    if is_light { "light" } else { "dark" }
+    if has_wayland {
+        let bounce = if is_light { "Adwaita" } else { "Adwaita-dark" };
+        if gtk_theme != bounce {
+            run_quiet(
+                "gsettings",
+                &["set", "org.gnome.desktop.interface", "gtk-theme", bounce],
+            );
+            run_quiet(
+                "gsettings",
+                &["set", "org.gnome.desktop.interface", "gtk-theme", gtk_theme],
+            );
+        }
+    }
+}
+
+fn mapped_icon_theme(current: &str, is_light: bool) -> Option<&'static str> {
+    let target = match (is_light, current.trim()) {
+        (true, "Papirus-Dark") => "Papirus-Light",
+        (false, "Papirus-Light") => "Papirus-Dark",
+        _ => return None,
+    };
+    let exists = Path::new("/usr/share/icons").join(target).is_dir()
+        || home_dir().join(".local/share/icons").join(target).is_dir();
+    exists.then_some(target)
+}
+
+fn sync_icon_theme_for_polarity(dotfiles: &Path, is_light: bool) {
+    let cfg_dir = dirs_or_home_config();
+    let ini_dir = cfg_dir.join("gtk-4.0");
+    let cur_ini = fs::read_to_string(ini_dir.join("settings.ini")).unwrap_or_default();
+    let Some(current) = read_ini_key(&cur_ini, "gtk-icon-theme-name") else {
+        return;
+    };
+    let Some(target) = mapped_icon_theme(&current, is_light) else {
+        return;
+    };
+    for sub in ["gtk-3.0", "gtk-4.0"] {
+        let ini_path = cfg_dir.join(sub).join("settings.ini");
+        let cur = fs::read_to_string(&ini_path).unwrap_or_default();
+        if cur.trim().is_empty() {
+            continue;
+        }
+        let next = upsert_ini_key(&cur, "gtk-icon-theme-name", target);
+        if next != cur {
+            let _ = fs::write(&ini_path, next);
+        }
+    }
+    run_quiet(
+        "gsettings",
+        &["set", "org.gnome.desktop.interface", "icon-theme", target],
+    );
+    let fuzzel_cfg = dotfiles.join("config/fuzzel/fuzzel.ini");
+    if let Ok(cur) = fs::read_to_string(&fuzzel_cfg) {
+        let next = upsert_ini_key(&cur, "icon-theme", target);
+        if next != cur {
+            let _ = fs::write(&fuzzel_cfg, next);
+        }
+    }
+}
+
+/// Persists the auto-selected light/dark polarity across every consumer:
+/// Matugen marker (all Rust UIs), Wayle config (bar), GTK chrome and Papirus icons.
+fn sync_palette_polarity(dotfiles: &Path, cache: &Path, is_light: bool) {
+    atomic_write_string(
+        &cache.join("soberano_matugen_light.txt"),
+        if is_light { "true\n" } else { "false\n" },
+    );
+    let wayle_cfg = dotfiles.join("config/wayle/config.toml");
+    if let Ok(content) = fs::read_to_string(&wayle_cfg) {
+        let updated = replace_wayle_matugen_light_toml(&content, is_light);
+        if updated != content {
+            let _ = fs::write(&wayle_cfg, updated);
+        }
+    }
+    ensure_gtk_polarity(is_light);
+    sync_icon_theme_for_polarity(dotfiles, is_light);
 }
 
 fn matugen_would_fallback_black(img: &Path, scheme_arg: &str, contrast: &str, mode_flag: &str) -> bool {
@@ -2744,7 +3014,12 @@ pub fn sync_live_palette_async(
         .unwrap_or_else(|| "0.0".to_string());
     let scheme_arg = format!("scheme-{scheme}");
 
-    let mode_flag = matugen_mode_flag(&cache);
+    let current_is_light = current_light_mode_active(&cache);
+    // Live wallpaper changes are user-initiated: follow the captured frame's
+    // brightness just like a static wallpaper change.
+    let auto_light = image_prefers_light_palette(&prev);
+    let palette_is_light = auto_light.unwrap_or(current_is_light);
+    let mode_flag = if palette_is_light { "light" } else { "dark" };
     if matugen_would_fallback_black(&prev, &scheme_arg, &contrast, mode_flag) {
         return Ok(());
     }
@@ -2754,6 +3029,7 @@ pub fn sync_live_palette_async(
 
     kill_procs_by_name("matugen", SIGTERM);
     let prev_str = prev.to_string_lossy().into_owned();
+    let mut palette_applied = false;
     if let Ok(out) = Command::new("matugen")
         .args([
             "image",
@@ -2776,12 +3052,19 @@ pub fn sync_live_palette_async(
         .output()
     {
         if out.status.success() && !out.stdout.is_empty() {
+            if !is_live_target_current(&state_file, target_str) {
+                return Ok(());
+            }
             let json_path = cache.join("wayle/matugen-colors.json");
             if let Some(parent) = json_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
             atomic_write_string(&json_path, &String::from_utf8_lossy(&out.stdout));
+            palette_applied = true;
         }
+    }
+    if palette_applied && auto_light.is_some() && palette_is_light != current_is_light {
+        sync_palette_polarity(&dotfiles, &cache, palette_is_light);
     }
     update_wayle_config_wallpaper(&dotfiles, &prev);
     let bar_bin = dotfiles.join("scripts/soberano-bar-rs");
@@ -3652,6 +3935,44 @@ Sink Input #219
                 | "value"
                 | "closest-to-fallback"
         ));
+    }
+
+    #[test]
+    fn image_lightness_threshold_classifies_dark_and_light() {
+        // Regression: light themes forced light mode even on a dark wallpaper.
+        assert!(!classify_image_lightness(0.104)); // Dark_Nature.webp
+        assert!(!classify_image_lightness(0.45)); // threshold is strict
+        assert!(classify_image_lightness(0.83)); // Acrylic Studio Clean default
+    }
+
+    #[test]
+    fn wayle_matugen_light_toggles_only_styling_section() {
+        let orig = "[general]\nmatugen-light = true\n[styling]\ntheme-provider = \"matugen\"\nmatugen-light = true\n[styling.palette]\nmatugen-light = true\nbg = \"#111111\"\n";
+        let dark = replace_wayle_matugen_light_toml(orig, false);
+        assert!(dark.contains("[general]\nmatugen-light = true\n"));
+        assert!(dark.contains("[styling]\ntheme-provider = \"matugen\"\nmatugen-light = false\n"));
+        assert!(dark.contains("[styling.palette]\nmatugen-light = true\n"));
+        let light = replace_wayle_matugen_light_toml(&dark, true);
+        assert!(light.contains("[styling]\ntheme-provider = \"matugen\"\nmatugen-light = true\n"));
+        assert!(light.contains("[styling.palette]\nmatugen-light = true\n"));
+    }
+
+    #[test]
+    fn ini_upsert_updates_existing_key_and_appends_missing() {
+        let orig = "[Settings]\ngtk-theme-name=adw-gtk3\ngtk-icon-theme-name=Papirus-Light\n";
+        let next = upsert_ini_key(orig, "gtk-theme-name", "adw-gtk3-dark");
+        let next = upsert_ini_key(&next, "gtk-application-prefer-dark-theme", "1");
+        assert!(next.contains("gtk-theme-name=adw-gtk3-dark"));
+        assert!(next.contains("gtk-icon-theme-name=Papirus-Light"));
+        assert!(next.contains("gtk-application-prefer-dark-theme=1"));
+        assert_eq!(read_ini_key(&next, "gtk-theme-name").as_deref(), Some("adw-gtk3-dark"));
+    }
+
+    #[test]
+    fn papirus_icon_pair_follows_polarity() {
+        assert_eq!(mapped_icon_theme("Papirus-Light", false), Some("Papirus-Dark"));
+        assert_eq!(mapped_icon_theme("Papirus-Dark", true), Some("Papirus-Light"));
+        assert_eq!(mapped_icon_theme("Tela-blue-dark", true), None);
     }
 
     #[test]
