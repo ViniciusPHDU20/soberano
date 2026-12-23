@@ -1,0 +1,32 @@
+/* SOBERANO_DNA: atrium */
+/* Atrium — três ilhas de vidro. O vidro, os anéis e o Control Center são
+   desenhados em Cairo nativo pelo soberano-bar-rs (ThemeDna::Atrium);
+   este partial mantém o Wayle transparente para não sobrepor molduras. */
+.bar.top,
+.bar.bottom,
+.bar.left,
+.bar.right {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+.bar .island-brand,
+.bar .island-pulse,
+.bar .island-status {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+}
+.bar .island-brand .module,
+.bar .island-pulse .module,
+.bar .island-status .module {
+    background: transparent;
+    color: var(--fg-default);
+}
+.bar .workspaces .active,
+.bar .workspace.active {
+    background: var(--accent);
+    color: var(--fg-on-accent);
+    font-weight: 700;
+}

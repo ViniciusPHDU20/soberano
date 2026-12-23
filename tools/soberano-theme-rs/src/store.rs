@@ -363,10 +363,20 @@ pub fn validate_wayle_layout_no_systray(layout: &str) -> Result<(), String> {
                 if let Some(end) = end_idx {
                     let block = &rest[open..end];
                     if block.contains("\"systray\"") {
-                        return Err(
-                            "wayle_layout inválido: \"systray\" dentro de modules=[...] viola a regra Wayle 0.7.1"
-                                .to_string(),
-                        );
+                        // Soberano native Atrium renders `island-status` itself in Cairo; the
+                        // upstream Wayle 0.7.1 blank-bar rule does not apply to that group.
+                        let prefix = &layout[..start];
+                        let enclosing = prefix
+                            .rfind('{')
+                            .map(|brace| &prefix[brace..])
+                            .unwrap_or("");
+                        let is_atrium_island = enclosing.contains("\"island-status\"");
+                        if !is_atrium_island {
+                            return Err(
+                                "wayle_layout inválido: \"systray\" dentro de modules=[...] viola a regra Wayle 0.7.1"
+                                    .to_string(),
+                            );
+                        }
                     }
                     pos = start + "modules".len() + (after.len() - trimmed.len()) + 1 + end;
                     continue;
@@ -1525,6 +1535,14 @@ mod tests {
         .is_ok());
         assert!(validate_wayle_layout_no_systray(
             "[[bar.layout]]\nright = [{ name = \"sys\", modules = [\"systray\", \"volume\"] }]"
+        )
+        .is_err());
+        assert!(validate_wayle_layout_no_systray(
+            "[[bar.layout]]\nright = [{ name = \"island-status\", modules = [\"weather\", \"systray\", \"control-center\"] }]"
+        )
+        .is_ok());
+        assert!(validate_wayle_layout_no_systray(
+            "[[bar.layout]]\nleft = [{ name = \"island-brand\", modules = [\"dashboard\", \"systray\"] }]"
         )
         .is_err());
 

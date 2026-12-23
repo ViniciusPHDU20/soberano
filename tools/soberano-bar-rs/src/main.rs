@@ -15,9 +15,10 @@ mod state;
 
 use backends::{
     adjust_volume, hypr_switch_workspace_id, hypr_switch_workspace_rel, send_control_command,
-    spawn_cava_worker, spawn_config_watcher, spawn_control_socket, spawn_custom_workers,
-    spawn_hyprland_watcher, spawn_shell_detached, spawn_system_poller, spawn_weather_poller,
-    toggle_mute,
+    set_brightness_percent, set_volume_percent, spawn_cava_worker, spawn_config_watcher,
+    spawn_control_socket, spawn_custom_workers, spawn_hyprland_watcher, spawn_shell_detached,
+    spawn_system_poller, spawn_weather_poller, toggle_bluetooth, toggle_mute, toggle_night_mode,
+    toggle_wifi,
 };
 use cairo::{Context, Format, ImageSurface};
 use chrono::{Datelike, Local};
@@ -435,6 +436,7 @@ impl App {
                 ActivePopup::Notifications => (368u32, 396u32),
                 ActivePopup::Media => (316u32, 152u32),
                 ActivePopup::Network => (316u32, 182u32),
+                ActivePopup::ControlCenter => (400u32, 456u32),
                 ActivePopup::TrayMenu { submenu_id, .. } => {
                     let h_calc = self
                         .state
@@ -965,6 +967,20 @@ impl App {
                     spawn_shell_detached("$HOME/dotfiles/scripts/soberano-hardware-menu-rs");
                 }
             }
+            "control-center" => {
+                if let Ok(mut st) = self.state.lock() {
+                    st.popup = if st.popup == ActivePopup::ControlCenter {
+                        ActivePopup::None
+                    } else {
+                        st.popup_anchor_x = click_x;
+                        st.popup_monitor = mon.to_string();
+                        ActivePopup::ControlCenter
+                    };
+                    st.hover_popup_action = None;
+                    st.bump();
+                }
+                self.ping.ping();
+            }
             _ => {}
         }
     }
@@ -1104,7 +1120,47 @@ impl App {
                 spawn_shell_detached("kitty --class float_monitor -e nmtui");
                 self.ping.ping();
             }
-            _ => {}
+            "cc-wifi" => toggle_wifi(&self.state, &self.ping),
+            "cc-bluetooth" => toggle_bluetooth(&self.state, &self.ping),
+            "cc-night" => toggle_night_mode(&self.state, &self.ping),
+            "cc-focus" => {
+                if let Ok(mut st) = self.state.lock() {
+                    st.dnd = !st.dnd;
+                    st.bump();
+                }
+                self.ping.ping();
+            }
+            "cc-lock" | "cc-logout" | "cc-reboot" | "cc-poweroff" => {
+                let cmd = match action {
+                    "cc-lock" => cfg_dashboard_session_cmd(&self.state, "lock"),
+                    "cc-logout" => cfg_dashboard_session_cmd(&self.state, "logout"),
+                    "cc-reboot" => cfg_dashboard_session_cmd(&self.state, "reboot"),
+                    _ => cfg_dashboard_session_cmd(&self.state, "poweroff"),
+                };
+                if !cmd.is_empty() {
+                    spawn_shell_detached(&cmd);
+                }
+                if let Ok(mut st) = self.state.lock() {
+                    st.popup = ActivePopup::None;
+                    st.hover_popup_action = None;
+                    st.bump();
+                }
+                self.ping.ping();
+            }
+            _ => {
+                if let Some(pct_s) = action.strip_prefix("cc-vol-set:") {
+                    if let Ok(pct) = pct_s.parse::<u32>() {
+                        set_volume_percent(&self.state, &self.ping, pct);
+                        return;
+                    }
+                }
+                if let Some(pct_s) = action.strip_prefix("cc-bri-set:") {
+                    if let Ok(pct) = pct_s.parse::<u32>() {
+                        set_brightness_percent(&self.state, &self.ping, pct);
+                        return;
+                    }
+                }
+            }
         }
     }
 }
@@ -1607,6 +1663,19 @@ fn print_help() {
     println!("  toggle-notifications   Toggle Notification Center popup");
     println!("  toggle-calendar        Toggle Calendar popup");
     println!("  dnd                    Toggle Do-Not-Disturb mode");
+    println!("  toggle-control-center  Toggle Atrium Control Center popup");
+}
+
+fn cfg_dashboard_session_cmd(state: &Mutex<ShellState>, kind: &str) -> String {
+    state
+        .lock()
+        .map(|st| match kind {
+            "lock" => st.config.dashboard_lock.clone(),
+            "logout" => st.config.dashboard_logout.clone(),
+            "reboot" => st.config.dashboard_reboot.clone(),
+            _ => st.config.dashboard_poweroff.clone(),
+        })
+        .unwrap_or_default()
 }
 
 fn main() -> ExitCode {
@@ -1635,8 +1704,8 @@ fn main() -> ExitCode {
                 );
                 return ExitCode::SUCCESS;
             }
-            "reload" | "toggle-notifications" | "toggle-calendar" | "dnd" | "osd" | "status"
-            | "tray-menu" | "close-popup" => {
+            "reload" | "toggle-notifications" | "toggle-calendar" | "toggle-control-center"
+            | "control-center" | "dnd" | "osd" | "status" | "tray-menu" | "close-popup" => {
                 let joined = args.join(" ");
                 return match send_control_command(&joined) {
                     Ok(reply) => {

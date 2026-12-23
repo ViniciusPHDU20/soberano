@@ -182,6 +182,7 @@ fn effective_ws_radius(cfg: &BarConfig, bh: f64) -> f64 {
         | ThemeDna::Cyberpunk
         | ThemeDna::Rog
         | ThemeDna::Stealth => 0.0,
+        ThemeDna::Atrium => bh * 0.5,
         ThemeDna::External => cfg
             .external_hints
             .ws_radius
@@ -198,7 +199,8 @@ fn effective_btn_radius(cfg: &BarConfig, h: f64) -> f64 {
         | ThemeDna::Baphomet
         | ThemeDna::Chronos
         | ThemeDna::Sakura
-        | ThemeDna::Archipelago => h * 0.5,
+        | ThemeDna::Archipelago
+        | ThemeDna::Atrium => h * 0.5,
         ThemeDna::Macos | ThemeDna::Portal | ThemeDna::Frost => 10.0,
         ThemeDna::Tape => 3.0,
         ThemeDna::Sonar | ThemeDna::Zen => 2.0,
@@ -797,6 +799,17 @@ fn build_chip(id: &str, state: &ShellState) -> RenderedChip {
                 visible: true,
             }
         }
+        "control-center" => RenderedChip {
+            id: id.into(),
+            icon_name: String::new(),
+            label: String::new(),
+            tooltip: "Centro de Controle (volume, brilho, rede, sessão)".into(),
+            icon_color: pal.accent,
+            icon_bg: None,
+            label_color: pal.fg_default,
+            accent_active: state.popup == ActivePopup::ControlCenter,
+            visible: true,
+        },
         _ => RenderedChip {
             id: id.into(),
             icon_name: String::new(),
@@ -813,6 +826,10 @@ fn build_chip(id: &str, state: &ShellState) -> RenderedChip {
 
 fn draw_bar_background(cr: &Context, cfg: &BarConfig, w: f64, h: f64) {
     let pal = &cfg.palette;
+    // Atrium floats three independent glass islands on a fully transparent layer surface.
+    if cfg.theme_dna == ThemeDna::Atrium {
+        return;
+    }
     let is_transparent = cfg.bg_token == "transparent" || cfg.bg_opacity <= 0.01;
     let rad = cfg.rounding.px(h.min(w));
     let bar_r4 = if cfg.theme_dna == ThemeDna::External {
@@ -1200,6 +1217,10 @@ fn draw_group_container(
                 stroke_border_edges(cr, x, y, w, h, 0.0, BorderLoc::All, 1.0, pal.accent.with_alpha(0.36));
             }
         }
+        ThemeDna::Atrium => {
+            let r = h * 0.5;
+            draw_atrium_glass(cr, pal, x, y, w, h, r, true);
+        }
         ThemeDna::External => {
             let r4 = cfg.external_hints.group_radius.unwrap_or([rad, rad, rad, rad]);
             rounded_rect_corners(cr, x, y, w, h, r4);
@@ -1293,6 +1314,1421 @@ fn workspace_list_for_bar(state: &ShellState, output_name: &str) -> Vec<(i32, St
         .collect()
 }
 
+// ===========================================================================
+// Atrium — três ilhas de vidro (adaptive light/dark, 100% Cairo)
+// ===========================================================================
+
+fn atrium_chip_colors(pal: &Palette) -> (Rgba, Rgba, Rgba) {
+    if pal.light_mode {
+        (
+            Rgba::new(1.0, 1.0, 1.0, 0.46),
+            pal.accent.with_alpha(0.14),
+            pal.fg_default.mix(pal.fg_muted, 0.55),
+        )
+    } else {
+        (
+            Rgba::new(1.0, 1.0, 1.0, 0.07),
+            Rgba::new(1.0, 1.0, 1.0, 0.12),
+            pal.fg_default.mix(pal.fg_muted, 0.45),
+        )
+    }
+}
+
+fn atrium_divider_color(pal: &Palette) -> Rgba {
+    if pal.light_mode {
+        pal.fg_default.with_alpha(0.14)
+    } else {
+        Rgba::new(1.0, 1.0, 1.0, 0.13)
+    }
+}
+
+fn atrium_weekday_pt(wd: chrono::Weekday) -> &'static str {
+    use chrono::Weekday::*;
+    match wd {
+        Mon => "SEG",
+        Tue => "TER",
+        Wed => "QUA",
+        Thu => "QUI",
+        Fri => "SEX",
+        Sat => "SÁB",
+        Sun => "DOM",
+    }
+}
+
+fn atrium_month_pt(m: u32) -> &'static str {
+    match m {
+        1 => "JAN",
+        2 => "FEV",
+        3 => "MAR",
+        4 => "ABR",
+        5 => "MAI",
+        6 => "JUN",
+        7 => "JUL",
+        8 => "AGO",
+        9 => "SET",
+        10 => "OUT",
+        11 => "NOV",
+        12 => "DEZ",
+        _ => "",
+    }
+}
+
+fn atrium_date_label() -> String {
+    let now = Local::now();
+    format!(
+        "{} · {} {}",
+        atrium_weekday_pt(now.weekday()),
+        now.day(),
+        atrium_month_pt(now.month())
+    )
+}
+
+fn atrium_truncate_width(
+    cr: &Context,
+    family: &str,
+    size: f64,
+    bold: bool,
+    text: &str,
+    max_w: f64,
+) -> String {
+    if measure_text(cr, family, size, bold, text).0 <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    while n > 0 {
+        n -= 1;
+        let mut cand: String = chars[..n].iter().collect();
+        cand = cand.trim_end().to_string();
+        cand.push('…');
+        if measure_text(cr, family, size, bold, &cand).0 <= max_w {
+            return cand;
+        }
+    }
+    "…".to_string()
+}
+
+fn atrium_island_metrics(h_item: f64) -> (f64, f64, f64, f64) {
+    // (chip_h, pad_x, gap, separator_slot)
+    let chip_h = (h_item - 18.0).clamp(26.0, 32.0);
+    (chip_h, 10.0, 7.0, 9.0)
+}
+
+fn atrium_group_has_dividers(name: &str) -> bool {
+    matches!(name, "island-pulse" | "island-status")
+}
+
+/// Frosted glass slab used by Atrium islands and its popover (layer gradients + sheen + rim).
+fn draw_atrium_glass(
+    cr: &Context,
+    pal: &Palette,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+    shadow: bool,
+) {
+    let r = r.min(w * 0.5).min(h * 0.5);
+    let light = pal.light_mode;
+    if shadow {
+        for (spread, dy, alpha) in [(4.5, 5.0, 0.034), (3.0, 4.0, 0.040), (1.5, 3.0, 0.048)] {
+            let col = if light {
+                Rgba::new(0.04, 0.16, 0.21, alpha)
+            } else {
+                Rgba::new(0.0, 0.0, 0.0, alpha * 1.35)
+            };
+            rounded_rect(
+                cr,
+                x - spread * 0.4,
+                y + dy - spread * 0.2,
+                w + spread * 0.8,
+                h + spread * 0.4,
+                r + spread * 0.4,
+            );
+            set_rgba(cr, col);
+            let _ = cr.fill();
+        }
+    }
+    let white = Rgba::new(1.0, 1.0, 1.0, 1.0);
+    let top = if light {
+        pal.bg_elevated.mix(white, 0.62)
+    } else {
+        pal.bg_surface.mix(white, 0.08)
+    };
+    let mid = if light {
+        pal.bg_elevated.mix(pal.bg_surface, 0.45)
+    } else {
+        pal.bg_base.mix(white, 0.03)
+    };
+    let bot = if light {
+        pal.bg_base.mix(pal.accent, 0.06)
+    } else {
+        pal.bg_base.mix(Rgba::new(0.0, 0.0, 0.0, 1.0), 0.30)
+    };
+    let (a_top, a_mid, a_bot) = if light {
+        (0.88, 0.74, 0.68)
+    } else {
+        (0.88, 0.82, 0.78)
+    };
+    rounded_rect(cr, x, y, w, h, r);
+    let g = LinearGradient::new(x, y, x, y + h);
+    g.add_color_stop_rgba(0.0, top.r, top.g, top.b, a_top);
+    g.add_color_stop_rgba(0.55, mid.r, mid.g, mid.b, a_mid);
+    g.add_color_stop_rgba(1.0, bot.r, bot.g, bot.b, a_bot);
+    let _ = cr.set_source(&g);
+    let _ = cr.fill();
+
+    // Top sheen + accent pooling on the bottom edge, clipped to the silhouette.
+    cr.save().ok();
+    rounded_rect(cr, x, y, w, h, r);
+    cr.clip();
+    let sheen = LinearGradient::new(x, y, x, y + h * 0.55);
+    sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, if light { 0.34 } else { 0.14 });
+    sheen.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, if light { 0.06 } else { 0.03 });
+    sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+    cr.rectangle(x, y, w, h * 0.55);
+    let _ = cr.set_source(&sheen);
+    let _ = cr.fill();
+    let rg = RadialGradient::new(x + w * 0.5, y + h, 1.0, x + w * 0.5, y + h, (w * 0.62).max(h));
+    rg.add_color_stop_rgba(0.0, pal.accent.r, pal.accent.g, pal.accent.b, if light { 0.10 } else { 0.14 });
+    rg.add_color_stop_rgba(1.0, pal.accent.r, pal.accent.g, pal.accent.b, 0.0);
+    cr.rectangle(x, y + h * 0.45, w, h * 0.55);
+    let _ = cr.set_source(&rg);
+    let _ = cr.fill();
+    cr.restore().ok();
+
+    // Rim gradient: bright top edge → translucent middle → accent kiss at the bottom.
+    let (rt, rm, rb) = if light {
+        (
+            Rgba::new(1.0, 1.0, 1.0, 0.98),
+            Rgba::new(1.0, 1.0, 1.0, 0.46),
+            pal.accent.with_alpha(0.30),
+        )
+    } else {
+        (
+            Rgba::new(1.0, 1.0, 1.0, 0.34),
+            Rgba::new(1.0, 1.0, 1.0, 0.10),
+            pal.accent.with_alpha(0.24),
+        )
+    };
+    let rim = LinearGradient::new(x, y, x, y + h);
+    rim.add_color_stop_rgba(0.0, rt.r, rt.g, rt.b, rt.a);
+    rim.add_color_stop_rgba(0.48, rm.r, rm.g, rm.b, rm.a);
+    rim.add_color_stop_rgba(1.0, rb.r, rb.g, rb.b, rb.a);
+    rounded_rect(cr, x + 0.75, y + 0.75, w - 1.5, h - 1.5, (r - 0.75).max(0.0));
+    let _ = cr.set_source(&rim);
+    cr.set_line_width(1.5);
+    let _ = cr.stroke();
+}
+
+fn ic_atrium_sun(cr: &Context, cx: f64, cy: f64, r: f64, color: Rgba) {
+    set_rgba(cr, color);
+    cr.new_path();
+    cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+    cr.set_line_width(1.4);
+    for i in 0..8 {
+        let a = (i as f64) * std::f64::consts::FRAC_PI_4;
+        cr.new_path();
+        cr.move_to(cx + (r + 1.8) * a.cos(), cy + (r + 1.8) * a.sin());
+        cr.line_to(cx + (r + 3.4) * a.cos(), cy + (r + 3.4) * a.sin());
+        let _ = cr.stroke();
+    }
+}
+
+fn ic_atrium_speaker(cr: &Context, cx: f64, cy: f64, color: Rgba, muted: bool) {
+    set_rgba(cr, color);
+    cr.new_path();
+    cr.move_to(cx - 7.0, cy - 2.5);
+    cr.line_to(cx - 3.5, cy - 2.5);
+    cr.line_to(cx + 1.0, cy - 6.0);
+    cr.line_to(cx + 1.0, cy + 6.0);
+    cr.line_to(cx - 3.5, cy + 2.5);
+    cr.line_to(cx - 7.0, cy + 2.5);
+    cr.close_path();
+    let _ = cr.fill();
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    if muted {
+        cr.new_path();
+        cr.move_to(cx + 4.0, cy - 3.0);
+        cr.line_to(cx + 9.0, cy + 3.0);
+        cr.move_to(cx + 9.0, cy - 3.0);
+        cr.line_to(cx + 4.0, cy + 3.0);
+        let _ = cr.stroke();
+    } else {
+        for (rad, alpha) in [(4.6, 1.0), (7.6, 0.85)] {
+            cr.new_path();
+            cr.arc(cx + 2.0, cy, rad, -0.72, 0.72);
+            set_rgba(cr, color.with_alpha(alpha));
+            let _ = cr.stroke();
+        }
+    }
+    cr.set_line_cap(cairo::LineCap::Butt);
+}
+
+fn ic_atrium_wifi(cr: &Context, cx: f64, cy: f64, color: Rgba, active: bool) {
+    let pi = std::f64::consts::PI;
+    set_rgba(cr, color);
+    cr.new_path();
+    cr.arc(cx, cy + 4.5, 1.6, 0.0, pi * 2.0);
+    let _ = cr.fill();
+    cr.set_line_width(1.9);
+    cr.set_line_cap(cairo::LineCap::Round);
+    if active {
+        for mult in [0.45_f64, 0.75, 1.05] {
+            let r = 8.0 * mult;
+            cr.new_path();
+            cr.arc(cx, cy + 4.5, r, -pi * 0.75, -pi * 0.25);
+            let _ = cr.stroke();
+        }
+    } else {
+        cr.new_path();
+        cr.move_to(cx - 6.0, cy - 5.5);
+        cr.line_to(cx + 6.0, cy + 4.5);
+        let _ = cr.stroke();
+    }
+    cr.set_line_cap(cairo::LineCap::Butt);
+}
+
+fn ic_atrium_bluetooth(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    set_rgba(cr, color);
+    cr.set_line_width(1.7);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.new_path();
+    cr.move_to(cx - 4.0, cy - 5.0);
+    cr.line_to(cx + 4.0, cy + 3.0);
+    cr.line_to(cx, cy + 8.0);
+    cr.line_to(cx, cy - 8.0);
+    cr.line_to(cx + 4.0, cy - 3.0);
+    cr.line_to(cx - 4.0, cy + 5.0);
+    let _ = cr.stroke();
+    cr.set_line_join(cairo::LineJoin::Miter);
+    cr.set_line_cap(cairo::LineCap::Butt);
+}
+
+fn ic_atrium_moon(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    // Crescent built from the outer circle arc and the inner cut-circle arc.
+    set_rgba(cr, color);
+    cr.new_path();
+    cr.move_to(cx + 0.22, cy - 7.40);
+    cr.arc_negative(cx, cy, 7.4, -1.54, -5.84);
+    cr.arc(cx + 3.6, cy - 2.2, 6.2, 1.05, 4.13);
+    cr.close_path();
+    let _ = cr.fill();
+}
+
+fn ic_atrium_focus(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    set_rgba(cr, color);
+    cr.set_line_width(1.7);
+    cr.new_path();
+    cr.arc(cx, cy, 6.5, 0.0, std::f64::consts::TAU);
+    let _ = cr.stroke();
+    cr.new_path();
+    cr.arc(cx, cy, 2.2, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+}
+
+fn ic_atrium_bell(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    set_rgba(cr, color);
+    cr.new_path();
+    cr.move_to(cx, cy - 8.0);
+    cr.curve_to(cx - 5.0, cy - 8.0, cx - 6.0, cy - 4.0, cx - 6.0, cy - 1.0);
+    cr.line_to(cx - 8.0, cy + 4.0);
+    cr.line_to(cx + 8.0, cy + 4.0);
+    cr.line_to(cx + 6.0, cy - 1.0);
+    cr.curve_to(cx + 6.0, cy - 4.0, cx + 5.0, cy - 8.0, cx, cy - 8.0);
+    cr.close_path();
+    let _ = cr.fill();
+    cr.new_path();
+    cr.arc(cx, cy + 6.4, 1.8, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+}
+
+fn ic_atrium_terminal(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    set_rgba(cr, color);
+    cr.set_line_width(1.7);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.new_path();
+    cr.move_to(cx - 5.5, cy - 3.0);
+    cr.line_to(cx - 1.0, cy + 0.8);
+    cr.line_to(cx - 5.5, cy + 4.6);
+    let _ = cr.stroke();
+    cr.new_path();
+    cr.move_to(cx + 1.0, cy + 4.6);
+    cr.line_to(cx + 6.0, cy + 4.6);
+    let _ = cr.stroke();
+    cr.set_line_cap(cairo::LineCap::Butt);
+    cr.set_line_join(cairo::LineJoin::Miter);
+}
+
+fn ic_atrium_note(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    set_rgba(cr, color);
+    cr.new_path();
+    cr.arc(cx - 3.2, cy + 4.2, 2.8, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+    cr.new_path();
+    cr.arc(cx + 3.2, cy + 2.2, 2.2, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.new_path();
+    cr.move_to(cx - 0.6, cy + 4.2);
+    cr.line_to(cx - 0.6, cy - 5.6);
+    cr.line_to(cx + 5.4, cy - 3.8);
+    cr.line_to(cx + 5.4, cy + 2.2);
+    let _ = cr.stroke();
+    cr.set_line_cap(cairo::LineCap::Butt);
+}
+
+fn ic_atrium_chevron(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    set_rgba(cr, color);
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.new_path();
+    cr.move_to(cx - 4.0, cy - 2.0);
+    cr.line_to(cx, cy + 2.5);
+    cr.line_to(cx + 4.0, cy - 2.0);
+    let _ = cr.stroke();
+    cr.set_line_cap(cairo::LineCap::Butt);
+    cr.set_line_join(cairo::LineJoin::Miter);
+}
+
+fn ic_atrium_lock(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    set_rgba(cr, color);
+    rounded_rect(cr, cx - 6.0, cy - 1.0, 12.0, 9.0, 2.2);
+    let _ = cr.fill();
+    cr.set_line_width(2.0);
+    cr.new_path();
+    cr.move_to(cx - 4.0, cy - 1.0);
+    cr.line_to(cx - 4.0, cy - 4.0);
+    cr.arc(cx, cy - 4.0, 4.0, std::f64::consts::PI, std::f64::consts::TAU);
+    cr.line_to(cx + 4.0, cy - 1.0);
+    let _ = cr.stroke();
+}
+
+fn ic_atrium_logout(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    set_rgba(cr, color);
+    cr.set_line_width(1.7);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.new_path();
+    cr.rectangle(cx - 6.0, cy - 7.0, 4.0, 14.0);
+    let _ = cr.stroke();
+    cr.set_line_width(1.8);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.new_path();
+    cr.move_to(cx - 1.0, cy);
+    cr.line_to(cx + 7.0, cy);
+    let _ = cr.stroke();
+    cr.new_path();
+    cr.move_to(cx + 4.0, cy - 3.5);
+    cr.line_to(cx + 8.0, cy);
+    cr.line_to(cx + 4.0, cy + 3.5);
+    let _ = cr.stroke();
+    cr.set_line_cap(cairo::LineCap::Butt);
+    cr.set_line_join(cairo::LineJoin::Miter);
+}
+
+fn ic_atrium_reboot(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    set_rgba(cr, color);
+    cr.set_line_width(1.8);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.new_path();
+    cr.arc(cx, cy, 6.5, -0.322, 5.02);
+    let _ = cr.stroke();
+    cr.set_line_cap(cairo::LineCap::Butt);
+    cr.new_path();
+    cr.move_to(cx + 2.0, cy - 10.0);
+    cr.line_to(cx + 2.0, cy - 6.2);
+    cr.line_to(cx + 5.8, cy - 6.0);
+    cr.close_path();
+    let _ = cr.fill();
+}
+
+fn ic_atrium_power(cr: &Context, cx: f64, cy: f64, color: Rgba) {
+    set_rgba(cr, color);
+    cr.set_line_width(2.0);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.new_path();
+    cr.arc_negative(cx, cy, 7.0, -2.51, -6.91);
+    let _ = cr.stroke();
+    cr.new_path();
+    cr.move_to(cx, cy - 8.0);
+    cr.line_to(cx, cy - 1.0);
+    let _ = cr.stroke();
+    cr.set_line_cap(cairo::LineCap::Butt);
+}
+
+fn draw_atrium_orb(
+    cr: &Context,
+    pal: &Palette,
+    font: &str,
+    cx: f64,
+    cy: f64,
+    r: f64,
+    hovered: bool,
+) {
+    let light = pal.light_mode;
+    let white = Rgba::new(1.0, 1.0, 1.0, 1.0);
+    let g = LinearGradient::new(cx - r, cy - r, cx + r, cy + r);
+    let c1 = if light {
+        pal.accent.mix(Rgba::new(0.0, 0.0, 0.0, 1.0), 0.12)
+    } else {
+        pal.accent.mix(white, 0.18)
+    };
+    let c2 = pal.accent.mix(pal.blue, 0.35);
+    let c3 = if light {
+        pal.accent.mix(pal.blue, 0.62)
+    } else {
+        pal.blue.mix(white, 0.20)
+    };
+    g.add_color_stop_rgba(0.0, c1.r, c1.g, c1.b, 1.0);
+    g.add_color_stop_rgba(0.55, c2.r, c2.g, c2.b, 1.0);
+    g.add_color_stop_rgba(1.0, c3.r, c3.g, c3.b, 1.0);
+    if hovered {
+        cr.new_path();
+        cr.arc(cx, cy, r + 2.0, 0.0, std::f64::consts::TAU);
+        set_rgba(cr, pal.accent.with_alpha(0.20));
+        let _ = cr.fill();
+    }
+    cr.new_path();
+    cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+    let _ = cr.set_source(&g);
+    let _ = cr.fill_preserve();
+    set_rgba(cr, Rgba::new(1.0, 1.0, 1.0, 0.55));
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+    cr.new_path();
+    cr.arc(cx, cy, r * 0.66, 0.0, std::f64::consts::TAU);
+    set_rgba(cr, Rgba::new(1.0, 1.0, 1.0, 0.36));
+    cr.set_line_width(0.9);
+    let _ = cr.stroke();
+    let fsz = (r * 0.98).clamp(10.0, 16.0);
+    let (tw, th) = measure_text(cr, font, fsz, true, "S");
+    draw_text(
+        cr,
+        font,
+        fsz,
+        true,
+        "S",
+        cx - tw * 0.5,
+        cy - th * 0.5,
+        pal.accent_fg,
+    );
+}
+
+fn draw_atrium_micro_ring(
+    cr: &Context,
+    pal: &Palette,
+    font: &str,
+    cx: f64,
+    cy: f64,
+    r: f64,
+    frac: f64,
+    label: &str,
+    fg: Rgba,
+) {
+    let frac = frac.clamp(0.0, 1.0);
+    let track = if pal.light_mode {
+        pal.fg_default.with_alpha(0.16)
+    } else {
+        Rgba::new(1.0, 1.0, 1.0, 0.16)
+    };
+    set_rgba(cr, track);
+    cr.set_line_width(2.7);
+    cr.new_path();
+    cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+    let _ = cr.stroke();
+    if frac > 0.005 {
+        set_rgba(cr, fg);
+        cr.set_line_width(2.7);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.new_path();
+        cr.arc(
+            cx,
+            cy,
+            r,
+            -std::f64::consts::FRAC_PI_2,
+            -std::f64::consts::FRAC_PI_2 + frac * std::f64::consts::TAU,
+        );
+        let _ = cr.stroke();
+        cr.set_line_cap(cairo::LineCap::Butt);
+    }
+    let pct_s = format!("{}%", (frac * 100.0).round() as u32);
+    let (tw, th) = measure_text(cr, font, 5.4, true, &pct_s);
+    draw_text(cr, font, 5.4, true, &pct_s, cx - tw * 0.5, cy - th * 0.5, pal.fg_default);
+    let (lw, _) = measure_text(cr, font, 5.2, true, label);
+    draw_text(cr, font, 5.2, true, label, cx - lw * 0.5, cy + r + 1.6, pal.fg_muted);
+}
+
+fn measure_entry_atrium(
+    cr: &Context,
+    entry: &LayoutEntry,
+    state: &ShellState,
+    output_name: &str,
+    h_item: f64,
+) -> f64 {
+    let cfg = &state.config;
+    let font = &cfg.font_family;
+    let font_sz = bar_font_and_icon_sizes(cfg).0;
+
+    match entry {
+        LayoutEntry::Group { name, modules } => {
+            let (chip_h, pad_x, gap, sep) = atrium_island_metrics(h_item);
+            let mut widths = Vec::new();
+            for m in modules {
+                let w = measure_entry_atrium(cr, m, state, output_name, chip_h);
+                if w > 0.0 {
+                    widths.push(w);
+                }
+            }
+            if widths.is_empty() {
+                return 0.0;
+            }
+            let n = widths.len();
+            let mut total: f64 =
+                widths.iter().sum::<f64>() + pad_x * 2.0 + gap * (n.saturating_sub(1)) as f64;
+            if atrium_group_has_dividers(name) && n > 1 {
+                total += sep * (n - 1) as f64;
+            }
+            total
+        }
+        LayoutEntry::Module { id, .. } => match id.as_str() {
+            "separator" => 12.0,
+            "dashboard" => h_item.max(28.0),
+            "hyprland-workspaces" => {
+                let list = workspace_list_for_bar(state, output_name);
+                let mut total = 0.0;
+                for (idx, (_, lbl, _, _, _)) in list.iter().enumerate() {
+                    if idx > 0 {
+                        total += 4.0;
+                    }
+                    let (tw, _) = measure_text(cr, font, font_sz - 0.4, true, lbl);
+                    total += (tw + 12.0).max(28.0);
+                }
+                total
+            }
+            "window-title" => {
+                let raw = if state.active_window.title.is_empty() {
+                    "Desktop".to_string()
+                } else {
+                    state.active_window.title.clone()
+                };
+                let t = atrium_truncate_width(cr, font, font_sz, false, &raw, 172.0);
+                let (tw, _) = measure_text(cr, font, font_sz, false, &t);
+                42.0 + tw
+            }
+            "media" => {
+                if !(state.media.active && !state.media.title.is_empty()) {
+                    return 0.0;
+                }
+                let title = atrium_truncate_width(cr, font, font_sz + 1.2, true, &state.media.title, 150.0);
+                let artist_raw = if state.media.artist.is_empty() {
+                    if state.media.playing {
+                        "Tocando agora"
+                    } else {
+                        "Pausado"
+                    }
+                } else {
+                    state.media.artist.as_str()
+                };
+                let artist = atrium_truncate_width(cr, font, font_sz - 1.4, false, artist_raw, 140.0);
+                let (ttw, _) = measure_text(cr, font, font_sz + 1.2, true, &title);
+                let (atw, _) = measure_text(cr, font, font_sz - 1.4, false, &artist);
+                h_item + 9.0 + ttw.max(atw) + 4.0
+            }
+            "cava" => {
+                let bars = cfg.cava_bars.clamp(4, 12);
+                bars as f64 * 6.4 + 2.0
+            }
+            "clock" => {
+                let now = Local::now();
+                let time_s = now.format(&cfg.clock_format).to_string();
+                let date_s = atrium_date_label();
+                let tsz = font_sz * 1.85;
+                let dsz = (font_sz * 0.72).max(6.4);
+                let (tw, _) = measure_text(cr, font, tsz, true, &time_s);
+                let (dw, _) = measure_text(cr, font, dsz, true, &date_s);
+                tw.max(dw) + 6.0
+            }
+            "weather" => {
+                if state.weather_temp.is_empty() {
+                    return 0.0;
+                }
+                let raw = if state.weather_desc.is_empty() {
+                    state.weather_temp.clone()
+                } else {
+                    format!("{} {}", state.weather_temp, state.weather_desc)
+                };
+                let fs = font_sz + 0.8;
+                let label = atrium_truncate_width(cr, font, fs, true, &raw, 112.0);
+                let (tw, _) = measure_text(cr, font, fs, true, &label);
+                22.0 + tw + 4.0
+            }
+            "cpu" | "ram" => 44.0,
+            "volume" | "network" => 26.0,
+            "notifications" => {
+                if state.unread_notif_count() > 0 && !state.dnd {
+                    30.0
+                } else {
+                    26.0
+                }
+            }
+            "systray" => {
+                let n = state.tray_items.len();
+                if n == 0 {
+                    0.0
+                } else {
+                    n as f64 * 24.0 - 3.0
+                }
+            }
+            "control-center" => 24.0,
+            other => {
+                let chip = build_chip(other, state);
+                if !chip.visible {
+                    return 0.0;
+                }
+                let (_, icon_sz_u) = bar_font_and_icon_sizes(cfg);
+                let icon_sz = icon_sz_u as f64;
+                let has_icon = !chip.icon_name.is_empty();
+                let (tw, _) = measure_text(cr, font, font_sz, true, &chip.label);
+                if has_icon && chip.label.is_empty() {
+                    h_item.max(26.0)
+                } else {
+                    8.0 + if has_icon { icon_sz + 6.0 } else { 0.0 } + tw + 10.0
+                }
+            }
+        },
+    }
+}
+
+fn draw_entry_atrium(
+    cr: &Context,
+    entry: &LayoutEntry,
+    state: &ShellState,
+    icons: &mut IconCache,
+    output_name: &str,
+    x: f64,
+    y: f64,
+    h_item: f64,
+    in_group: bool,
+    is_center: bool,
+    hits: &mut Vec<HitRegion>,
+) -> f64 {
+    let cfg = &state.config;
+    let pal = &cfg.palette;
+    let font = &cfg.font_family;
+    let light = pal.light_mode;
+    let font_sz = bar_font_and_icon_sizes(cfg).0;
+    let tau = std::f64::consts::TAU;
+
+    match entry {
+        LayoutEntry::Group { name, modules } => {
+            let total_w = measure_entry_atrium(cr, entry, state, output_name, h_item);
+            if total_w <= 0.0 {
+                return 0.0;
+            }
+            draw_group_container(cr, cfg, name, is_center, x, y, total_w, h_item);
+            let (chip_h, pad_x, gap, sep) = atrium_island_metrics(h_item);
+            let child_y = y + (h_item - chip_h) * 0.5;
+            let visible: Vec<&LayoutEntry> = modules
+                .iter()
+                .filter(|m| measure_entry_atrium(cr, m, state, output_name, chip_h) > 0.0)
+                .collect();
+            let dividers = atrium_group_has_dividers(name) && visible.len() > 1;
+            let dcol = atrium_divider_color(pal);
+            let mut cx = x + pad_x;
+            for (i, m) in visible.iter().enumerate() {
+                if i > 0 {
+                    cx += gap;
+                    if dividers {
+                        let dx = (cx + sep * 0.5).floor() + 0.5;
+                        set_rgba(cr, dcol);
+                        cr.set_line_width(1.0);
+                        cr.new_path();
+                        cr.move_to(dx, child_y + chip_h * 0.20);
+                        cr.line_to(dx, child_y + chip_h * 0.80);
+                        let _ = cr.stroke();
+                        cx += sep;
+                    }
+                }
+                let used = draw_entry_atrium(
+                    cr, m, state, icons, output_name, cx, child_y, chip_h, true, is_center, hits,
+                );
+                cx += used;
+            }
+            total_w
+        }
+        LayoutEntry::Module { id, .. } => match id.as_str() {
+            "separator" => {
+                set_rgba(cr, palette_sep(pal));
+                cr.set_line_width(1.0);
+                cr.new_path();
+                cr.move_to((x + 5.5).floor() + 0.5, y + h_item * 0.20);
+                cr.line_to((x + 5.5).floor() + 0.5, y + h_item * 0.80);
+                let _ = cr.stroke();
+                12.0
+            }
+            "dashboard" => {
+                let chip = build_chip("dashboard", state);
+                let hovered = state.hover_module.as_deref() == Some("dashboard");
+                let r = h_item * 0.5;
+                draw_atrium_orb(cr, pal, font, x + r, y + h_item * 0.5, r, hovered);
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w: h_item,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: "dashboard".into(),
+                        tooltip: chip.tooltip,
+                    },
+                });
+                h_item
+            }
+            "hyprland-workspaces" => {
+                let list = workspace_list_for_bar(state, output_name);
+                let ws_fs = font_sz - 0.4;
+                let bh = h_item;
+                let brad = bh * 0.5;
+                let (fill, stroke, _) = atrium_chip_colors(pal);
+                let mut cx = x;
+                for (idx, (ws_id, lbl, active, occupied, urgent)) in list.into_iter().enumerate() {
+                    if idx > 0 {
+                        cx += 4.0;
+                    }
+                    let (tw, th) = measure_text(cr, font, ws_fs, true, &lbl);
+                    let bw = (tw + 12.0).max(28.0);
+                    let hovered = state.hover_workspace == Some(ws_id);
+                    if active {
+                        let g = LinearGradient::new(cx, y, cx + bw, y + bh);
+                        let c1 = pal.accent;
+                        let c2 = pal
+                            .accent
+                            .mix(pal.blue, 0.30)
+                            .mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.12);
+                        g.add_color_stop_rgba(0.0, c1.r, c1.g, c1.b, 1.0);
+                        g.add_color_stop_rgba(1.0, c2.r, c2.g, c2.b, 1.0);
+                        rounded_rect(cr, cx, y, bw, bh, brad);
+                        let _ = cr.set_source(&g);
+                        let _ = cr.fill();
+                        cr.save().ok();
+                        rounded_rect(cr, cx, y, bw, bh, brad);
+                        cr.clip();
+                        set_rgba(cr, Rgba::new(1.0, 1.0, 1.0, 0.28));
+                        cr.rectangle(cx, y, bw, 1.2);
+                        let _ = cr.fill();
+                        cr.restore().ok();
+                    } else {
+                        let bg = if hovered {
+                            pal.accent.with_alpha(if light { 0.14 } else { 0.18 })
+                        } else if occupied {
+                            fill.mix(pal.accent, 0.18)
+                        } else {
+                            fill
+                        };
+                        rounded_rect(cr, cx, y, bw, bh, brad);
+                        set_rgba(cr, bg);
+                        let _ = cr.fill();
+                        set_rgba(cr, if urgent { pal.red.with_alpha(0.55) } else { stroke });
+                        cr.set_line_width(0.9);
+                        rounded_rect(cr, cx + 0.45, y + 0.45, bw - 0.9, bh - 0.9, brad);
+                        let _ = cr.stroke();
+                    }
+                    let txt_col = if active {
+                        pal.accent_fg
+                    } else if urgent {
+                        pal.red
+                    } else if occupied || hovered {
+                        pal.fg_default
+                    } else {
+                        pal.fg_muted.with_alpha(0.72)
+                    };
+                    draw_text(
+                        cr,
+                        font,
+                        ws_fs,
+                        true,
+                        &lbl,
+                        cx + (bw - tw) * 0.5,
+                        y + (bh - th) * 0.5,
+                        txt_col,
+                    );
+                    hits.push(HitRegion {
+                        x: cx - 1.0,
+                        y,
+                        w: bw + 2.0,
+                        h: h_item,
+                        target: HitTarget::Workspace { id: ws_id },
+                    });
+                    cx += bw;
+                }
+                cx - x
+            }
+            "window-title" => {
+                let chip = build_chip("window-title", state);
+                let raw = if state.active_window.title.is_empty() {
+                    "Desktop".to_string()
+                } else {
+                    state.active_window.title.clone()
+                };
+                let t = atrium_truncate_width(cr, font, font_sz, false, &raw, 172.0);
+                let (tw, th) = measure_text(cr, font, font_sz, false, &t);
+                let w = 42.0 + tw;
+                let (fill, stroke, _) = atrium_chip_colors(pal);
+                rounded_rect(cr, x, y, w, h_item, h_item * 0.5);
+                set_rgba(cr, fill);
+                let _ = cr.fill();
+                set_rgba(cr, stroke);
+                cr.set_line_width(0.9);
+                rounded_rect(cr, x + 0.45, y + 0.45, w - 0.9, h_item - 0.9, h_item * 0.5);
+                let _ = cr.stroke();
+                ic_atrium_terminal(cr, x + 18.0, y + h_item * 0.5, pal.accent);
+                draw_text(
+                    cr,
+                    font,
+                    font_sz,
+                    false,
+                    &t,
+                    x + 30.0,
+                    y + (h_item - th) * 0.5,
+                    pal.fg_default,
+                );
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: "window-title".into(),
+                        tooltip: chip.tooltip,
+                    },
+                });
+                w
+            }
+            "media" => {
+                if !(state.media.active && !state.media.title.is_empty()) {
+                    return 0.0;
+                }
+                let disc = h_item;
+                let title_fs = font_sz + 1.2;
+                let artist_fs = font_sz - 1.4;
+                let title = atrium_truncate_width(cr, font, title_fs, true, &state.media.title, 150.0);
+                let artist_raw = if state.media.artist.is_empty() {
+                    if state.media.playing {
+                        "Tocando agora"
+                    } else {
+                        "Pausado"
+                    }
+                } else {
+                    state.media.artist.as_str()
+                };
+                let artist = atrium_truncate_width(cr, font, artist_fs, false, artist_raw, 140.0);
+                let (ttw, tth) = measure_text(cr, font, title_fs, true, &title);
+                let (atw, ath) = measure_text(cr, font, artist_fs, false, &artist);
+                let tw = ttw.max(atw);
+                let w = disc + 9.0 + tw + 4.0;
+                let cx = x + disc * 0.5;
+                let cy = y + h_item * 0.5;
+                let r = disc * 0.5 - 0.5;
+                set_rgba(
+                    cr,
+                    Rgba::new(1.0, 1.0, 1.0, if light { 0.35 } else { 0.10 }),
+                );
+                cr.new_path();
+                cr.arc(cx, cy, r + 1.6, 0.0, tau);
+                let _ = cr.fill();
+                let dg = LinearGradient::new(cx - r, cy - r, cx + r, cy + r);
+                let g1 = if light {
+                    pal.blue.mix(pal.accent, 0.35).mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.18)
+                } else {
+                    pal.blue.mix(pal.accent, 0.35).mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.12)
+                };
+                let g2 = pal.accent.mix(Rgba::new(0.0, 0.0, 0.0, 1.0), if light { 0.08 } else { 0.22 });
+                dg.add_color_stop_rgba(0.0, g1.r, g1.g, g1.b, 1.0);
+                dg.add_color_stop_rgba(1.0, g2.r, g2.g, g2.b, 1.0);
+                cr.new_path();
+                cr.arc(cx, cy, r, 0.0, tau);
+                let _ = cr.set_source(&dg);
+                let _ = cr.fill();
+                cr.new_path();
+                cr.arc(cx, cy, r - 0.9, 0.0, tau);
+                set_rgba(cr, Rgba::new(1.0, 1.0, 1.0, 0.42));
+                cr.set_line_width(0.9);
+                let _ = cr.stroke();
+                cr.new_path();
+                cr.arc(cx, cy, r * 0.42, 0.0, tau);
+                set_rgba(cr, Rgba::new(0.04, 0.08, 0.10, 0.38));
+                let _ = cr.fill();
+                cr.new_path();
+                cr.arc(cx, cy, r * 0.16, 0.0, tau);
+                set_rgba(cr, Rgba::new(1.0, 1.0, 1.0, 0.85));
+                let _ = cr.fill();
+                ic_atrium_note(cr, cx, cy, Rgba::new(1.0, 1.0, 1.0, 0.95));
+                let block_h = tth + ath + 0.5;
+                let ty = y + (h_item - block_h) * 0.5;
+                draw_text(cr, font, title_fs, true, &title, x + disc + 9.0, ty, pal.fg_default);
+                draw_text(
+                    cr,
+                    font,
+                    artist_fs,
+                    false,
+                    &artist,
+                    x + disc + 9.0,
+                    ty + tth + 0.5,
+                    pal.fg_muted,
+                );
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: "media".into(),
+                        tooltip: format!("{} — {}", state.media.title, state.media.artist),
+                    },
+                });
+                w
+            }
+            "cava" => {
+                let bars = cfg.cava_bars.clamp(4, 12);
+                let w = bars as f64 * 6.4 + 2.0;
+                let center_y = y + h_item * 0.5;
+                let max_h = (h_item - 6.0).max(12.0);
+                let idle = [0.30_f64, 0.62, 0.42, 0.85, 0.50, 0.72, 0.28];
+                let no_signal = state.cava_bars.iter().all(|v| *v <= 0.13);
+                for i in 0..bars {
+                    let level = if no_signal {
+                        idle[i % idle.len()]
+                    } else {
+                        state.cava_bars.get(i).copied().unwrap_or(0.12).clamp(0.12, 1.0)
+                    };
+                    let bh = (max_h * level).max(4.0);
+                    let by = center_y - bh * 0.5;
+                    let col = if i % 2 == 0 {
+                        pal.accent
+                    } else {
+                        pal.blue.mix(pal.accent, 0.25)
+                    };
+                    set_rgba(cr, col.with_alpha(if no_signal { 0.78 } else { 0.92 }));
+                    rounded_rect(cr, x + 1.0 + i as f64 * 6.4, by, 4.0, bh, 2.0);
+                    let _ = cr.fill();
+                }
+                w
+            }
+            "clock" => {
+                let now = Local::now();
+                let time_s = now.format(&cfg.clock_format).to_string();
+                let date_s = atrium_date_label();
+                let tsz = font_sz * 1.85;
+                let dsz = (font_sz * 0.72).max(6.4);
+                let (tw, tth) = measure_text(cr, font, tsz, true, &time_s);
+                let (dw, dth) = measure_text(cr, font, dsz, true, &date_s);
+                let w = tw.max(dw) + 6.0;
+                let block_h = tth + dth;
+                let ty = y + (h_item - block_h) * 0.5 - 0.5;
+                draw_text(cr, font, tsz, true, &time_s, x + 2.0, ty, pal.accent);
+                draw_text(
+                    cr,
+                    font,
+                    dsz,
+                    true,
+                    &date_s,
+                    x + 3.0,
+                    ty + tth - 0.5,
+                    pal.fg_muted,
+                );
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: "clock".into(),
+                        tooltip: now.format("%A, %d/%m/%Y • %H:%M:%S").to_string(),
+                    },
+                });
+                w
+            }
+            "weather" => {
+                if state.weather_temp.is_empty() {
+                    return 0.0;
+                }
+                let raw = if state.weather_desc.is_empty() {
+                    state.weather_temp.clone()
+                } else {
+                    format!("{} {}", state.weather_temp, state.weather_desc)
+                };
+                let fs = font_sz + 0.8;
+                let label = atrium_truncate_width(cr, font, fs, true, &raw, 112.0);
+                let (tw, th) = measure_text(cr, font, fs, true, &label);
+                let w = 22.0 + tw + 4.0;
+                let cy = y + h_item * 0.5;
+                let sun_col = if light {
+                    pal.yellow
+                        .mix(pal.red, 0.25)
+                        .mix(Rgba::new(0.0, 0.0, 0.0, 1.0), 0.16)
+                } else {
+                    pal.yellow
+                };
+                ic_atrium_sun(cr, x + 9.0, cy, 4.2, sun_col);
+                draw_text(
+                    cr,
+                    font,
+                    fs,
+                    true,
+                    &label,
+                    x + 22.0,
+                    y + (h_item - th) * 0.5,
+                    pal.fg_default,
+                );
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: "weather".into(),
+                        tooltip: format!("{}: {} {}", cfg.weather_location, state.weather_temp, state.weather_desc),
+                    },
+                });
+                w
+            }
+            "cpu" | "ram" => {
+                let (val, label, tooltip) = if id == "cpu" {
+                    (
+                        state.cpu_percent,
+                        "CPU",
+                        format!("CPU: {}% (clique: Hardware • direito: btop)", state.cpu_percent),
+                    )
+                } else {
+                    (
+                        state.ram_percent,
+                        "RAM",
+                        format!(
+                            "RAM: {:.1} / {:.1} GiB ({}%)",
+                            state.ram_used_gb, state.ram_total_gb, state.ram_percent
+                        ),
+                    )
+                };
+                let fg = if (id == "cpu" && val >= 85) || (id == "ram" && val >= 88) {
+                    pal.red
+                } else if id == "cpu" {
+                    pal.accent
+                } else {
+                    pal.blue.mix(pal.accent, 0.20)
+                };
+                draw_atrium_micro_ring(
+                    cr,
+                    pal,
+                    font,
+                    x + 22.0,
+                    y + 10.5,
+                    9.6,
+                    val as f64 / 100.0,
+                    label,
+                    fg,
+                );
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w: 44.0,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: id.clone(),
+                        tooltip,
+                    },
+                });
+                44.0
+            }
+            "volume" => {
+                let chip = build_chip("volume", state);
+                let hovered = state.hover_module.as_deref() == Some("volume");
+                let muted = state.audio.sink_muted || state.audio.sink_volume == 0;
+                if hovered {
+                    rounded_rect(cr, x + 1.0, y + 1.0, 22.0, h_item - 2.0, 7.0);
+                    set_rgba(cr, pal.accent.with_alpha(0.16));
+                    let _ = cr.fill();
+                }
+                ic_atrium_speaker(
+                    cr,
+                    x + 12.0,
+                    y + h_item * 0.5,
+                    if muted { pal.fg_muted } else { pal.fg_default },
+                    muted,
+                );
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w: 26.0,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: "volume".into(),
+                        tooltip: chip.tooltip,
+                    },
+                });
+                26.0
+            }
+            "network" => {
+                let chip = build_chip("network", state);
+                let hovered = state.hover_module.as_deref() == Some("network");
+                let online = state.network.kind != "offline";
+                if hovered {
+                    rounded_rect(cr, x + 1.0, y + 1.0, 22.0, h_item - 2.0, 7.0);
+                    set_rgba(cr, pal.accent.with_alpha(0.16));
+                    let _ = cr.fill();
+                }
+                ic_atrium_wifi(
+                    cr,
+                    x + 12.0,
+                    y + h_item * 0.5 - 1.5,
+                    if online { pal.fg_default } else { pal.red },
+                    online,
+                );
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w: 26.0,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: "network".into(),
+                        tooltip: chip.tooltip,
+                    },
+                });
+                26.0
+            }
+            "notifications" => {
+                let chip = build_chip("notifications", state);
+                let unread = state.unread_notif_count();
+                let show_badge = unread > 0 && !state.dnd;
+                let w = if show_badge { 30.0 } else { 26.0 };
+                let hovered = state.hover_module.as_deref() == Some("notifications");
+                if hovered {
+                    rounded_rect(cr, x + 1.0, y + 1.0, 22.0, h_item - 2.0, 7.0);
+                    set_rgba(cr, pal.accent.with_alpha(0.16));
+                    let _ = cr.fill();
+                }
+                let cx = x + 12.0;
+                let cy = y + h_item * 0.5;
+                ic_atrium_bell(
+                    cr,
+                    cx,
+                    cy,
+                    if state.dnd { pal.fg_muted } else { pal.fg_default },
+                );
+                if show_badge {
+                    let bx = cx + 7.0;
+                    let by = cy - 8.0;
+                    set_rgba(
+                        cr,
+                        if light {
+                            pal.red.mix(Rgba::new(0.55, 0.03, 0.05, 1.0), 0.35)
+                        } else {
+                            pal.red
+                        },
+                    );
+                    cr.new_path();
+                    cr.arc(bx, by, 6.6, 0.0, tau);
+                    let _ = cr.fill();
+                    let txt = if unread > 9 {
+                        "9+".to_string()
+                    } else {
+                        unread.to_string()
+                    };
+                    let bs = if txt.len() > 1 { 5.0 } else { 6.2 };
+                    let (bw, bh) = measure_text(cr, font, bs, true, &txt);
+                    draw_text(
+                        cr,
+                        font,
+                        bs,
+                        true,
+                        &txt,
+                        bx - bw * 0.5,
+                        by - bh * 0.5,
+                        pal.accent_fg,
+                    );
+                }
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: "notifications".into(),
+                        tooltip: chip.tooltip,
+                    },
+                });
+                w
+            }
+            "systray" => {
+                let n = state.tray_items.len();
+                if n == 0 {
+                    return 0.0;
+                }
+                let step = 24.0;
+                let tile = 21.0;
+                let (fill, stroke, _) = atrium_chip_colors(pal);
+                let mut cx = x;
+                for item in &state.tray_items {
+                    let ty = y + (h_item - tile) * 0.5;
+                    let hovered = state.hover_tray_key.as_deref() == Some(item.key.as_str());
+                    rounded_rect(cr, cx, ty, tile, tile, 7.0);
+                    set_rgba(cr, if hovered { fill.mix(pal.accent, 0.28) } else { fill });
+                    let _ = cr.fill();
+                    set_rgba(cr, stroke);
+                    cr.set_line_width(0.9);
+                    rounded_rect(cr, cx + 0.45, ty + 0.45, tile - 0.9, tile - 0.9, 6.6);
+                    let _ = cr.stroke();
+                    let icon_sz = 13u32;
+                    let ioff = (tile - icon_sz as f64) * 0.5;
+                    draw_tray_icon(
+                        cr,
+                        item,
+                        icons,
+                        cx + ioff,
+                        ty + ioff,
+                        icon_sz,
+                        pal.fg_default,
+                        font,
+                    );
+                    hits.push(HitRegion {
+                        x: cx,
+                        y,
+                        w: step,
+                        h: h_item,
+                        target: HitTarget::TrayItem {
+                            key: item.key.clone(),
+                            title: if item.title.is_empty() {
+                                item.id.clone()
+                            } else {
+                                item.title.clone()
+                            },
+                        },
+                    });
+                    cx += step;
+                }
+                n as f64 * step - (step - tile)
+            }
+            "control-center" => {
+                let w = 24.0;
+                let active = state.popup == ActivePopup::ControlCenter;
+                let hovered = state.hover_module.as_deref() == Some("control-center");
+                if active || hovered {
+                    rounded_rect(cr, x + 1.0, y + 1.0, 22.0, h_item - 2.0, 8.0);
+                    set_rgba(cr, pal.accent.with_alpha(if active { 0.22 } else { 0.14 }));
+                    let _ = cr.fill();
+                }
+                ic_atrium_chevron(
+                    cr,
+                    x + 12.0,
+                    y + h_item * 0.5,
+                    if active {
+                        pal.accent
+                    } else if hovered {
+                        pal.fg_default
+                    } else {
+                        pal.fg_muted
+                    },
+                );
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: "control-center".into(),
+                        tooltip: "Centro de Controle".into(),
+                    },
+                });
+                w
+            }
+            other => {
+                let chip = build_chip(other, state);
+                if !chip.visible {
+                    return 0.0;
+                }
+                let _ = in_group;
+                let (_, icon_sz_u) = bar_font_and_icon_sizes(cfg);
+                let icon_sz = icon_sz_u as f64;
+                let has_icon = !chip.icon_name.is_empty();
+                let label = chip.label.clone();
+                let (tw, th) = measure_text(cr, font, font_sz, true, &label);
+                let w = if has_icon && label.is_empty() {
+                    h_item.max(26.0)
+                } else {
+                    8.0 + if has_icon { icon_sz + 6.0 } else { 0.0 } + tw + 10.0
+                };
+                let (fill, stroke, _) = atrium_chip_colors(pal);
+                rounded_rect(cr, x, y, w, h_item, h_item * 0.5);
+                set_rgba(cr, fill);
+                let _ = cr.fill();
+                set_rgba(cr, stroke);
+                cr.set_line_width(0.9);
+                rounded_rect(cr, x + 0.45, y + 0.45, w - 0.9, h_item - 0.9, h_item * 0.5);
+                let _ = cr.stroke();
+                let mut cx = if has_icon && label.is_empty() {
+                    x + (w - icon_sz) * 0.5
+                } else {
+                    x + 9.0
+                };
+                if has_icon {
+                    let iy = y + (h_item - icon_sz) * 0.5;
+                    if let Some(surf) =
+                        icons.get_icon(&chip.icon_name, icon_sz_u, chip.icon_color, None)
+                    {
+                        draw_surface(cr, &surf, cx, iy);
+                    } else {
+                        let g = fallback_glyph(other);
+                        let (gw, gh) = measure_text(cr, font, font_sz + 1.0, false, g);
+                        draw_text(
+                            cr,
+                            font,
+                            font_sz + 1.0,
+                            false,
+                            g,
+                            cx + (icon_sz - gw) * 0.5,
+                            y + (h_item - gh) * 0.5,
+                            chip.icon_color,
+                        );
+                    }
+                    cx += icon_sz + 6.0;
+                }
+                if !label.is_empty() {
+                    draw_text(
+                        cr,
+                        font,
+                        font_sz,
+                        true,
+                        &label,
+                        cx,
+                        y + (h_item - th) * 0.5,
+                        chip.label_color,
+                    );
+                }
+                hits.push(HitRegion {
+                    x,
+                    y,
+                    w,
+                    h: h_item,
+                    target: HitTarget::Module {
+                        id: other.to_string(),
+                        tooltip: chip.tooltip,
+                    },
+                });
+                w
+            }
+        },
+    }
+}
+
+fn palette_sep(pal: &Palette) -> Rgba {
+    pal.fg_default.with_alpha(if pal.light_mode { 0.16 } else { 0.18 })
+}
+
 fn bar_font_and_icon_sizes(cfg: &BarConfig) -> (f64, u32) {
     let eff = (cfg.scale * cfg.styling_scale).clamp(0.75, 1.35);
     let font_sz = (11.2 * eff * cfg.button_label_size).clamp(9.4, 14.0);
@@ -1308,6 +2744,9 @@ fn measure_entry_horizontal(
     h_item: f64,
 ) -> f64 {
     let cfg = &state.config;
+    if cfg.theme_dna == ThemeDna::Atrium {
+        return measure_entry_atrium(cr, entry, state, output_name, h_item);
+    }
     let (font_sz, icon_sz_u) = bar_font_and_icon_sizes(cfg);
     let icon_sz = icon_sz_u as f64;
     let chip_pad = (8.0 + cfg.button_label_padding * 4.5).clamp(8.0, 15.0);
@@ -1395,6 +2834,11 @@ fn draw_entry_horizontal(
     hits: &mut Vec<HitRegion>,
 ) -> f64 {
     let cfg = &state.config;
+    if cfg.theme_dna == ThemeDna::Atrium {
+        return draw_entry_atrium(
+            cr, entry, state, icons, output_name, x, y, h_item, in_group, is_center, hits,
+        );
+    }
     let pal = &cfg.palette;
     let (font_sz, icon_sz) = bar_font_and_icon_sizes(cfg);
     let ws_min_w = (26.0 * cfg.scale * cfg.styling_scale).clamp(24.0, 34.0);
@@ -1989,17 +3433,29 @@ pub fn render_bar(
         return hits;
     }
 
+    let is_atrium = cfg.theme_dna == ThemeDna::Atrium;
     let pad_y = if cfg.theme_dna == ThemeDna::Blueprint {
         7.0
+    } else if is_atrium {
+        2.5
     } else {
         cfg.padding_px.clamp(3.0, 8.0)
     };
     let h_item = (h - pad_y * 2.0).max(24.0);
     let y = (h - h_item) * 0.5 + if cfg.theme_dna == ThemeDna::Blueprint { 2.0 } else { 0.0 };
-    let gap = cfg.module_gap_px;
+    let gap = if is_atrium {
+        cfg.module_gap_px.max(12.0)
+    } else {
+        cfg.module_gap_px
+    };
+    let pad_ends = if is_atrium {
+        cfg.padding_ends_px.max(14.0)
+    } else {
+        cfg.padding_ends_px.max(6.0)
+    };
 
     // 1. Left section
-    let mut lx = cfg.padding_ends_px.max(6.0);
+    let mut lx = pad_ends;
     for entry in &layout.left {
         let used = draw_entry_horizontal(cr, entry, state, icons, output_name, lx, y, h_item, false, false, &mut hits);
         if used > 0.0 {
@@ -2020,7 +3476,7 @@ pub fn render_bar(
             right_cnt += 1;
         }
     }
-    let mut rx = (w - cfg.padding_ends_px.max(6.0) - right_total).max(lx + 4.0);
+    let mut rx = (w - pad_ends - right_total).max(lx + 4.0);
     for entry in &layout.right {
         let used = draw_entry_horizontal(cr, entry, state, icons, output_name, rx, y, h_item, false, false, &mut hits);
         if used > 0.0 {
@@ -2043,7 +3499,7 @@ pub fn render_bar(
     }
     if center_total > 0.0 {
         let ideal_cx = (w - center_total) * 0.5;
-        let right_edge = w - cfg.padding_ends_px.max(6.0) - right_total - 6.0;
+        let right_edge = w - pad_ends - right_total - 6.0;
         let mut cx = ideal_cx.max(lx + 4.0);
         if cx + center_total <= right_edge + 2.0 {
             for entry in &layout.center {
@@ -2419,6 +3875,10 @@ pub fn render_popup(
     let _ = cr.paint();
     cr.restore().ok();
 
+    if state.popup == ActivePopup::ControlCenter {
+        return render_control_center_popup(cr, state, wf, hf);
+    }
+
     rounded_rect(cr, 1.0, 1.0, wf - 2.0, hf - 2.0, 12.0);
     let pg = LinearGradient::new(0.0, 0.0, 0.0, hf);
     pg.add_color_stop_rgba(0.0, pal.bg_elevated.r, pal.bg_elevated.g, pal.bg_elevated.b, 0.96);
@@ -2791,8 +4251,518 @@ pub fn render_popup(
                 }
             }
         }
+        ActivePopup::ControlCenter => {}
         ActivePopup::None => {}
     }
+    hits
+}
+
+fn draw_cc_slider(
+    cr: &Context,
+    pal: &Palette,
+    font: &str,
+    label: &str,
+    pct: f64,
+    label_y: f64,
+    track_y: f64,
+    icon: &str,
+    enabled: bool,
+    action_prefix: &str,
+    value_text: &str,
+    hits: &mut Vec<HitRegion>,
+) {
+    let light = pal.light_mode;
+    let dim = if enabled { 1.0 } else { 0.42 };
+    let icon_col = pal.fg_muted.with_alpha(0.92 * dim);
+    match icon {
+        "volume" => ic_atrium_speaker(cr, 31.0, label_y + 6.0, icon_col, false),
+        _ => ic_atrium_sun(cr, 31.0, label_y + 6.0, 4.0, icon_col),
+    }
+    draw_text(
+        cr,
+        font,
+        8.4,
+        true,
+        label,
+        48.0,
+        label_y,
+        pal.fg_default.with_alpha(dim),
+    );
+    let (vw, _) = measure_text(cr, font, 7.8, true, value_text);
+    draw_text(
+        cr,
+        font,
+        7.8,
+        true,
+        value_text,
+        378.0 - vw,
+        label_y + 1.0,
+        pal.fg_muted.with_alpha(dim),
+    );
+
+    let tx = 22.0;
+    let tw = 356.0;
+    let th = 6.0;
+    let ty = track_y - th * 0.5;
+    rounded_rect(cr, tx, ty, tw, th, 3.0);
+    set_rgba(
+        cr,
+        if light {
+            Rgba::new(0.09, 0.18, 0.22, 0.14 * dim)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 0.14 * dim)
+        },
+    );
+    let _ = cr.fill();
+    let frac = if enabled { (pct / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+    let fill_w = tw * frac;
+    if fill_w > 1.0 {
+        let fg = LinearGradient::new(tx, ty, tx + tw, ty);
+        let c1 = pal.accent;
+        let c2 = pal
+            .accent
+            .mix(pal.blue, 0.35)
+            .mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.12);
+        fg.add_color_stop_rgba(0.0, c1.r, c1.g, c1.b, 1.0);
+        fg.add_color_stop_rgba(1.0, c2.r, c2.g, c2.b, 1.0);
+        rounded_rect(cr, tx, ty, fill_w, th, 3.0);
+        let _ = cr.set_source(&fg);
+        let _ = cr.fill();
+    }
+    if enabled {
+        let kx = tx + fill_w;
+        set_rgba(cr, Rgba::new(1.0, 1.0, 1.0, 1.0));
+        cr.new_path();
+        cr.arc(kx, track_y, 6.6, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill_preserve();
+        set_rgba(cr, pal.accent);
+        cr.set_line_width(2.0);
+        let _ = cr.stroke();
+        for i in 0..20 {
+            let sx = tx + (tw / 20.0) * i as f64;
+            hits.push(HitRegion {
+                x: sx,
+                y: track_y - 11.0,
+                w: tw / 20.0,
+                h: 22.0,
+                target: HitTarget::PopupAction {
+                    action: format!("{}:{}", action_prefix, (i + 1) * 5),
+                },
+            });
+        }
+    }
+}
+
+/// Atrium Control Center popover (400×456): media card, volume/brightness sliders,
+/// quick toggles (Wi-Fi/Bluetooth/Noturno/Foco) and session actions.
+fn render_control_center_popup(
+    cr: &Context,
+    state: &ShellState,
+    wf: f64,
+    hf: f64,
+) -> Vec<HitRegion> {
+    let pal = &state.config.palette;
+    let font = &state.config.font_family;
+    let light = pal.light_mode;
+    let tau = std::f64::consts::TAU;
+    let mut hits = Vec::new();
+
+    draw_atrium_glass(cr, pal, 1.0, 1.0, wf - 2.0, hf - 2.0, 22.0, false);
+
+    // Header
+    draw_text(cr, font, 8.2, true, "CENTRO DE CONTROLE", 22.0, 15.0, pal.accent);
+    let date_lbl = atrium_date_label();
+    let (dw, _) = measure_text(cr, font, 7.4, true, &date_lbl);
+    draw_text(cr, font, 7.4, true, &date_lbl, wf - 22.0 - dw, 17.0, pal.fg_muted);
+
+    // Media card
+    rounded_rect(cr, 18.0, 50.0, 364.0, 118.0, 18.0);
+    set_rgba(
+        cr,
+        if light {
+            Rgba::new(1.0, 1.0, 1.0, 0.52)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 0.06)
+        },
+    );
+    let _ = cr.fill();
+    set_rgba(
+        cr,
+        if light {
+            Rgba::new(1.0, 1.0, 1.0, 0.88)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 0.12)
+        },
+    );
+    cr.set_line_width(1.0);
+    rounded_rect(cr, 18.5, 50.5, 363.0, 117.0, 17.5);
+    let _ = cr.stroke();
+
+    // Album art
+    let (ax, ay, asz) = (32.0, 66.0, 76.0);
+    let ag = LinearGradient::new(ax, ay, ax + asz, ay + asz);
+    let g1 = if light {
+        pal.blue.mix(pal.accent, 0.35).mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.22)
+    } else {
+        pal.blue.mix(pal.accent, 0.35).mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.14)
+    };
+    let g2 = pal.accent;
+    let g3 = pal.accent.mix(Rgba::new(0.0, 0.0, 0.0, 1.0), 0.18);
+    ag.add_color_stop_rgba(0.0, g1.r, g1.g, g1.b, 1.0);
+    ag.add_color_stop_rgba(0.48, g2.r, g2.g, g2.b, 1.0);
+    ag.add_color_stop_rgba(1.0, g3.r, g3.g, g3.b, 1.0);
+    rounded_rect(cr, ax, ay, asz, asz, 20.0);
+    let _ = cr.set_source(&ag);
+    let _ = cr.fill();
+    let (acx, acy) = (ax + asz * 0.5, ay + asz * 0.5);
+    cr.new_path();
+    cr.arc(acx, acy, 21.0, 0.0, tau);
+    set_rgba(cr, Rgba::new(1.0, 1.0, 1.0, 0.42));
+    cr.set_line_width(1.1);
+    let _ = cr.stroke();
+    cr.new_path();
+    cr.arc(acx, acy, 5.5, 0.0, tau);
+    set_rgba(cr, Rgba::new(0.04, 0.09, 0.12, 0.34));
+    let _ = cr.fill();
+    ic_atrium_note(cr, acx, acy, Rgba::new(1.0, 1.0, 1.0, 0.95));
+
+    let media_active = state.media.active && !state.media.title.is_empty();
+    let playing = media_active && state.media.playing;
+    if media_active {
+        let title = atrium_truncate_width(cr, font, 11.2, true, &state.media.title, 228.0);
+        let artist_line = if state.media.artist.is_empty() {
+            if playing {
+                "Tocando agora".to_string()
+            } else {
+                "Pausado".to_string()
+            }
+        } else {
+            state.media.artist.clone()
+        };
+        let artist = atrium_truncate_width(cr, font, 8.4, false, &artist_line, 240.0);
+        draw_text(cr, font, 11.2, true, &title, 122.0, 69.0, pal.fg_default);
+        draw_text(cr, font, 8.4, false, &artist, 122.0, 88.0, pal.fg_muted);
+    } else {
+        draw_text(cr, font, 11.2, true, "Nenhuma mídia", 122.0, 69.0, pal.fg_default);
+        draw_text(
+            cr,
+            font,
+            8.4,
+            false,
+            "Abra um player para começar",
+            122.0,
+            88.0,
+            pal.fg_muted,
+        );
+    }
+
+    let ctrl_col = if media_active {
+        pal.fg_default
+    } else {
+        pal.fg_muted.with_alpha(0.5)
+    };
+    let prev_hov = state.hover_popup_action.as_deref() == Some("media-prev");
+    set_rgba(cr, if prev_hov && media_active { pal.accent } else { ctrl_col });
+    cr.new_path();
+    cr.move_to(124.0, 120.0);
+    cr.line_to(118.0, 126.0);
+    cr.line_to(124.0, 132.0);
+    cr.close_path();
+    let _ = cr.fill();
+    cr.set_line_width(1.8);
+    cr.new_path();
+    cr.move_to(117.0, 120.0);
+    cr.line_to(117.0, 132.0);
+    let _ = cr.stroke();
+    if media_active {
+        hits.push(HitRegion {
+            x: 107.0,
+            y: 110.0,
+            w: 24.0,
+            h: 32.0,
+            target: HitTarget::PopupAction {
+                action: "media-prev".into(),
+            },
+        });
+    }
+
+    set_rgba(
+        cr,
+        if media_active {
+            pal.accent
+        } else {
+            pal.accent.with_alpha(0.45)
+        },
+    );
+    cr.new_path();
+    cr.arc(148.0, 126.0, 13.5, 0.0, tau);
+    let _ = cr.fill();
+    set_rgba(cr, pal.accent_fg);
+    if playing {
+        rounded_rect(cr, 143.0, 120.0, 3.4, 12.0, 1.2);
+        let _ = cr.fill();
+        rounded_rect(cr, 149.6, 120.0, 3.4, 12.0, 1.2);
+        let _ = cr.fill();
+    } else {
+        cr.new_path();
+        cr.move_to(143.8, 119.6);
+        cr.line_to(155.0, 126.0);
+        cr.line_to(143.8, 132.4);
+        cr.close_path();
+        let _ = cr.fill();
+    }
+    hits.push(HitRegion {
+        x: 132.0,
+        y: 110.0,
+        w: 32.0,
+        h: 32.0,
+        target: HitTarget::PopupAction {
+            action: "media-toggle".into(),
+        },
+    });
+
+    let next_hov = state.hover_popup_action.as_deref() == Some("media-next");
+    set_rgba(cr, if next_hov && media_active { pal.accent } else { ctrl_col });
+    cr.new_path();
+    cr.move_to(172.0, 120.0);
+    cr.line_to(166.0, 126.0);
+    cr.line_to(172.0, 132.0);
+    cr.close_path();
+    let _ = cr.fill();
+    cr.set_line_width(1.8);
+    cr.new_path();
+    cr.move_to(173.0, 120.0);
+    cr.line_to(173.0, 132.0);
+    let _ = cr.stroke();
+    if media_active {
+        hits.push(HitRegion {
+            x: 163.0,
+            y: 110.0,
+            w: 24.0,
+            h: 32.0,
+            target: HitTarget::PopupAction {
+                action: "media-next".into(),
+            },
+        });
+    }
+
+    // Session strip (poller has no MPRIS position, so the track shows state, not a fake clock).
+    rounded_rect(cr, 196.0, 124.0, 154.0, 4.0, 2.0);
+    set_rgba(
+        cr,
+        if light {
+            Rgba::new(0.09, 0.18, 0.22, 0.14)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 0.14)
+        },
+    );
+    let _ = cr.fill();
+    if media_active {
+        rounded_rect(cr, 196.0, 124.0, 16.0, 4.0, 2.0);
+        set_rgba(cr, pal.accent);
+        let _ = cr.fill();
+    }
+    draw_text(
+        cr,
+        font,
+        6.6,
+        true,
+        if media_active {
+            if playing { "TOCANDO" } else { "PAUSADO" }
+        } else {
+            "MÍDIA"
+        },
+        196.0,
+        136.0,
+        pal.fg_muted,
+    );
+    let (rw, _) = measure_text(cr, font, 6.6, false, "MPRIS2");
+    draw_text(cr, font, 6.6, false, "MPRIS2", 350.0 - rw, 136.0, pal.fg_muted);
+
+    // Sliders
+    let vol_pct = state.audio.sink_volume.min(100);
+    let vol_text = if state.audio.sink_muted {
+        "Mudo".to_string()
+    } else {
+        format!("{}%", state.audio.sink_volume)
+    };
+    draw_cc_slider(
+        cr,
+        pal,
+        font,
+        "Volume",
+        vol_pct as f64,
+        181.0,
+        206.0,
+        "volume",
+        true,
+        "cc-vol-set",
+        &vol_text,
+        &mut hits,
+    );
+    let bri_ok = state.brightness_available;
+    let bri_pct = state.brightness_percent.min(100) as f64;
+    let bri_text = if bri_ok {
+        format!("{}%", state.brightness_percent)
+    } else {
+        "n/d".to_string()
+    };
+    draw_cc_slider(
+        cr,
+        pal,
+        font,
+        "Brilho",
+        bri_pct,
+        228.0,
+        253.0,
+        "bright",
+        bri_ok,
+        "cc-bri-set",
+        &bri_text,
+        &mut hits,
+    );
+
+    // Quick toggle tiles
+    let wifi_active = state.wifi_enabled;
+    let bt_active = state.bluetooth_available && state.bluetooth_enabled;
+    let (fill, stroke, _) = atrium_chip_colors(pal);
+    let tiles: [(&str, &str, bool, bool, &str); 4] = [
+        ("Wi-Fi", "wifi", wifi_active, true, "cc-wifi"),
+        ("Bluetooth", "bluetooth", bt_active, state.bluetooth_available, "cc-bluetooth"),
+        ("Noturno", "moon", state.night_mode, true, "cc-night"),
+        ("Foco", "focus", state.dnd, true, "cc-focus"),
+    ];
+    let mut tx = 21.0;
+    for (label, kind, active, available, action) in tiles {
+        let (x0, y0, tw, th, tr) = (tx, 282.0, 82.0, 58.0, 16.0);
+        let hovered = state.hover_popup_action.as_deref() == Some(action);
+        let dim = if available { 1.0 } else { 0.42 };
+        let (tfill, tstroke, ic, tc) = if active && available {
+            (
+                pal.accent.with_alpha(
+                    (if light { 0.14 } else { 0.16 }) + if hovered { 0.06 } else { 0.0 },
+                ),
+                pal.accent.with_alpha(if light { 0.38 } else { 0.42 }),
+                pal.accent,
+                pal.accent,
+            )
+        } else {
+            let f = if hovered {
+                fill.mix(pal.accent, 0.22)
+            } else {
+                fill
+            };
+            (
+                f.with_alpha(f.a * dim),
+                stroke.with_alpha(stroke.a * dim),
+                pal.fg_muted.with_alpha(dim),
+                pal.fg_muted.with_alpha(dim),
+            )
+        };
+        rounded_rect(cr, x0, y0, tw, th, tr);
+        set_rgba(cr, tfill);
+        let _ = cr.fill();
+        set_rgba(cr, tstroke);
+        cr.set_line_width(1.0);
+        rounded_rect(cr, x0 + 0.5, y0 + 0.5, tw - 1.0, th - 1.0, tr - 0.5);
+        let _ = cr.stroke();
+        let icx = x0 + tw * 0.5;
+        let icy = y0 + 21.0;
+        match kind {
+            "wifi" => ic_atrium_wifi(cr, icx, icy - 1.0, ic, active && available),
+            "bluetooth" => ic_atrium_bluetooth(cr, icx, icy, ic),
+            "moon" => ic_atrium_moon(cr, icx, icy, ic),
+            _ => ic_atrium_focus(cr, icx, icy, ic),
+        }
+        let (lw, _) = measure_text(cr, font, 7.2, true, label);
+        draw_text(cr, font, 7.2, true, label, icx - lw * 0.5, y0 + 38.0, tc);
+        hits.push(HitRegion {
+            x: x0,
+            y: y0,
+            w: tw,
+            h: th,
+            target: HitTarget::PopupAction {
+                action: action.into(),
+            },
+        });
+        tx += 92.0;
+    }
+
+    // Divider + session actions
+    set_rgba(cr, atrium_divider_color(pal));
+    cr.set_line_width(1.0);
+    cr.new_path();
+    cr.move_to(22.0, 362.5);
+    cr.line_to(378.0, 362.5);
+    let _ = cr.stroke();
+
+    let actions: [(&str, &str, &str); 4] = [
+        ("Bloquear", "lock", "cc-lock"),
+        ("Sair", "logout", "cc-logout"),
+        ("Reiniciar", "reboot", "cc-reboot"),
+        ("Desligar", "power", "cc-poweroff"),
+    ];
+    let mut ax = 68.0;
+    let cy = 394.0;
+    for (label, kind, action) in actions {
+        let hovered = state.hover_popup_action.as_deref() == Some(action);
+        let (sfill, sstroke) = if hovered {
+            (
+                pal.accent.with_alpha(if light { 0.14 } else { 0.18 }),
+                pal.accent.with_alpha(0.40),
+            )
+        } else if light {
+            (Rgba::new(1.0, 1.0, 1.0, 0.50), Rgba::new(1.0, 1.0, 1.0, 0.85))
+        } else {
+            (Rgba::new(1.0, 1.0, 1.0, 0.06), Rgba::new(1.0, 1.0, 1.0, 0.12))
+        };
+        cr.new_path();
+        cr.arc(ax, cy, 20.0, 0.0, tau);
+        set_rgba(cr, sfill);
+        let _ = cr.fill_preserve();
+        set_rgba(cr, sstroke);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+        let col = if kind == "power" {
+            if light {
+                pal.red.mix(Rgba::new(0.55, 0.03, 0.05, 1.0), 0.45)
+            } else {
+                pal.red
+            }
+        } else if kind == "lock" {
+            pal.accent
+        } else {
+            pal.fg_default
+        };
+        match kind {
+            "lock" => ic_atrium_lock(cr, ax, cy, col),
+            "logout" => ic_atrium_logout(cr, ax, cy, col),
+            "reboot" => ic_atrium_reboot(cr, ax, cy, col),
+            _ => ic_atrium_power(cr, ax, cy, col),
+        }
+        let (lw, _) = measure_text(cr, font, 7.0, true, label);
+        draw_text(
+            cr,
+            font,
+            7.0,
+            true,
+            label,
+            ax - lw * 0.5,
+            cy + 24.0,
+            if hovered { pal.fg_default } else { pal.fg_muted },
+        );
+        hits.push(HitRegion {
+            x: ax - 26.0,
+            y: cy - 24.0,
+            w: 52.0,
+            h: 72.0,
+            target: HitTarget::PopupAction {
+                action: action.into(),
+            },
+        });
+        ax += 88.0;
+    }
+
     hits
 }
 
@@ -2812,4 +4782,323 @@ pub fn render_tooltip(cr: &Context, pal: &Palette, font: &str, text: &str) -> (u
     stroke_border_edges(cr, 1.0, 1.0, w as f64 - 2.0, h as f64 - 2.0, 7.0, BorderLoc::All, 1.0, pal.accent.with_alpha(0.55));
     draw_text(cr, font, 9.0, false, &clean, 10.0, (h as f64 - th) * 0.5, pal.fg_default);
     (w, h)
+}
+
+#[cfg(test)]
+mod atrium_tests {
+    use super::*;
+    use crate::config::{parse_config_str, Palette, Rgba};
+    use crate::state::{ActivePopup, NotificationItem, ShellState, TrayItem, WorkspaceInfo};
+    use std::collections::BTreeMap;
+    use std::time::Instant;
+
+    const ATRIUM_LAYOUT: &str = r#"
+[bar]
+scale = 0.88
+location = "top"
+inset-edge = 0.75
+inset-ends = 0.75
+padding = 0.14
+padding-ends = 0.25
+module-gap = 0.80
+bg = "transparent"
+background-opacity = 0
+border-width = 0
+shadow = "none"
+rounding = "none"
+button-rounding = "full"
+button-group-rounding = "full"
+button-group-padding = 0.22
+button-group-module-gap = 0.30
+
+[[bar.layout]]
+monitor = "*"
+show = true
+left = [{ name = "island-brand", modules = ["dashboard", "hyprland-workspaces", "window-title"] }]
+center = [{ name = "island-pulse", modules = ["media", "cava", "clock"] }]
+right = [{ name = "island-status", modules = ["weather", "cpu", "ram", "volume", "network", "notifications", "systray", "control-center"] }]
+
+[modules.hyprland-workspaces]
+min-workspace-count = 5
+workspace-map = { 1 = { label = "01" }, 2 = { label = "02" }, 3 = { label = "03" }, 4 = { label = "04" }, 5 = { label = "05" } }
+[modules.clock]
+format = "%H:%M"
+icon-show = false
+label-show = true
+[modules.cava]
+bars = 7
+[modules.volume]
+label-show = false
+[modules.network]
+label-show = false
+[modules.notifications]
+label-show = false
+"#;
+
+    fn hex(s: &str) -> Rgba {
+        Rgba::from_hex(s).unwrap()
+    }
+
+    fn palette(light: bool) -> Palette {
+        if light {
+            Palette {
+                bg_base: hex("#f5fafd"),
+                bg_surface: hex("#eef4f8"),
+                bg_elevated: hex("#ffffff"),
+                fg_default: hex("#16262d"),
+                fg_muted: hex("#5b6d76"),
+                accent: hex("#005d76"),
+                accent_fg: hex("#ffffff"),
+                red: hex("#ad0d13"),
+                yellow: hex("#c48a27"),
+                green: hex("#146c2e"),
+                blue: hex("#535374"),
+                light_mode: true,
+            }
+        } else {
+            Palette {
+                bg_base: hex("#0f1417"),
+                bg_surface: hex("#151b1f"),
+                bg_elevated: hex("#232c31"),
+                fg_default: hex("#dee3e6"),
+                fg_muted: hex("#9eabb2"),
+                accent: hex("#8ad0ee"),
+                accent_fg: hex("#003343"),
+                red: hex("#ffb4ab"),
+                yellow: hex("#e8c46a"),
+                green: hex("#6ad48f"),
+                blue: hex("#c5c3ea"),
+                light_mode: false,
+            }
+        }
+    }
+
+    fn sample_state(light: bool, popup: ActivePopup) -> ShellState {
+        let mut cfg = parse_config_str(ATRIUM_LAYOUT);
+        cfg.theme_dna = ThemeDna::Atrium;
+        cfg.palette = palette(light);
+        cfg.font_family = "VictorMono Nerd Font".to_string();
+        let mut st = ShellState::new(cfg);
+        let mut ws = BTreeMap::new();
+        for id in 1..=5 {
+            ws.insert(
+                id,
+                WorkspaceInfo {
+                    id,
+                    name: format!("0{id}"),
+                    monitor: "DP-2".into(),
+                    windows: if id <= 2 { 1 } else { 0 },
+                    active: id == 1,
+                    urgent: false,
+                },
+            );
+        }
+        st.workspaces = ws;
+        st.active_workspace_by_monitor.insert("DP-2".into(), 1);
+        st.focused_workspace = 1;
+        st.active_window.title = "kitty · ~/dotfiles".into();
+        st.cpu_percent = 18;
+        st.ram_percent = 46;
+        st.ram_used_gb = 7.4;
+        st.ram_total_gb = 16.0;
+        st.weather_temp = "22°C".into();
+        st.weather_desc = "Limpo".into();
+        st.audio.sink_volume = 62;
+        st.network.kind = "wifi".into();
+        st.network.ssid = "Atrium-5G".into();
+        st.network.iface = "wlan0".into();
+        st.network.ip = "192.168.1.42".into();
+        st.media.active = true;
+        st.media.playing = true;
+        st.media.title = "Weightless".into();
+        st.media.artist = "Solar Fields".into();
+        st.cava_bars = vec![0.35, 0.7, 0.5, 1.0, 0.6, 0.85, 0.32];
+        st.brightness_available = true;
+        st.brightness_percent = 80;
+        st.wifi_enabled = true;
+        st.night_mode = false;
+        st.dnd = true;
+        let now = Instant::now();
+        for i in 0..3u32 {
+            st.notifications.push_back(NotificationItem {
+                id: i + 1,
+                app_name: "Soberano".into(),
+                app_icon: String::new(),
+                summary: format!("Notificação {}", i + 1),
+                body: "Corpo de teste".into(),
+                urgency: 1,
+                actions: Vec::new(),
+                created_at: now,
+                timestamp_hm: "23:47".into(),
+                expire_ms: 5000,
+                toast_visible: false,
+                read: false,
+            });
+        }
+        st.unread_notif_count();
+        st.tray_items = vec![
+            TrayItem {
+                key: "k1".into(),
+                bus_name: "org.a".into(),
+                object_path: "/a".into(),
+                id: "a".into(),
+                title: "Alpha".into(),
+                icon_name: String::new(),
+                icon_theme_path: String::new(),
+                pixmap: None,
+                menu_path: String::new(),
+                item_is_menu: false,
+            },
+            TrayItem {
+                key: "k2".into(),
+                bus_name: "org.b".into(),
+                object_path: "/b".into(),
+                id: "b".into(),
+                title: "Beta".into(),
+                icon_name: String::new(),
+                icon_theme_path: String::new(),
+                pixmap: None,
+                menu_path: String::new(),
+                item_is_menu: false,
+            },
+            TrayItem {
+                key: "k3".into(),
+                bus_name: "org.c".into(),
+                object_path: "/c".into(),
+                id: "c".into(),
+                title: "Gamma".into(),
+                icon_name: String::new(),
+                icon_theme_path: String::new(),
+                pixmap: None,
+                menu_path: String::new(),
+                item_is_menu: false,
+            },
+        ];
+        st.popup = popup;
+        st
+    }
+
+    fn count_alpha(surface: &mut ImageSurface) -> usize {
+        let data = surface.data().unwrap();
+        data.chunks_exact(4).filter(|px| px[3] != 0).count()
+    }
+
+    #[link(name = "cairo")]
+    extern "C" {
+        fn cairo_surface_write_to_png(
+            surface: *mut cairo::ffi::cairo_surface_t,
+            filename: *const libc::c_char,
+        ) -> i32;
+    }
+
+    fn save_png(surface: &ImageSurface, path: &std::path::Path) {
+        let _ = surface.flush();
+        if let Ok(cpath) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) {
+            unsafe {
+                let _ = cairo_surface_write_to_png(surface.to_raw_none(), cpath.as_ptr());
+            }
+        }
+    }
+
+    fn bake_preview(path: &std::path::Path, w: u32, h: u32, light: bool, draw: impl Fn(&Context)) {
+        let surface = ImageSurface::create(Format::ARgb32, w as i32, h as i32).unwrap();
+        let cr = Context::new(&surface).unwrap();
+        let (c1, c2) = if light {
+            ("#e8f1f5", "#cfdfe7")
+        } else {
+            ("#0c1216", "#1b252b")
+        };
+        let c1 = hex(c1);
+        let c2 = hex(c2);
+        let g = LinearGradient::new(0.0, 0.0, w as f64, h as f64);
+        g.add_color_stop_rgba(0.0, c1.r, c1.g, c1.b, 1.0);
+        g.add_color_stop_rgba(1.0, c2.r, c2.g, c2.b, 1.0);
+        cr.rectangle(0.0, 0.0, w as f64, h as f64);
+        let _ = cr.set_source(&g);
+        let _ = cr.fill();
+        draw(&cr);
+        save_png(&surface, path);
+    }
+
+    #[test]
+    fn atrium_renders_islands_and_control_center() {
+        for light in [true, false] {
+            let st = sample_state(light, ActivePopup::None);
+            let mut surface = ImageSurface::create(Format::ARgb32, 1920, 54).unwrap();
+            {
+            let cr = Context::new(&surface).unwrap();
+            let mut icons = IconCache::new();
+            let hits = render_bar(&cr, &st, &mut icons, "DP-2", 1920, 54);
+            drop(cr);
+            assert!(count_alpha(&mut surface) > 50_000, "atrium bar should paint islands");
+            assert!(hits.iter().any(|h| matches!(
+                &h.target,
+                HitTarget::Module { id, .. } if id == "control-center"
+            )));
+            assert!(hits.iter().any(|h| matches!(
+                &h.target,
+                HitTarget::Module { id, .. } if id == "dashboard"
+            )));
+            assert!(hits.iter().any(|h| matches!(
+                &h.target,
+                HitTarget::Module { id, .. } if id == "clock"
+            )));
+            assert!(hits.iter().any(|h| matches!(
+                &h.target,
+                HitTarget::Workspace { id } if *id == 1
+            )));
+
+            let st_popup = sample_state(light, ActivePopup::ControlCenter);
+            let mut popup = ImageSurface::create(Format::ARgb32, 400, 456).unwrap();
+            let pcr = Context::new(&popup).unwrap();
+            let phits = render_popup(&pcr, &st_popup, 400, 456);
+            drop(pcr);
+            assert!(count_alpha(&mut popup) > 100_000, "control center should paint");
+            assert!(phits.iter().any(|h| matches!(
+                &h.target,
+                HitTarget::PopupAction { action } if action == "cc-wifi"
+            )));
+            assert!(phits.iter().any(|h| matches!(
+                &h.target,
+                HitTarget::PopupAction { action } if action == "cc-vol-set:60"
+            )));
+            assert!(phits.iter().any(|h| matches!(
+                &h.target,
+                HitTarget::PopupAction { action } if action == "cc-poweroff"
+            )));
+            }
+
+            if let Ok(dir) = std::env::var("ATRIUM_PREVIEW_DIR") {
+                let dir = std::path::PathBuf::from(dir);
+                let _ = std::fs::create_dir_all(&dir);
+                let tag = if light { "light" } else { "dark" };
+                // Bar preview over a daylight/night gradient (1080x120 strip, bar centered)
+                bake_preview(&dir.join(format!("atrium_bar_{tag}.png")), 1080, 110, light, |cr| {
+                    cr.save().ok();
+                    cr.translate(0.0, 28.0);
+                    cr.scale(1080.0 / 1920.0, 1.0);
+                    let st = sample_state(light, ActivePopup::None);
+                    // Re-render at full res scaled down would shrink font; instead render at 1080 width directly.
+                    let mut ic = IconCache::new();
+                    let _ = render_bar(cr, &st, &mut ic, "DP-2", 1920, 54);
+                    cr.restore().ok();
+                });
+                bake_preview(&dir.join(format!("atrium_bar_{tag}_full.png")), 1920, 110, light, |cr| {
+                    cr.save().ok();
+                    cr.translate(0.0, 28.0);
+                    let st = sample_state(light, ActivePopup::None);
+                    let mut ic = IconCache::new();
+                    let _ = render_bar(cr, &st, &mut ic, "DP-2", 1920, 54);
+                    cr.restore().ok();
+                });
+                bake_preview(&dir.join(format!("atrium_popup_{tag}.png")), 520, 560, light, |cr| {
+                    cr.save().ok();
+                    cr.translate(60.0, 52.0);
+                    let st = sample_state(light, ActivePopup::ControlCenter);
+                    let _ = render_popup(cr, &st, 400, 456);
+                    cr.restore().ok();
+                });
+            }
+        }
+    }
 }

@@ -249,6 +249,7 @@ pub enum ThemeDna {
     Origami,
     Tape,
     Biolum,
+    Atrium,
     External,
 }
 
@@ -278,6 +279,7 @@ impl ThemeDna {
             "origami" => Self::Origami,
             "tape" => Self::Tape,
             "biolum" => Self::Biolum,
+            "atrium" => Self::Atrium,
             "external_theme" => Self::External,
             _ => Self::Default,
         }
@@ -484,6 +486,10 @@ pub struct BarConfig {
     pub dashboard_left: String,
     pub dashboard_right: String,
     pub dashboard_middle: String,
+    pub dashboard_lock: String,
+    pub dashboard_logout: String,
+    pub dashboard_reboot: String,
+    pub dashboard_poweroff: String,
     pub clock_format: String,
     pub clock_show_seconds: bool,
     pub clock_label_show: bool,
@@ -564,6 +570,10 @@ impl Default for BarConfig {
             dashboard_left: "bash -c '$HOME/dotfiles/scripts/soberano-dashboard-rs'".to_string(),
             dashboard_right: "bash -c '$HOME/dotfiles/scripts/soberano-dashboard-rs'".to_string(),
             dashboard_middle: "bash -c '$HOME/dotfiles/scripts/soberano-overview.sh'".to_string(),
+            dashboard_lock: "bash -c '([ -x $HOME/dotfiles/scripts/soberano-lock-rs ] && (pidof soberano-lock-rs || $HOME/dotfiles/scripts/soberano-lock-rs)) || (command -v hyprlock && (pidof hyprlock || hyprlock)) || loginctl lock-session'".to_string(),
+            dashboard_logout: "bash -c 'hyprctl dispatch exit 2>/dev/null || loginctl terminate-session ${XDG_SESSION_ID:-}'".to_string(),
+            dashboard_reboot: "systemctl reboot".to_string(),
+            dashboard_poweroff: "systemctl poweroff".to_string(),
             clock_format: "%H:%M  •  %a %d %b".to_string(),
             clock_show_seconds: true,
             clock_label_show: true,
@@ -1095,6 +1105,22 @@ pub fn parse_config_str(raw_toml: &str) -> BarConfig {
             if !mc.is_empty() {
                 cfg.dashboard_middle = mc.to_string();
             }
+            let lk = str_val(d, "dropdown-lock-command", "");
+            if !lk.is_empty() {
+                cfg.dashboard_lock = lk.to_string();
+            }
+            let lo = str_val(d, "dropdown-logout-command", "");
+            if !lo.is_empty() {
+                cfg.dashboard_logout = lo.to_string();
+            }
+            let rb = str_val(d, "dropdown-reboot-command", "");
+            if !rb.is_empty() {
+                cfg.dashboard_reboot = rb.to_string();
+            }
+            let pw = str_val(d, "dropdown-poweroff-command", "");
+            if !pw.is_empty() {
+                cfg.dashboard_poweroff = pw.to_string();
+            }
         }
 
         if let Some(ws) = mods.get("hyprland-workspaces").and_then(|v| v.as_table()) {
@@ -1252,7 +1278,15 @@ pub fn load_live_config() -> BarConfig {
     cfg.font_family = detect_font_family(&styles_dir);
     if cfg.theme_dna == ThemeDna::External {
         if let Ok(ext_raw) = fs::read_to_string(styles_dir.join("_external_theme.scss")) {
-            cfg.external_hints = parse_external_scss(&ext_raw);
+            let low = ext_raw.to_ascii_lowercase();
+            if low.contains("soberano_dna: atrium")
+                || low.contains("soberano-dna: atrium")
+                || low.contains("soberano_dna:atrium")
+            {
+                cfg.theme_dna = ThemeDna::Atrium;
+            } else {
+                cfg.external_hints = parse_external_scss(&ext_raw);
+            }
         }
     }
 
@@ -1285,6 +1319,9 @@ impl BarConfig {
         let eff_scale = (self.scale * self.styling_scale).clamp(0.75, 1.35);
         let base = if self.location.is_vertical() {
             44.0 * eff_scale
+        } else if self.theme_dna == ThemeDna::Atrium {
+            // 61 × 0.88 ≈ 54 px islands, matching the Atrium concept board.
+            61.0 * eff_scale
         } else {
             50.0 * eff_scale
         };
@@ -1387,5 +1424,29 @@ interval-ms = 60000
         assert_eq!(h.ws_radius, Some(999.0));
         assert!(h.ws_active_solid);
         assert!(h.bar_top_accent);
+    }
+
+    #[test]
+    fn atrium_dna_thickness_and_session_commands() {
+        assert_eq!(ThemeDna::from_scss_partial("atrium"), ThemeDna::Atrium);
+        assert_eq!(ThemeDna::from_scss_partial("_atrium"), ThemeDna::Atrium);
+        let mut cfg = parse_config_str(
+            r#"
+[bar]
+scale = 0.88
+location = "top"
+[modules.dashboard]
+dropdown-lock-command = "lock-cmd"
+dropdown-logout-command = "logout-cmd"
+dropdown-reboot-command = "reboot-cmd"
+dropdown-poweroff-command = "poweroff-cmd"
+"#,
+        );
+        cfg.theme_dna = ThemeDna::Atrium;
+        assert_eq!(cfg.bar_thickness(), 54);
+        assert_eq!(cfg.dashboard_lock, "lock-cmd");
+        assert_eq!(cfg.dashboard_logout, "logout-cmd");
+        assert_eq!(cfg.dashboard_reboot, "reboot-cmd");
+        assert_eq!(cfg.dashboard_poweroff, "poweroff-cmd");
     }
 }

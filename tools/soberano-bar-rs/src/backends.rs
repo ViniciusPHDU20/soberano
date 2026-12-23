@@ -583,6 +583,275 @@ pub fn toggle_mute(state: &Arc<Mutex<ShellState>>, ping: &Ping, is_mic: bool) {
     ping.ping();
 }
 
+/// Runs a short-lived probe with a hard timeout so UI/poller threads never hang on a stuck
+/// bluetoothctl / nmcli daemon.
+fn run_cmd_timeout(program: &str, args: &[&str], timeout_ms: u64) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let mut out = String::new();
+                if let Some(mut stdout) = child.stdout.take() {
+                    let _ = stdout.read_to_string(&mut out);
+                }
+                return Some(out);
+            }
+            Ok(None) => {
+                if started.elapsed().as_millis() as u64 >= timeout_ms {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(12));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+fn query_wifi_enabled() -> Option<bool> {
+    let out = run_cmd_timeout("/usr/bin/nmcli", &["radio", "wifi"], 500)?;
+    let low = out.to_ascii_lowercase();
+    if low.contains("disabled") {
+        Some(false)
+    } else if low.contains("enabled") {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+fn query_bluetooth_state() -> Option<(bool, bool)> {
+    let has_adapter = fs::read_dir("/sys/class/bluetooth")
+        .map(|mut rd| rd.next().is_some())
+        .unwrap_or(false);
+    if !has_adapter {
+        return Some((false, false));
+    }
+    let enabled = run_cmd_timeout("/usr/bin/bluetoothctl", &["show"], 450)
+        .map(|out| {
+            out.lines()
+                .any(|l| l.trim().eq_ignore_ascii_case("Powered: yes"))
+        })
+        .unwrap_or(false);
+    Some((true, enabled))
+}
+
+fn backlight_device() -> Option<(String, u64, Option<u64>)> {
+    let rd = fs::read_dir("/sys/class/backlight").ok()?;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let dir = entry.path();
+        let max = fs::read_to_string(dir.join("max_brightness"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        if max == 0 {
+            continue;
+        }
+        let cur = fs::read_to_string(dir.join("brightness"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        return Some((name, max, cur));
+    }
+    None
+}
+
+fn query_brightness() -> Option<u32> {
+    let (_, max, cur) = backlight_device()?;
+    let cur = cur?;
+    Some((((cur as f64) * 100.0 / (max as f64)).round() as u32).min(100))
+}
+
+fn read_night_mode() -> bool {
+    fs::read_to_string(home_dir().join(".config/hypr/.current_shader"))
+        .map(|s| s.trim().eq_ignore_ascii_case("night-warm"))
+        .unwrap_or(false)
+}
+
+pub fn set_volume_percent(state: &Arc<Mutex<ShellState>>, ping: &Ping, pct: u32) {
+    let pct = pct.min(150);
+    let arg = format!("{:.2}", pct as f64 / 100.0);
+    let _ = Command::new("/usr/bin/wpctl")
+        .args(["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", &arg])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let (sv, sm, srcv, srcm) = query_audio_state();
+    if let Ok(mut st) = state.lock() {
+        let dur = st.config.osd.duration_ms;
+        st.audio.sink_volume = sv;
+        st.audio.sink_muted = sm;
+        st.audio.source_volume = srcv;
+        st.audio.source_muted = srcm;
+        if st.config.osd.enabled {
+            st.osd = Some(OsdState {
+                kind: "volume".into(),
+                label: "Volume".into(),
+                percent: sv,
+                muted: sm,
+                expires_at: Instant::now() + Duration::from_millis(dur),
+            });
+        }
+        st.bump();
+    }
+    ping.ping();
+}
+
+pub fn set_brightness_percent(state: &Arc<Mutex<ShellState>>, ping: &Ping, pct: u32) {
+    let pct = pct.min(100);
+    let Some((dev, max, _)) = backlight_device() else {
+        if let Ok(mut st) = state.lock() {
+            st.brightness_available = false;
+            st.bump();
+        }
+        ping.ping();
+        return;
+    };
+    let raw = ((pct as f64 / 100.0) * max as f64).round() as u64;
+    let raw_s = raw.to_string();
+    let _ = Command::new("/usr/bin/brightnessctl")
+        .args(["-q", "-d", &dev, "set", &raw_s])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Ok(mut st) = state.lock() {
+        let dur = st.config.osd.duration_ms;
+        st.brightness_available = true;
+        st.brightness_percent = pct;
+        if st.config.osd.enabled {
+            st.osd = Some(OsdState {
+                kind: "brightness".into(),
+                label: "Brilho".into(),
+                percent: pct,
+                muted: false,
+                expires_at: Instant::now() + Duration::from_millis(dur),
+            });
+        }
+        st.bump();
+    }
+    ping.ping();
+}
+
+pub fn toggle_wifi(state: &Arc<Mutex<ShellState>>, ping: &Ping) {
+    let target = if let Ok(mut st) = state.lock() {
+        let next = !st.wifi_enabled;
+        st.wifi_enabled = next;
+        st.bump();
+        next
+    } else {
+        return;
+    };
+    ping.ping();
+    spawn_shell_detached(&format!(
+        "/usr/bin/nmcli radio wifi {}",
+        if target { "on" } else { "off" }
+    ));
+    let state_c = Arc::clone(state);
+    let ping_c = ping.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1400));
+        if let Some(actual) = query_wifi_enabled() {
+            if let Ok(mut st) = state_c.lock() {
+                if st.wifi_enabled != actual {
+                    st.wifi_enabled = actual;
+                    st.bump();
+                    drop(st);
+                    ping_c.ping();
+                }
+            }
+        }
+    });
+}
+
+pub fn toggle_bluetooth(state: &Arc<Mutex<ShellState>>, ping: &Ping) {
+    let target = if let Ok(mut st) = state.lock() {
+        if !st.bluetooth_available {
+            return;
+        }
+        let next = !st.bluetooth_enabled;
+        st.bluetooth_enabled = next;
+        st.bump();
+        Some(next)
+    } else {
+        None
+    };
+    let Some(enable) = target else { return };
+    ping.ping();
+    spawn_shell_detached(&format!(
+        "/usr/bin/timeout 2 /usr/bin/bluetoothctl power {}",
+        if enable { "on" } else { "off" }
+    ));
+    let state_c = Arc::clone(state);
+    let ping_c = ping.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1400));
+        if let Some((avail, actual)) = query_bluetooth_state() {
+            if let Ok(mut st) = state_c.lock() {
+                if st.bluetooth_available != avail || st.bluetooth_enabled != actual {
+                    st.bluetooth_available = avail;
+                    st.bluetooth_enabled = actual;
+                    st.bump();
+                    drop(st);
+                    ping_c.ping();
+                }
+            }
+        }
+    });
+}
+
+pub fn toggle_night_mode(state: &Arc<Mutex<ShellState>>, ping: &Ping) {
+    if let Ok(mut st) = state.lock() {
+        st.night_mode = !st.night_mode;
+        st.bump();
+    }
+    ping.ping();
+    spawn_shell_detached(&format!(
+        "{}/dotfiles/scripts/soberano-theme-rs shader toggle-night",
+        home_dir().display()
+    ));
+    let state_c = Arc::clone(state);
+    let ping_c = ping.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1400));
+        let actual = read_night_mode();
+        if let Ok(mut st) = state_c.lock() {
+            if st.night_mode != actual {
+                st.night_mode = actual;
+                st.bump();
+                drop(st);
+                ping_c.ping();
+            }
+        }
+    });
+}
+
+fn weather_code_label(code: i64) -> &'static str {
+    match code {
+        0 => "Limpo",
+        1 => "Quase limpo",
+        2 => "Parcial. nublado",
+        3 => "Nublado",
+        45 | 48 => "Névoa",
+        51 | 53 | 55 | 56 | 57 => "Garoa",
+        61 | 63 | 65 | 66 | 67 => "Chuva",
+        71 | 73 | 75 | 77 => "Neve",
+        80 | 81 | 82 => "Pancadas",
+        85 | 86 => "Neve",
+        95 | 96 | 99 => "Tempestade",
+        _ => "",
+    }
+}
+
 pub fn spawn_system_poller(state: Arc<Mutex<ShellState>>, ping: Ping) {
     thread::spawn(move || {
         let mut prev_cpu = read_cpu_ticks();
@@ -629,6 +898,18 @@ pub fn spawn_system_poller(state: Arc<Mutex<ShellState>>, ping: Ping) {
             } else {
                 None
             };
+            let wifi_state = if tick % 5 == 0 { query_wifi_enabled() } else { None };
+            let bt_state = if tick % 5 == 0 { query_bluetooth_state() } else { None };
+            let brightness_state = if tick % 5 == 0 {
+                Some(query_brightness())
+            } else {
+                None
+            };
+            let night_state = if tick % 5 == 0 {
+                Some(read_night_mode())
+            } else {
+                None
+            };
 
             let mut changed = false;
             if let Ok(mut st) = state.lock() {
@@ -640,6 +921,10 @@ pub fn spawn_system_poller(state: Arc<Mutex<ShellState>>, ping: Ping) {
                 let prev_batt = st.battery.clone();
                 let prev_audio = st.audio.clone();
                 let prev_net_st = st.network.clone();
+                let prev_wifi = st.wifi_enabled;
+                let prev_bt = (st.bluetooth_available, st.bluetooth_enabled);
+                let prev_bri = (st.brightness_available, st.brightness_percent);
+                let prev_night = st.night_mode;
 
                 if let Some(c) = cpu_pct {
                     st.cpu_percent = c;
@@ -676,6 +961,27 @@ pub fn spawn_system_poller(state: Arc<Mutex<ShellState>>, ping: Ping) {
                         st.network.ip = ip;
                     }
                 }
+                if let Some(w) = wifi_state {
+                    st.wifi_enabled = w;
+                }
+                if let Some((avail, en)) = bt_state {
+                    st.bluetooth_available = avail;
+                    st.bluetooth_enabled = if avail { en } else { false };
+                }
+                if let Some(b) = brightness_state {
+                    match b {
+                        Some(pct) => {
+                            st.brightness_available = true;
+                            st.brightness_percent = pct;
+                        }
+                        None => {
+                            st.brightness_available = false;
+                        }
+                    }
+                }
+                if let Some(n) = night_state {
+                    st.night_mode = n;
+                }
                 changed = st.cpu_percent != prev_cpu_pct
                     || st.ram_percent != prev_ram_pct
                     || st.storage_percent != prev_stor
@@ -683,7 +989,11 @@ pub fn spawn_system_poller(state: Arc<Mutex<ShellState>>, ping: Ping) {
                     || (st.net_up_bps / 1024) != prev_up
                     || st.battery != prev_batt
                     || st.audio != prev_audio
-                    || st.network != prev_net_st;
+                    || st.network != prev_net_st
+                    || st.wifi_enabled != prev_wifi
+                    || (st.bluetooth_available, st.bluetooth_enabled) != prev_bt
+                    || (st.brightness_available, st.brightness_percent) != prev_bri
+                    || st.night_mode != prev_night;
                 if changed {
                     st.bump();
                 }
@@ -738,8 +1048,14 @@ pub fn spawn_weather_poller(state: Arc<Mutex<ShellState>>, ping: Ping) {
                                                     .and_then(|c| c.get("temperature_2m"))
                                                     .and_then(|t| t.as_f64())
                                                 {
+                                                    let code = wv
+                                                        .get("current")
+                                                        .and_then(|c| c.get("weather_code"))
+                                                        .and_then(|c| c.as_i64())
+                                                        .unwrap_or(-1);
                                                     if let Ok(mut st) = state.lock() {
                                                         st.weather_temp = format!("{}°C", temp.round() as i32);
+                                                        st.weather_desc = weather_code_label(code).to_string();
                                                         st.bump();
                                                     }
                                                     ping.ping();
@@ -1091,6 +1407,7 @@ pub fn spawn_control_socket(state: Arc<Mutex<ShellState>>, ping: Ping, dbus_tx: 
                             ActivePopup::Notifications => "Notifications".to_string(),
                             ActivePopup::Media => "Media".to_string(),
                             ActivePopup::Network => "Network".to_string(),
+                            ActivePopup::ControlCenter => "ControlCenter".to_string(),
                             ActivePopup::TrayMenu { submenu_id, .. } => format!(
                                 "TrayMenu(entries={},sub={:?})",
                                 st.tray_menu_entries.len(),
@@ -1206,6 +1523,21 @@ pub fn spawn_control_socket(state: Arc<Mutex<ShellState>>, ping: Ping, dbus_tx: 
                         st.bump();
                     }
                     ping.ping();
+                }
+                "toggle-control-center" | "control-center" => {
+                    if let Ok(mut st) = state.lock() {
+                        st.popup = if st.popup == ActivePopup::ControlCenter {
+                            ActivePopup::None
+                        } else {
+                            st.popup_anchor_x = 0;
+                            st.popup_monitor.clear();
+                            ActivePopup::ControlCenter
+                        };
+                        st.hover_popup_action = None;
+                        st.bump();
+                    }
+                    ping.ping();
+                    let _ = writer.write_all(b"ok\n");
                 }
                 _ => {}
             }

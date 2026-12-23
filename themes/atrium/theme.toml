@@ -1,0 +1,103 @@
+schema = 1
+slug = "atrium"
+name = "Atrium"
+tagline = "Três Ilhas de Vidro • Acrílico Fosco Adaptativo • Acentos Matugen"
+author = "ViniciusPHDU20"
+version = "1.0.0"
+min_soberano = "2.2.3"
+tags = ["light", "glass", "atrium", "islands", "adaptive", "teal"]
+
+base_theme_id = 15
+base_preset = 1
+matugen_scheme = "tonal-spot"
+matugen_contrast = "0.10"
+matugen_light = true
+anim_profile = "2. Smooth-Fluid"
+sound_slug = "atrium"
+icon_theme = "Papirus-Light"
+cursor_theme = "acrylic-studio-clean"
+kitty_opacity = "0.92"
+dash_icon = "emblem.svg"
+wallpaper = "wallpaper.webp"
+bar_scss = "bar.scss"
+replace_base_scss = true
+shader = "shader.glsl"
+hud_mode = "acrylic-rings"
+wayle_location = "top"
+border_size = 1
+rounding = 14
+gaps_in = 8
+gaps_out = 14
+blur = true
+
+wayle_layout = """
+[[bar.layout]]
+monitor = "*"
+show = true
+left = [{ name = "island-brand", modules = ["dashboard", "hyprland-workspaces", "window-title"] }]
+center = [{ name = "island-pulse", modules = ["media", "cava", "clock"] }]
+right = [{ name = "island-status", modules = ["weather", "cpu", "ram", "volume", "network", "notifications", "systray", "control-center"] }]
+"""
+
+[wayle.bar]
+scale = 0.88
+inset-edge = 0.75
+inset-ends = 0.75
+padding = 0.14
+padding-ends = 0.25
+module-gap = 0.80
+bg = "transparent"
+background-opacity = 0
+border-location = "none"
+border-width = 0
+shadow = "none"
+rounding = "none"
+button-rounding = "full"
+button-group-rounding = "full"
+button-variant = "basic"
+button-group-background = "bg-base"
+button-group-opacity = 82
+
+[wayle.modules.hyprland-workspaces]
+app-icons-show = false
+active-indicator = "background"
+min-workspace-count = 5
+workspace-map = { 1 = { label = "01" }, 2 = { label = "02" }, 3 = { label = "03" }, 4 = { label = "04" }, 5 = { label = "05" } }
+
+[wayle.modules.clock]
+format = "%H:%M"
+icon-show = false
+label-show = true
+
+[wayle.modules.cava]
+bars = 7
+
+[wayle.modules.volume]
+label-show = false
+
+[wayle.modules.network]
+label-show = false
+
+[wayle.modules.notifications]
+label-show = false
+
+[animation]
+bezier = [0.22, 1.0, 0.36, 1.0]
+speed = 3.0
+win_style = "popin 88%"
+ws_style = "slidefade 15%"
+
+[ui]
+texture_preset = 29
+shell_bg_alpha = 0.9
+shell_border_alpha = 0.4
+neutral_shell_border = false
+shell_bw = 1
+shell_radius = 18
+card_radius = 18
+control_radius = 14
+pill_radius = 26
+thumb_radius = 12
+font_preset = "victor-mono"
+title_transform = "none"
+letter_spacing = "0.35px"
