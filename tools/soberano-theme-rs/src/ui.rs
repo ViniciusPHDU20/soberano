@@ -842,6 +842,20 @@ fn build_css(theme_id: u8) -> String {
     )
 }
 
+/// Official theme card thumbnail source: prefer the bespoke per-theme preview
+/// captured from the live desktop (`assets/theme-previews/theme-NN.webp`),
+/// falling back to the shared wallpaper on installs without the preview pack.
+fn official_theme_preview_path(dotfiles: &Path, id: u8, wallpaper_file: &str) -> PathBuf {
+    let preview = dotfiles
+        .join("assets/theme-previews")
+        .join(format!("theme-{id:02}.webp"));
+    if preview.is_file() {
+        preview
+    } else {
+        dotfiles.join("wallpapers").join(wallpaper_file)
+    }
+}
+
 fn ensure_thumb_named(wp_path: &Path, thumb_dir: &Path, key: &str) -> Option<PathBuf> {
     let dst = thumb_dir.join(format!("{key}.png"));
     let fresh = fs::metadata(&dst)
@@ -1294,7 +1308,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         theme_cards.push((hay, child));
         thumb_slots.push((
             format!("theme-{:02}", t.id),
-            dotfiles.join("wallpapers").join(t.wallpaper_file),
+            official_theme_preview_path(&dotfiles, t.id, t.wallpaper_file),
             pic,
         ));
     }
@@ -2790,5 +2804,23 @@ mod tests {
         }
         assert_eq!(studio_style(21).shell_radius, 0);
         assert_eq!(studio_style(23).shell_radius, 22);
+    }
+
+    #[test]
+    fn official_theme_thumbnail_prefers_bespoke_preview_and_falls_back_to_wallpaper() {
+        let root = std::env::temp_dir().join(format!("soberano-thumb-test-{}", std::process::id()));
+        let preview_dir = root.join("assets/theme-previews");
+        let wall_dir = root.join("wallpapers");
+        fs::create_dir_all(&preview_dir).unwrap();
+        fs::create_dir_all(&wall_dir).unwrap();
+        let wallpaper = wall_dir.join("Mountain.webp");
+        fs::write(&wallpaper, b"wall").unwrap();
+        // No preview yet: falls back to the shared wallpaper.
+        assert_eq!(official_theme_preview_path(&root, 1, "Mountain.webp"), wallpaper);
+        // Bespoke preview present: wins over the wallpaper.
+        let preview = preview_dir.join("theme-01.webp");
+        fs::write(&preview, b"prev").unwrap();
+        assert_eq!(official_theme_preview_path(&root, 1, "Mountain.webp"), preview);
+        let _ = fs::remove_dir_all(&root);
     }
 }
