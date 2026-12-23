@@ -17,13 +17,13 @@ void main() {
     float dist = length(dir);
 
     // Gentle radial edge aberration (keeps text crisp across center/mid-screen)
-    float strength = pow(dist, 3.0) * 0.0016;
+    float strength = pow(dist, 2.4) * 0.0042;
     float r = texture(tex, uv - dir * strength).r;
     float g = texture(tex, uv).g;
     float b = texture(tex, uv + dir * strength).b;
 
-    vec3 col = vec3(r * 1.012, g, b * 1.018);
-    col = clamp(((col - 0.5) * 1.025) + 0.5, 0.0, 1.0);
+    vec3 col = vec3(r * 1.03, g, b * 1.05);
+    col = clamp(((col - 0.5) * 1.06) + 0.5, 0.0, 1.0);
 
     // Subtle cyber corner brackets (3..17px)
     vec2 res = vec2(textureSize(tex, 0));
@@ -32,7 +32,7 @@ void main() {
     if (c.x >= 3.0 && c.x <= 18.0 && c.y >= 3.0 && c.y <= 18.0) {
         float ret = max(hairline(c.x - 3.0, 1.2), hairline(c.y - 3.0, 1.2));
         vec3 neon = (px.x < res.x * 0.5) ? vec3(0.05, 0.92, 1.0) : vec3(0.96, 0.24, 0.86);
-        col = mix(col, neon, clamp(ret * 0.24, 0.0, 1.0));
+        col = mix(col, neon, clamp(ret * 0.42, 0.0, 1.0));
     }
 
     fragColor = vec4(col, 1.0);

@@ -23,8 +23,8 @@ void main() {
     vec4 pix = texture(tex, v_texcoord);
     vec3 col = pix.rgb;
 
-    col = applyVibrance(col, 0.14);
-    col = applyContrast(col, 1.035);
+    col = applyVibrance(col, 0.35);
+    col = applyContrast(col, 1.08);
 
     fragColor = vec4(col, pix.a);
 }
