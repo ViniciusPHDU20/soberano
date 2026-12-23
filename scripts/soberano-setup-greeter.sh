@@ -127,7 +127,8 @@ sync_cache() {
         soberano_active_ext_theme.txt \
         soberano_active_theme_ui.toml \
         soberano_active_font.txt \
-        soberano_matugen_light.txt
+        soberano_matugen_light.txt \
+        soberano_active_variant.txt
     do
         if [ -f "$CACHE_SRC/$f" ]; then
             cp -f "$CACHE_SRC/$f" "$GREETER_CACHE/$f" 2>/dev/null || true

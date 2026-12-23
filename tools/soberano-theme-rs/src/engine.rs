@@ -12,7 +12,10 @@ use std::time::Duration;
 use crate::specs::{
     resolve_preset, HudCompanion, PresetSpec, ThemeSpec, BAR_DEFAULTS, PRESETS,
 };
-use crate::store::ExternalTheme;
+use crate::store::{
+    active_variant_dark, clear_active_variant, write_active_variant, ExternalTheme,
+    ACTIVE_VARIANT_FILE,
+};
 use crate::toml_edit::{replace_bar_layout, update_kitty_opacity, update_toml_table, upsert_ini_key};
 
 pub fn home_dir() -> PathBuf {
@@ -1403,6 +1406,7 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
     // Clear any previously active external Store theme overrides
     let _ = fs::remove_file(cache.join(soberano_theme_style::ACTIVE_EXT_SLUG_FILE));
     let _ = fs::remove_file(cache.join(soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE));
+    clear_active_variant();
     let _ = fs::remove_file(dotfiles.join("config/wayle/styles/_external_theme.scss"));
 
     write_file_ensuring_dir(&cache.join("soberano_active_theme.txt"), &format!("{}\n", theme.id))?;
@@ -1578,9 +1582,25 @@ pub fn apply_theme(theme: &ThemeSpec) -> Result<(), String> {
 
 /// Applies an installed external Store theme (`~/.local/share/soberano/themes/<slug>/`)
 /// using the exact same Wayle/Matugen/Hyprland/Shader/GTK4 pipeline with zero Rust recompile.
-pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
+pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Result<(), String> {
     let dotfiles = dotfiles_dir();
     let cache = cache_dir();
+
+    let has_dark = ext.has_dark_variant();
+    if variant == Some(true) && !has_dark {
+        return Err(format!(
+            "O tema '{}' ({}) não possui variante escura instalada.",
+            ext.name, ext.slug
+        ));
+    }
+    let same_active =
+        soberano_theme_style::active_external_slug().as_deref() == Some(ext.slug.as_str());
+    let dark = match variant {
+        Some(force) => force && has_dark,
+        None => has_dark && same_active && active_variant_dark(),
+    };
+    let effective_light = ext.matugen_light && !dark;
+    write_active_variant(dark)?;
 
     write_file_ensuring_dir(
         &cache.join(soberano_theme_style::ACTIVE_THEME_FILE),
@@ -1607,14 +1627,19 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
     )?;
     write_file_ensuring_dir(
         &cache.join("soberano_matugen_light.txt"),
-        if ext.matugen_light { "true\n" } else { "false\n" },
+        if effective_light { "true\n" } else { "false\n" },
     )?;
     write_file_ensuring_dir(
         &cache.join("soberano_active_sound.txt"),
         &format!("{}\n", ext.sound_slug),
     )?;
 
-    println!(":: Aplicando Tema da Loja: {} ({})", ext.name, ext.slug);
+    println!(
+        ":: Aplicando Tema da Loja: {} ({}){}",
+        ext.name,
+        ext.slug,
+        if dark { " — variante escura" } else { "" }
+    );
 
     // Sync unique Store typography (Cairo HUD, Wayle SCSS, Fuzzel, Kitty, File Manager)
     let active_ui = soberano_theme_style::ThemeUiStyle::active();
@@ -1640,7 +1665,7 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
                 .spawn();
         }
     }
-    apply_icon_theme(&ext.icon_theme, &dotfiles, ext.matugen_light);
+    apply_icon_theme(ext.icon_theme_for(dark), &dotfiles, effective_light);
 
     let cursor_bin = dotfiles.join("scripts/soberano-cursors-gen-rs");
     if cursor_bin.is_file() {
@@ -1673,7 +1698,7 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
             &[
                 ("matugen-scheme", &scheme_val),
                 ("matugen-contrast", &ext.matugen_contrast),
-                ("matugen-light", if ext.matugen_light { "true" } else { "false" }),
+                ("matugen-light", if effective_light { "true" } else { "false" }),
             ],
         );
         next = update_toml_table(&next, "modules.dashboard", &[("icon-override", &icon_val)]);
@@ -1844,8 +1869,8 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
         let _ = fs::write(&kitty_cfg, next);
     }
 
-    // 4. Wallpaper + Matugen color extraction
-    let wp_path = ext.wallpaper_path();
+    // 4. Wallpaper + Matugen color extraction (light or dark variant wallpaper)
+    let wp_path = ext.wallpaper_path_for(dark);
     let wp_bin = dotfiles.join("scripts/wallpaper-picker-rs");
     let wp_script = dotfiles.join("scripts/WallpaperSelect.sh");
     if wp_path.is_file() {
@@ -1882,14 +1907,15 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
     }
 
     // 6. Refresh open GTK3/GTK4 file manager windows + adaptive GLSL screen shader
-    refresh_open_gtk_windows(ext.matugen_light);
-    if ext.shader.ends_with(".glsl") {
-        let sh_abs = ext.dir.join(&ext.shader);
+    refresh_open_gtk_windows(effective_light);
+    let shader_name = ext.shader_for(dark);
+    if shader_name.ends_with(".glsl") {
+        let sh_abs = ext.dir.join(shader_name);
         if sh_abs.is_file() {
             let _ = apply_shader(&sh_abs.to_string_lossy(), &dotfiles);
         }
     } else {
-        let _ = apply_shader(&ext.shader, &dotfiles);
+        let _ = apply_shader(shader_name, &dotfiles);
     }
 
     // 7. Reload Hyprland + Kitty + sync system greeter cache if writable
@@ -1910,8 +1936,13 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
 
     let title = format!("󰏘 {} (Loja)", ext.name);
     let body = format!(
-        "Autor: {} • v{}\nBase: Preset #{} • Cursor: {} • {}",
-        ext.author, ext.version, ext.base_preset, ext.cursor_theme, ext.matugen_scheme
+        "Autor: {} • v{}{}\nBase: Preset #{} • Cursor: {} • {}",
+        ext.author,
+        ext.version,
+        if dark { " • Modo Escuro" } else { "" },
+        ext.base_preset,
+        ext.cursor_theme,
+        ext.matugen_scheme
     );
     let _ = Command::new("notify-send")
         .args(["-u", "normal", "-a", "Soberano Store", &title, &body])
@@ -1921,8 +1952,10 @@ pub fn apply_external_theme(ext: &ExternalTheme) -> Result<(), String> {
         .spawn();
 
     println!(
-        "✓ Tema externo '{}' ({}) aplicado com sucesso",
-        ext.name, ext.slug
+        "✓ Tema externo '{}' ({}) aplicado com sucesso{}",
+        ext.name,
+        ext.slug,
+        if dark { " (modo escuro)" } else { "" }
     );
     Ok(())
 }
@@ -1956,6 +1989,7 @@ fn sync_greeter_cache(cache: &Path, wallpaper: Option<&Path>) {
         soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE,
         soberano_theme_style::ACTIVE_FONT_FILE,
         soberano_theme_style::MATUGEN_LIGHT_FILE,
+        ACTIVE_VARIANT_FILE,
     ] {
         let src = cache.join(rel);
         let target = dst.join(rel);

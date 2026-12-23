@@ -774,6 +774,25 @@ fn build_css(theme_id: u8) -> String {
             background-color: alpha(@accent_color, 0.22);
             border-color: @accent_color;
         }}
+        button.ts-variant-btn {{
+            background-image: linear-gradient(180deg, alpha(@accent_color, 0.22), alpha(@accent_color, 0.08));
+            background-color: alpha(@card_bg_color, 0.74);
+            border: 1px solid alpha(@accent_color, 0.58);
+            border-radius: {tab_radius}px;
+            padding: 5px 10px;
+            font-size: 11px;
+            font-weight: 800;
+            color: @accent_color;
+            box-shadow: none;
+            outline-color: alpha(@accent_color, 0.72);
+            transition: background-color 140ms ease, border-color 140ms ease;
+        }}
+        button.ts-variant-btn:hover {{
+            background-image: none;
+            background-color: alpha(@accent_color, 0.32);
+            border-color: @accent_color;
+            color: @window_fg_color;
+        }}
         button.ts-action-danger {{
             background-image: none;
             background-color: alpha(@window_fg_color, 0.06);
@@ -938,6 +957,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     let active_ext = active_ext_slug
         .as_deref()
         .and_then(|slug| installed_ext.iter().find(|e| e.slug == slug));
+    let active_variant_dark = crate::store::active_variant_dark();
     let theme_style = studio_style(active_theme);
 
     let provider = CssProvider::new();
@@ -1002,9 +1022,14 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     title.add_css_class("ts-title");
     title.set_halign(gtk4::Align::Start);
     let sub_text = if let Some(ext) = active_ext {
+        let variant_lbl = if active_variant_dark && ext.has_dark_variant() {
+            "  •  Modo Escuro"
+        } else {
+            ""
+        };
         format!(
-            "Ativo: Loja • {} ({})  •  Preset #{:02}  •  100% Adaptável via Matugen",
-            ext.name, ext.slug, active_preset
+            "Ativo: Loja • {} ({}){}  •  Preset #{:02}  •  100% Adaptável via Matugen",
+            ext.name, ext.slug, variant_lbl, active_preset
         )
     } else {
         format!(
@@ -1082,8 +1107,11 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     // Installed Store themes appear first with a crisp `LOJA` badge
     for ext in &installed_ext {
         let is_active = active_ext_slug.as_deref() == Some(ext.slug.as_str());
+        let has_dark = ext.has_dark_variant();
+        let is_dark_active = is_active && active_variant_dark && has_dark;
         let btn = Button::new();
         btn.add_css_class("ts-card");
+        btn.set_hexpand(true);
         if is_active {
             btn.add_css_class("ts-card-active");
         }
@@ -1111,6 +1139,12 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         name_lbl.set_hexpand(true);
         top_meta.append(&name_lbl);
+        if has_dark {
+            top_meta.append(&make_chip(
+                if is_dark_active { "ESCURO" } else { "CLARO" },
+                is_dark_active,
+            ));
+        }
         if is_active {
             top_meta.append(&make_chip("ATIVO", true));
         } else {
@@ -1139,12 +1173,41 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
             spawn_self_detached(std::slice::from_ref(&arg));
         });
 
+        let wrap = GtkBox::new(Orientation::Vertical, 6);
+        wrap.set_hexpand(true);
+        wrap.append(&btn);
+        if has_dark {
+            let target_dark = !is_dark_active;
+            let label = if is_dark_active {
+                "☀ Modo claro"
+            } else if is_active {
+                "🌙 Modo escuro"
+            } else {
+                "🌙 Aplicar no escuro"
+            };
+            let btn_variant = Button::with_label(label);
+            btn_variant.add_css_class("ts-variant-btn");
+            btn_variant.set_tooltip_text(Some(if is_dark_active {
+                "Voltar para a variante clara deste tema"
+            } else {
+                "Aplicar a variante escura com wallpaper preto equivalente"
+            }));
+            let slug_v = ext.slug.clone();
+            let closer_v = Rc::clone(&close_window);
+            btn_variant.connect_clicked(move |_| {
+                closer_v();
+                let target = if target_dark { "dark" } else { "light" };
+                spawn_self_detached(&[format!("ext:{slug_v}"), target.to_string()]);
+            });
+            wrap.append(&btn_variant);
+        }
+
         let child = gtk4::FlowBoxChild::new();
-        child.set_child(Some(&btn));
+        child.set_child(Some(&wrap));
         theme_flow.insert(&child, -1);
 
         let hay = format!(
-            "loja ext {} {} {} {} {}",
+            "loja ext {} {} {} {} {} claro escuro light dark",
             ext.slug,
             ext.name,
             ext.tagline,
@@ -1153,7 +1216,17 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         )
         .to_ascii_lowercase();
         theme_cards.push((hay, child));
-        thumb_slots.push((format!("ext-{}", ext.slug), ext.preview_path(), pic));
+        let thumb_key = if is_dark_active {
+            format!("ext-{}-dark", ext.slug)
+        } else {
+            format!("ext-{}", ext.slug)
+        };
+        let thumb_path = if is_dark_active {
+            ext.preview_path_for(true)
+        } else {
+            ext.preview_path()
+        };
+        thumb_slots.push((thumb_key, thumb_path, pic));
     }
 
     for t in THEMES {
@@ -2068,6 +2141,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
             let (entries, is_custom) = entries_ref.borrow().clone();
             let installed_now = list_installed_external_themes();
             let active_now = soberano_theme_style::active_external_slug();
+            let active_variant_dark = crate::store::active_variant_dark();
             let q = search_for_store.text().trim().to_ascii_lowercase();
 
             if entries.is_empty() {
@@ -2091,6 +2165,10 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 let installed_ext = installed_now.iter().find(|i| i.slug == entry.slug);
                 let is_installed = installed_ext.is_some();
                 let is_active = active_now.as_deref() == Some(entry.slug.as_str());
+                let dark_available = installed_ext
+                    .map(|ext| ext.has_dark_variant())
+                    .unwrap_or(false);
+                let dark_active = is_active && dark_available && active_variant_dark;
                 let has_update = installed_ext
                     .map(|loc| is_version_newer(&entry.version, &loc.version))
                     .unwrap_or(false);
@@ -2112,6 +2190,18 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 pic.add_css_class("ts-thumb-wrap");
                 pic.set_can_shrink(true);
                 card.append(&pic);
+                if dark_active {
+                    if let Some(inst) = installed_ext {
+                        let dpath = inst.preview_path_for(true);
+                        if let Ok(pb) = Pixbuf::from_file_at_scale(&dpath, 420, 168, false) {
+                            #[allow(deprecated)]
+                            let tex = gdk::Texture::for_pixbuf(&pb);
+                            pic.set_paintable(Some(&tex));
+                        } else {
+                            pic.set_filename(Some(&dpath));
+                        }
+                    }
+                }
 
                 let row1 = GtkBox::new(Orientation::Horizontal, 6);
                 let cached_emblem = store_emblems_dir().join(format!("{}-symbolic.svg", entry.slug));
@@ -2143,6 +2233,12 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 }
                 if has_update {
                     row1.append(&make_chip(&format!("↻ v{}", entry.version), true));
+                }
+                if is_installed && dark_available {
+                    row1.append(&make_chip(
+                        if dark_active { "ESCURO" } else { "CLARO" },
+                        dark_active,
+                    ));
                 }
                 row1.append(&make_chip(&format_size_mb(entry.size_bytes), false));
                 card.append(&row1);
@@ -2228,6 +2324,28 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                             spawn_self_detached(&[format!("ext:{slug_a}")]);
                         });
                         actions.append(&btn_apply);
+                    }
+
+                    if dark_available {
+                        let target = if dark_active { "light" } else { "dark" };
+                        let btn_var = Button::with_label(if dark_active {
+                            "☀ Claro"
+                        } else {
+                            "🌙 Escuro"
+                        });
+                        btn_var.add_css_class("ts-action-secondary");
+                        btn_var.set_tooltip_text(Some(if dark_active {
+                            "Voltar para a variante clara"
+                        } else {
+                            "Aplicar a variante escura com wallpaper preto equivalente"
+                        }));
+                        let slug_v = entry.slug.clone();
+                        let cl_v = Rc::clone(&closer_store);
+                        btn_var.connect_clicked(move |_| {
+                            cl_v();
+                            spawn_self_detached(&[format!("ext:{slug_v}"), target.to_string()]);
+                        });
+                        actions.append(&btn_var);
                     }
 
                     let btn_rm = Button::with_label(if has_update && !is_active {
@@ -2329,7 +2447,8 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 }
 
                 // Kick off async preview fetch (cached on disk)
-                if !entry.preview_url.is_empty() {
+                // Dark variant active already loaded its local preview synchronously.
+                if !dark_active && !entry.preview_url.is_empty() {
                     let e_prev = entry.clone();
                     let tx_prev = tx_actions.clone();
                     thread::spawn(move || {

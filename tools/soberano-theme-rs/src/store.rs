@@ -53,6 +53,17 @@ fn default_version() -> String {
     "1.0.0".to_string()
 }
 
+/// Optional dark variant declared in `[dark]` (for light-first Store themes).
+/// Compatible with older clients: unknown sections are ignored and the light
+/// wallpaper/preview remain the default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExternalDarkVariant {
+    pub wallpaper_rel: String,
+    pub preview_rel: Option<String>,
+    pub shader: Option<String>,
+    pub icon_theme: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ExternalTheme {
     pub slug: String,
@@ -97,6 +108,7 @@ pub struct ExternalTheme {
     pub launcher_layout: Option<String>,
     pub launcher_material: Option<String>,
     pub ui_toml: String,
+    pub dark: Option<ExternalDarkVariant>,
 }
 
 impl ExternalTheme {
@@ -113,6 +125,94 @@ impl ExternalTheme {
         }
         self.wallpaper_path()
     }
+
+    /// True when this light-first theme ships a usable `[dark]` variant.
+    pub fn has_dark_variant(&self) -> bool {
+        self.matugen_light
+            && self
+                .dark
+                .as_ref()
+                .map(|d| self.dir.join(&d.wallpaper_rel).is_file())
+                .unwrap_or(false)
+    }
+
+    pub fn wallpaper_path_for(&self, dark: bool) -> PathBuf {
+        if dark {
+            if let Some(ref d) = self.dark {
+                let cand = self.dir.join(&d.wallpaper_rel);
+                if cand.is_file() {
+                    return cand;
+                }
+            }
+        }
+        self.wallpaper_path()
+    }
+
+    pub fn preview_path_for(&self, dark: bool) -> PathBuf {
+        if dark {
+            if let Some(ref d) = self.dark {
+                if let Some(ref p) = d.preview_rel {
+                    let cand = self.dir.join(p);
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+                let wp = self.wallpaper_path_for(true);
+                if wp.is_file() {
+                    return wp;
+                }
+            }
+        }
+        self.preview_path()
+    }
+
+    pub fn shader_for(&self, dark: bool) -> &str {
+        if dark {
+            if let Some(ref d) = self.dark {
+                if let Some(ref sh) = d.shader {
+                    return sh.as_str();
+                }
+            }
+        }
+        &self.shader
+    }
+
+    pub fn icon_theme_for(&self, dark: bool) -> &str {
+        if dark {
+            if let Some(ref d) = self.dark {
+                if let Some(ref it) = d.icon_theme {
+                    return it.as_str();
+                }
+            }
+        }
+        &self.icon_theme
+    }
+}
+
+/// Cache marker recording whether the active external Store theme is running
+/// its light or dark variant (`"dark"` / `"light"`).
+pub const ACTIVE_VARIANT_FILE: &str = "soberano_active_variant.txt";
+
+pub fn active_variant_dark() -> bool {
+    let marker_dark = fs::read_to_string(cache_dir().join(ACTIVE_VARIANT_FILE))
+        .ok()
+        .map(|s| s.trim().eq_ignore_ascii_case("dark"))
+        .unwrap_or(false);
+    // Guard against a stale variant marker after an older client (which predates
+    // `soberano_active_variant.txt`) re-applies the light default: the baked
+    // palette polarity wins and the effective variant is light.
+    marker_dark && !soberano_theme_style::is_light_theme_active()
+}
+
+pub fn write_active_variant(dark: bool) -> Result<(), String> {
+    write_file_ensuring_dir(
+        &cache_dir().join(ACTIVE_VARIANT_FILE),
+        if dark { "dark\n" } else { "light\n" },
+    )
+}
+
+pub fn clear_active_variant() {
+    let _ = fs::remove_file(cache_dir().join(ACTIVE_VARIANT_FILE));
 }
 
 pub fn external_themes_dir() -> PathBuf {
@@ -594,6 +694,10 @@ pub fn parse_theme_toml(
     let mut launcher_layout: Option<String> = None;
     let mut launcher_material: Option<String> = None;
     let mut ui_lines: Vec<String> = Vec::new();
+    let mut dark_wallpaper_rel: Option<String> = None;
+    let mut dark_preview_rel: Option<String> = None;
+    let mut dark_shader_rel: Option<String> = None;
+    let mut dark_icon_theme: Option<String> = None;
 
     let lines: Vec<&str> = raw.lines().collect();
     let mut idx = 0usize;
@@ -705,6 +809,29 @@ pub fn parse_theme_toml(
                     ) {
                         anim_ws_style = Some(clean_val.to_string());
                     }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if section == "dark" {
+            let clean_val = strip_inline_comment(v_trim)
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+            match key {
+                "wallpaper" if !clean_val.is_empty() => {
+                    dark_wallpaper_rel = Some(clean_val.to_string())
+                }
+                "preview" if !clean_val.is_empty() => {
+                    dark_preview_rel = Some(clean_val.to_string())
+                }
+                "shader" if !clean_val.is_empty() => {
+                    dark_shader_rel = Some(clean_val.to_string())
+                }
+                "icon_theme" if !clean_val.is_empty() => {
+                    dark_icon_theme = Some(clean_val.to_string())
                 }
                 _ => {}
             }
@@ -893,6 +1020,39 @@ pub fn parse_theme_toml(
     if let Some(ref layout) = wayle_layout {
         validate_wayle_layout_no_systray(layout)?;
     }
+    let dark = if let Some(d_wp) = dark_wallpaper_rel {
+        if !is_safe_rel_path(&d_wp) {
+            return Err(format!(
+                "Caminho de wallpaper da variante escura inseguro: '{d_wp}'"
+            ));
+        }
+        if let Some(ref p) = dark_preview_rel {
+            if !is_safe_rel_path(p) {
+                return Err(format!("Caminho de preview escuro inseguro: '{p}'"));
+            }
+        }
+        if let Some(ref sh) = dark_shader_rel {
+            if !sh.ends_with(".glsl") || !is_safe_rel_path(sh) {
+                return Err(format!("Caminho de shader escuro inválido: '{sh}'"));
+            }
+        }
+        if let Some(ref it) = dark_icon_theme {
+            if !is_safe_icon_theme_name(it) {
+                return Err(format!("icon_theme escuro inválido: '{it}'"));
+            }
+        }
+        Some(ExternalDarkVariant {
+            wallpaper_rel: d_wp,
+            preview_rel: dark_preview_rel,
+            shader: dark_shader_rel,
+            icon_theme: dark_icon_theme,
+        })
+    } else {
+        if dark_preview_rel.is_some() || dark_shader_rel.is_some() || dark_icon_theme.is_some() {
+            return Err("Seção [dark] exige 'wallpaper' em theme.toml".to_string());
+        }
+        None
+    };
 
     let ui_toml = if ui_lines.is_empty() {
         String::new()
@@ -943,7 +1103,16 @@ pub fn parse_theme_toml(
         launcher_layout,
         launcher_material,
         ui_toml,
+        dark,
     })
+}
+
+fn is_safe_icon_theme_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b' ' | b'.')
+        })
 }
 
 fn strip_inline_comment(s: &str) -> &str {
@@ -973,6 +1142,32 @@ pub fn load_external_theme_dir(dir: &Path) -> Result<ExternalTheme, String> {
             ext.wallpaper_rel,
             dir.display()
         ));
+    }
+    if let Some(ref d) = ext.dark {
+        let dwp = dir.join(&d.wallpaper_rel);
+        if !dwp.is_file() {
+            return Err(format!(
+                "Wallpaper da variante escura '{}' ausente em {}",
+                d.wallpaper_rel,
+                dir.display()
+            ));
+        }
+        if let Some(ref prev) = d.preview_rel {
+            let p = dir.join(prev);
+            if !p.is_file() {
+                return Err(format!(
+                    "Preview da variante escura '{}' ausente em {}",
+                    prev,
+                    dir.display()
+                ));
+            }
+        }
+        if let Some(ref sh) = d.shader {
+            let sh_path = dir.join(sh);
+            let sh_raw = fs::read_to_string(&sh_path)
+                .map_err(|e| format!("Falha ao ler {}: {e}", sh_path.display()))?;
+            validate_shader_glsl(&sh_raw)?;
+        }
     }
     if let Some(ref scss_rel) = ext.bar_scss_rel {
         let scss_path = dir.join(scss_rel);
@@ -1465,6 +1660,7 @@ pub fn remove_external_theme(slug: &str) -> Result<bool, String> {
         let cache = cache_dir();
         let _ = fs::remove_file(cache.join(soberano_theme_style::ACTIVE_EXT_SLUG_FILE));
         let _ = fs::remove_file(cache.join(soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE));
+        clear_active_variant();
     }
     Ok(was_active)
 }
@@ -1598,6 +1794,95 @@ right = ["volume", "systray"]
         assert!(ext.wayle_layout.as_deref().unwrap().contains("[[bar.layout]]"));
         assert_eq!(ext.studio_title.as_deref(), Some("DUAL OBSIDIAN // STUDIO"));
         assert!(ext.ui_toml.contains("texture_preset = \"21\""));
+    }
+
+    #[test]
+    fn parse_theme_toml_reads_dark_variant_and_rejects_unsafe_paths() {
+        let raw = r#"
+slug = "acrylic-studio-clean"
+name = "Acrylic Studio Clean"
+matugen_light = true
+wallpaper = "wallpaper.webp"
+preview = "preview.webp"
+shader = "shader.glsl"
+icon_theme = "Papirus-Light"
+[dark]
+wallpaper = "wallpaper-dark.webp"
+preview = "preview-dark.webp"
+shader = "shader-dark.glsl"
+icon_theme = "Papirus-Dark"
+"#;
+        let ext =
+            parse_theme_toml("acrylic-studio-clean", Path::new("/tmp/nonexistent"), raw).unwrap();
+        let d = ext.dark.as_ref().expect("dark section");
+        assert_eq!(d.wallpaper_rel, "wallpaper-dark.webp");
+        assert_eq!(d.preview_rel.as_deref(), Some("preview-dark.webp"));
+        assert_eq!(ext.shader_for(false), "shader.glsl");
+        assert_eq!(ext.shader_for(true), "shader-dark.glsl");
+        assert_eq!(ext.icon_theme_for(false), "Papirus-Light");
+        assert_eq!(ext.icon_theme_for(true), "Papirus-Dark");
+        assert!(!ext.has_dark_variant(), "missing file on disk => unavailable");
+
+        let legacy = "slug = \"legacy\"\nname = \"Legacy\"\nwallpaper = \"wallpaper.webp\"\n";
+        let old = parse_theme_toml("legacy", Path::new("/tmp/legacy"), legacy).unwrap();
+        assert!(old.dark.is_none());
+        assert!(!old.has_dark_variant());
+        assert_eq!(old.icon_theme_for(true), "Papirus-Dark");
+
+        let evil = "slug = \"evil\"\nname = \"Evil\"\nwallpaper = \"w.webp\"\n[dark]\nwallpaper = \"../escape.webp\"\n";
+        assert!(parse_theme_toml("evil", Path::new("/tmp/evil"), evil).is_err());
+
+        let bad_icon = "slug = \"badicon\"\nname = \"Bad\"\nwallpaper = \"w.webp\"\n[dark]\nwallpaper = \"w2.webp\"\nicon_theme = \"Papirus; rm -rf ~\"\n";
+        assert!(parse_theme_toml("badicon", Path::new("/tmp/badicon"), bad_icon).is_err());
+
+        let missing_wp = "slug = \"missing\"\nname = \"Missing\"\nwallpaper = \"w.webp\"\n[dark]\npreview = \"p.webp\"\n";
+        assert!(parse_theme_toml("missing", Path::new("/tmp/missing"), missing_wp).is_err());
+    }
+
+    #[test]
+    fn dark_variant_validates_declared_assets_on_load() {
+        let root = std::env::temp_dir().join(format!(
+            "soberano-theme-dark-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("theme.toml"),
+            r#"
+slug = "soberano-theme-dark-test"
+name = "Dark Test"
+matugen_light = true
+wallpaper = "wallpaper.webp"
+preview = "preview.webp"
+shader = "shader.glsl"
+[dark]
+wallpaper = "wallpaper-dark.webp"
+preview = "preview-dark.webp"
+shader = "shader-dark.glsl"
+"#,
+        )
+        .unwrap();
+        for f in [
+            "wallpaper.webp",
+            "preview.webp",
+            "wallpaper-dark.webp",
+            "preview-dark.webp",
+        ] {
+            fs::write(root.join(f), b"x").unwrap();
+        }
+        fs::write(root.join("shader.glsl"), "#version 300 es\n").unwrap();
+        fs::write(root.join("shader-dark.glsl"), "#version 300 es\n").unwrap();
+
+        let ext = load_external_theme_dir(&root).expect("valid dark theme");
+        assert!(ext.has_dark_variant());
+        assert_eq!(ext.wallpaper_path_for(true), root.join("wallpaper-dark.webp"));
+        assert_eq!(ext.preview_path_for(true), root.join("preview-dark.webp"));
+        assert_eq!(ext.shader_for(true), "shader-dark.glsl");
+
+        fs::remove_file(root.join("wallpaper-dark.webp")).unwrap();
+        assert!(load_external_theme_dir(&root).is_err());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

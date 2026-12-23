@@ -27,6 +27,7 @@ MANIFEST="$SRC_DIR/theme.toml"
 [ -f "$MANIFEST" ] || { echo "✗ theme.toml não encontrado em $SRC_DIR" >&2; exit 1; }
 
 # Extract validated metadata from theme.toml using Python (build-time packaging helper)
+DARK_PREVIEW=""
 eval "$(python3 - "$MANIFEST" "$SRC_DIR" <<'PY'
 import pathlib, re, shlex, sys
 
@@ -69,10 +70,38 @@ if shader.endswith(".glsl"):
     first_line = next((l.strip() for l in sh_path.read_text(encoding="utf-8").splitlines() if l.strip()), "")
     assert first_line == "#version 300 es", f"shader deve iniciar com #version 300 es (encontrado: {first_line!r})"
 
+# Optional `[dark]` variant (light/dark dual-polarity themes)
+dark_preview = ""
+m_dark = re.search(r'(?ms)^[ \t]*\[dark\][ \t]*\n(.*?)(?=^[ \t]*\[|\Z)', raw)
+if m_dark:
+    dark_body = m_dark.group(1)
+    def get_dark(key):
+        m = re.search(rf'(?m)^\s*{re.escape(key)}\s*=\s*"([^"]*)"', dark_body)
+        return m.group(1).strip() if m else ""
+    d_wp = get_dark("wallpaper")
+    assert d_wp, "[dark] requer wallpaper"
+    assert re.fullmatch(r'[A-Za-z0-9._/-]+', d_wp) and not d_wp.startswith('/') and '..' not in d_wp.split('/'), f"dark wallpaper inseguro: {d_wp}"
+    assert (src_dir / d_wp).is_file(), f"wallpaper escuro ausente: {d_wp}"
+    d_prev = get_dark("preview")
+    if d_prev:
+        assert re.fullmatch(r'[A-Za-z0-9._/-]+', d_prev) and '..' not in d_prev.split('/'), f"preview escuro inseguro: {d_prev}"
+        assert (src_dir / d_prev).is_file(), f"preview escuro ausente: {d_prev}"
+        dark_preview = d_prev
+    d_sh = get_dark("shader")
+    if d_sh:
+        assert d_sh.endswith(".glsl") and '..' not in d_sh.split('/'), f"shader escuro inválido: {d_sh}"
+        d_path = src_dir / d_sh
+        assert d_path.is_file(), f"shader escuro ausente: {d_sh}"
+        d_first = next((l.strip() for l in d_path.read_text(encoding="utf-8").splitlines() if l.strip()), "")
+        assert d_first == "#version 300 es", f"shader escuro deve iniciar com #version 300 es (encontrado: {d_first!r})"
+    d_ico = get_dark("icon_theme")
+    if d_ico:
+        assert re.fullmatch(r'[A-Za-z0-9._ -]{1,64}', d_ico), f"icon_theme escuro inválido: {d_ico}"
+
 for k, v in [
     ("SLUG", slug), ("NAME", name), ("TAGLINE", tagline), ("AUTHOR", author),
     ("VERSION", version), ("WALLPAPER", wallpaper), ("PREVIEW", preview),
-    ("TAGS_CSV", ",".join(tags)),
+    ("TAGS_CSV", ",".join(tags)), ("DARK_PREVIEW", dark_preview),
 ]:
     print(f"{k}={shlex.quote(v)}")
 PY
@@ -88,6 +117,11 @@ elif command -v magick >/dev/null 2>&1; then
     magick "$SRC_DIR/$WALLPAPER" -filter Lanczos -resize 480x270^ -gravity center -extent 480x270 -quality 84 "$PREVIEW_DST"
 else
     cp -f "$SRC_DIR/$WALLPAPER" "$PREVIEW_DST"
+fi
+
+# Optional dark variant preview in the catalog previews/ folder (backward-compatible asset)
+if [ -n "$DARK_PREVIEW" ] && [ -f "$SRC_DIR/$DARK_PREVIEW" ]; then
+    cp -f "$SRC_DIR/$DARK_PREVIEW" "$OUT_DIR/previews/${SLUG}-dark.webp"
 fi
 
 ARCHIVE_PATH="$OUT_DIR/packages/${SLUG}.tar.zst"

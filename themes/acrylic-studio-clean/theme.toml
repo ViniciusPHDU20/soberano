@@ -1,11 +1,11 @@
 schema = 1
 slug = "acrylic-studio-clean"
 name = "Acrylic Studio Clean"
-tagline = "Três Ilhas de Vidro • Acrílico Fosco Adaptativo • Acentos Matugen"
+tagline = "Três Ilhas de Vidro • Claro & Escuro • Acrílico Fosco Adaptativo • Acentos Matugen"
 author = "ViniciusPHDU20"
-version = "3.0.0"
+version = "3.1.0"
 min_soberano = "2.2.3"
-tags = ["light", "acrylic", "glass", "atrium", "islands", "adaptive", "teal"]
+tags = ["light", "dark", "dual", "acrylic", "glass", "atrium", "islands", "adaptive", "teal"]
 
 base_theme_id = 15
 base_preset = 1
@@ -102,3 +102,9 @@ thumb_radius = 12
 font_preset = "victor-mono"
 title_transform = "none"
 letter_spacing = "0.35px"
+
+[dark]
+wallpaper = "wallpaper-dark.webp"
+preview = "preview-dark.webp"
+shader = "shader-dark.glsl"
+icon_theme = "Papirus-Dark"
