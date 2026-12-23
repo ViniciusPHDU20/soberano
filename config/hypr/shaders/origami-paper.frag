@@ -29,35 +29,36 @@ void main() {
     vec2 px = uv * res;
 
     // Warm matte washi stock + soft paper vignette
-    col = mix(col, col * vec3(1.030, 0.990, 0.930) + vec3(0.012, 0.008, 0.0), 0.36);
+    col = mix(col, col * vec3(1.012, 0.997, 0.972) + vec3(0.005, 0.003, 0.0), 0.26);
     vec2 cen = (uv - 0.5) * vec2(1.0, 1.18);
-    col *= 1.0 - smoothstep(0.32, 0.96, length(cen)) * 0.16;
+    col *= 1.0 - smoothstep(0.32, 0.96, length(cen)) * 0.09;
 
     // Tactile matte paper fiber grain + faint laid lines
-    float grain = (hash12(floor(px)) - 0.5) * 0.040;
+    float grain = (hash12(floor(px)) - 0.5) * 0.020;
     col += vec3(grain);
-    col *= 1.0 - 0.025 * step(0.5, fract(px.y / 4.0));
+    col *= 1.0 - 0.012 * step(0.5, fract(px.y / 4.0));
 
     float dl = px.x, dr = res.x - px.x, db = px.y, dt = res.y - px.y;
     float edge = min(min(dl, dr), min(db, dt));
     vec2 cDist = vec2(min(dl, dr), min(db, dt));
 
-    // Large 88px folded corners: facet shade + outer crease + inner crease
+    // Folded corners: facet shade + outer crease + inner crease (restrained)
     float diag = cDist.x + cDist.y;
-    float inFlap = 1.0 - smoothstep(84.0, 89.0, diag);
-    float creaseLine = hairline(diag - 88.0, 2.6) * 0.68;
-    float innerCrease = hairline(diag - 58.0, 1.6) * 0.42;
-    float microCrease = hairline(diag - 34.0, 1.2) * 0.26;
+    float cornerSize = 64.0;
+    float inFlap = 1.0 - smoothstep(cornerSize - 4.0, cornerSize, diag);
+    float creaseLine = hairline(diag - cornerSize, 2.0) * 0.50;
+    float innerCrease = hairline(diag - cornerSize * 0.64, 1.4) * 0.24;
+    float microCrease = hairline(diag - cornerSize * 0.38, 1.0) * 0.12;
 
     // Shaded paper facet (darker toward the corner tip) + lit lip along the crease
-    float facetShade = smoothstep(10.0, 88.0, diag);
-    col = mix(col, col * 0.80 + SOBERANO_ACCENT * 0.16, inFlap * (0.50 + facetShade * 0.22));
-    col = mix(col, SOBERANO_ACCENT, clamp(creaseLine, 0.0, 0.74));
-    col = mix(col, SOBERANO_HIGHLIGHT, clamp(innerCrease + microCrease, 0.0, 0.52));
+    float facetShade = smoothstep(8.0, cornerSize, diag);
+    col = mix(col, col * 0.90 + SOBERANO_ACCENT * 0.07, inFlap * (0.32 + facetShade * 0.10));
+    col = mix(col, SOBERANO_ACCENT, clamp(creaseLine, 0.0, 0.44));
+    col = mix(col, SOBERANO_HIGHLIGHT, clamp(innerCrease + microCrease, 0.0, 0.30));
 
-    // Outer paper edge frame + corner reinforcement triangles
-    col = mix(col, SOBERANO_ACCENT, hairline(edge - 8.0, 2.2) * 0.34);
-    col += SOBERANO_HIGHLIGHT * exp(-edge / 22.0) * 0.08;
+    // Outer paper edge frame
+    col = mix(col, SOBERANO_ACCENT, hairline(edge - 5.0, 1.8) * 0.20);
+    col += SOBERANO_HIGHLIGHT * exp(-edge / 16.0) * 0.04;
 
     fragColor = vec4(clamp(col, 0.0, 1.0), src.a);
 }

@@ -1,7 +1,7 @@
 #version 300 es
-// Baphomet Sigil — Hermetic grimoire page: obsidian-crimson grade, grand ritual
-// circle with heptagram, rune bands on top/bottom, inlaid gold/crimson frame,
-// corner diamond sigils and cardinal axis marks.
+// Baphomet Sigil — Hermetic grimoire page: obsidian-crimson grade, faint ritual
+// circle with heptagram, slim rune bands, inlaid gold/crimson frame and corner
+// diamond sigils.
 // Static (no time uniform), so Hyprland only redraws on damage (0% idle GPU).
 precision highp float;
 
@@ -38,36 +38,34 @@ void main() {
     vec2 res = vec2(textureSize(tex, 0));
     vec2 px = uv * res;
 
-    // Obsidian-crimson grimoire grade + sulfur shadow lift
-    col = clamp(((col - 0.5) * 1.07) + 0.5, 0.0, 1.0);
-    col = mix(col, col * vec3(1.045, 0.945, 0.935) + vec3(0.016, 0.002, 0.004), 0.46);
+    // Subtle obsidian-crimson grimoire grade + faint sulfur shadow lift
+    col = clamp(((col - 0.5) * 1.03) + 0.5, 0.0, 1.0);
+    col = mix(col, col * vec3(1.020, 0.978, 0.972) + vec3(0.007, 0.001, 0.002), 0.28);
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
     float shadow = pow(clamp(1.0 - luma, 0.0, 1.0), 3.2);
-    col += shadow * vec3(0.026, 0.003, 0.007);
-    col += pow(clamp(luma, 0.0, 1.0), 3.0) * SOBERANO_HIGHLIGHT * 0.05;
+    col += shadow * vec3(0.012, 0.002, 0.004);
+    col += pow(clamp(luma, 0.0, 1.0), 3.0) * SOBERANO_HIGHLIGHT * 0.024;
 
-    // Heavy obsidian vignette with crimson bleed at the corners
+    // Gentle obsidian vignette with a touch of ember at the corners
     vec2 cen = (uv - 0.5) * vec2(1.0, 1.2);
     float rC = length(cen);
     float vig = smoothstep(0.18, 0.90, rC);
-    col *= 1.0 - vig * 0.26;
-    col = mix(col, OBSIDIAN, vig * 0.18);
-    col += EMBER * smoothstep(0.45, 1.0, rC) * 0.10;
+    col *= 1.0 - vig * 0.08;
+    col = mix(col, OBSIDIAN, vig * 0.07);
+    col += EMBER * smoothstep(0.55, 1.0, rC) * 0.035;
 
-    // Grand ritual circle in the centre: inscribed rings + heptagram + radial ticks
+    // Faint ritual circle in the centre (smaller and much softer)
     vec2 mp = vec2((uv.x - 0.5) * res.x, (uv.y - 0.5) * res.y);
     float mr = length(mp);
-    float R = 0.365 * res.y;
-    float inCircle = smoothstep(R * 1.24, R * 1.16, mr);
-    float ring1 = hairline(mr - R, 2.6) * 0.62;
-    float ring2 = hairline(mr - R * 0.93, 1.6) * 0.46;
-    float ring3 = hairline(mr - R * 0.52, 2.0) * 0.40;
-    float ring4 = hairline(mr - R * 0.46, 1.2) * 0.28;
-    // radial ticks between outer rings
+    float R = 0.24 * res.y;
+    float inCircle = smoothstep(R * 1.22, R * 1.14, mr);
+    float ring1 = hairline(mr - R, 2.0) * 0.44;
+    float ring2 = hairline(mr - R * 0.93, 1.3) * 0.30;
+    float ring3 = hairline(mr - R * 0.52, 1.6) * 0.24;
+    float ring4 = hairline(mr - R * 0.46, 1.0) * 0.16;
     float ang = atan(mp.y, mp.x);
     float tickA = abs(mod(ang * 57.2958 + 2.5, 5.0) - 2.5);
-    float ticks = hairline(tickA * 0.0174533 * R, 2.0) * step(R * 0.935, mr) * step(mr, R * 0.99) * 0.44;
-    // heptagram: 7 vertices, step-3 stellation
+    float ticks = hairline(tickA * 0.0174533 * R, 1.6) * step(R * 0.935, mr) * step(mr, R * 0.99) * 0.30;
     float star = 0.0;
     for (int i = 0; i < 7; i++) {
         float a1 = float(i) * 6.2831853 / 7.0 - 1.5707963;
@@ -75,68 +73,66 @@ void main() {
         vec2 p1 = vec2(cos(a1), sin(a1)) * R * 0.92;
         vec2 p2 = vec2(cos(a2), sin(a2)) * R * 0.92;
         float d = segD(mp, p1, p2);
-        star = max(star, hairline(d, 2.0) * 0.52);
+        star = max(star, hairline(d, 1.6) * 0.34);
     }
-    // small diamonds at the 7 vertices
     float verts = 0.0;
     for (int i = 0; i < 7; i++) {
         float a1 = float(i) * 6.2831853 / 7.0 - 1.5707963;
         vec2 vp = mp - vec2(cos(a1), sin(a1)) * R * 0.92;
         float md = abs(vp.x) + abs(vp.y);
-        verts = max(verts, hairline(md - 0.016 * res.y, 1.8) * 0.72);
+        verts = max(verts, hairline(md - 0.012 * res.y, 1.4) * 0.50);
     }
-    // faint glow behind the circle so it sits in the page
-    col += SOBERANO_ACCENT * exp(-pow((mr - R * 0.7) / (0.10 * res.y), 2.0)) * 0.10;
-    col = mix(col, SOBERANO_HIGHLIGHT, clamp(ring1 + ring2 + ring3 + ring4 + ticks + star + verts, 0.0, 0.86) * 0.52 * inCircle);
-    col = mix(col, SOBERANO_ACCENT, clamp(star * 0.35 + ring3 * 0.4, 0.0, 0.6) * inCircle);
+    col += SOBERANO_ACCENT * exp(-pow((mr - R * 0.7) / (0.10 * res.y), 2.0)) * 0.040;
+    col = mix(col, SOBERANO_HIGHLIGHT, clamp(ring1 + ring2 + ring3 + ring4 + ticks + star + verts, 0.0, 0.72) * 0.22 * inCircle);
+    col = mix(col, SOBERANO_ACCENT, clamp(star * 0.35 + ring3 * 0.4, 0.0, 0.5) * inCircle);
 
-    // Rune bands along top and bottom (hash-blocked glyphs between double rules)
+    // Slim rune bands along top and bottom (small glyphs)
     float tb = min(px.y, res.y - px.y);
-    float inBand = step(34.0, tb) * step(tb, 58.0);
-    float cellX = floor(px.x / 26.0);
-    float localX = mod(px.x, 26.0);
-    float localY = mod(tb - 34.0, 24.0);
-    float glyph = step(4.0, localX) * step(localX, 22.0) * step(4.0, localY) * step(localY, 20.0);
-    float glyphOn = step(0.40, hash12(vec2(cellX, floor(tb / 24.0))));
-    float glyphCut = step(0.42, hash12(vec2(floor(localX / 6.0), cellX + 3.0)));
-    col = mix(col, SOBERANO_HIGHLIGHT, inBand * glyph * mix(glyphOn, 1.0 - glyphCut, 0.55) * 0.52);
-    col = mix(col, SOBERANO_HIGHLIGHT, (hairline(tb - 34.0, 2.0) + hairline(tb - 58.0, 2.0)) * 0.58);
-    col = mix(col, SOBERANO_ACCENT, (hairline(tb - 40.0, 1.2) + hairline(tb - 52.0, 1.2)) * 0.36);
+    float inBand = step(18.0, tb) * step(tb, 34.0);
+    float cellX = floor(px.x / 20.0);
+    float localX = mod(px.x, 20.0);
+    float localY = mod(tb - 18.0, 16.0);
+    float glyph = step(4.0, localX) * step(localX, 16.0) * step(3.0, localY) * step(localY, 13.0);
+    float glyphOn = step(0.40, hash12(vec2(cellX, floor(tb / 16.0))));
+    float glyphCut = step(0.42, hash12(vec2(floor(localX / 5.0), cellX + 3.0)));
+    col = mix(col, SOBERANO_HIGHLIGHT, inBand * glyph * mix(glyphOn, 1.0 - glyphCut, 0.55) * 0.18);
+    col = mix(col, SOBERANO_HIGHLIGHT, (hairline(tb - 18.0, 1.6) + hairline(tb - 34.0, 1.6)) * 0.22);
+    col = mix(col, SOBERANO_ACCENT, (hairline(tb - 22.0, 1.0) + hairline(tb - 30.0, 1.0)) * 0.20);
 
-    // Inlaid double frame: outer crimson 3px + gold 1.6px + inner gold hairline
+    // Inlaid double frame (slimmer)
     float dl = px.x, dr = res.x - px.x, db = px.y, dt = res.y - px.y;
     float edge = min(min(dl, dr), min(db, dt));
-    col += SOBERANO_ACCENT * exp(-edge / 22.0) * 0.12;
-    col = mix(col, SOBERANO_ACCENT, hairline(edge - 9.0, 3.4) * 0.68);
-    col = mix(col, SOBERANO_HIGHLIGHT, hairline(edge - 16.0, 1.8) * 0.58);
-    col = mix(col, SOBERANO_HIGHLIGHT, hairline(edge - 24.0, 1.2) * 0.32);
+    col += SOBERANO_ACCENT * exp(-edge / 14.0) * 0.045;
+    col = mix(col, SOBERANO_ACCENT, hairline(edge - 5.0, 2.4) * 0.30);
+    col = mix(col, SOBERANO_HIGHLIGHT, hairline(edge - 10.0, 1.4) * 0.24);
+    col = mix(col, SOBERANO_HIGHLIGHT, hairline(edge - 15.0, 1.0) * 0.16);
 
-    // Corner diamond sigils + Solomonic brackets
+    // Small corner diamond sigils + brackets
     vec2 c = vec2(min(dl, dr), min(db, dt));
-    vec2 cq = c - vec2(70.0);
-    float diamond = hairline((abs(cq.x) + abs(cq.y)) - 18.0, 2.6) * 0.72;
-    float diamondIn = hairline((abs(cq.x) + abs(cq.y)) - 9.0, 2.0) * 0.62;
-    float hArm = hairline(c.y - 44.0, 2.6) * step(38.0, c.x) * step(c.x, 128.0);
-    float vArm = hairline(c.x - 44.0, 2.6) * step(38.0, c.y) * step(c.y, 128.0);
-    float cornerGlow = exp(-length(c - vec2(70.0)) / 54.0);
-    col += SOBERANO_ACCENT * cornerGlow * 0.14;
-    col = mix(col, SOBERANO_HIGHLIGHT, clamp(diamond + hArm + vArm, 0.0, 0.82));
-    col = mix(col, SOBERANO_ACCENT, clamp(diamondIn, 0.0, 0.72));
+    vec2 cq = c - vec2(38.0);
+    float diamond = hairline((abs(cq.x) + abs(cq.y)) - 11.0, 2.0) * 0.34;
+    float diamondIn = hairline((abs(cq.x) + abs(cq.y)) - 5.5, 1.5) * 0.28;
+    float hArm = hairline(c.y - 28.0, 2.0) * step(24.0, c.x) * step(c.x, 76.0);
+    float vArm = hairline(c.x - 28.0, 2.0) * step(24.0, c.y) * step(c.y, 76.0);
+    float cornerGlow = exp(-length(c - vec2(38.0)) / 40.0);
+    col += SOBERANO_ACCENT * cornerGlow * 0.055;
+    col = mix(col, SOBERANO_HIGHLIGHT, clamp(diamond + hArm + vArm, 0.0, 0.70));
+    col = mix(col, SOBERANO_ACCENT, clamp(diamondIn, 0.0, 0.56));
 
-    // Cardinal marks at edge midpoints + arcane embers
+    // Small cardinal marks at edge midpoints
     vec2 mid = res * 0.5;
     float cardinal = 0.0;
-    if (min(dl, dr) >= 16.0 && min(dl, dr) <= 24.0) {
-        cardinal = max(cardinal, hairline(px.y - mid.y, 2.4) * step(abs(px.y - mid.y), 18.0));
+    if (min(dl, dr) >= 9.0 && min(dl, dr) <= 15.0) {
+        cardinal = max(cardinal, hairline(px.y - mid.y, 1.8) * step(abs(px.y - mid.y), 10.0));
     }
-    if (min(db, dt) >= 16.0 && min(db, dt) <= 24.0) {
-        cardinal = max(cardinal, hairline(px.x - mid.x, 2.4) * step(abs(px.x - mid.x), 18.0));
+    if (min(db, dt) >= 9.0 && min(db, dt) <= 15.0) {
+        cardinal = max(cardinal, hairline(px.x - mid.x, 1.8) * step(abs(px.x - mid.x), 10.0));
     }
-    col = mix(col, SOBERANO_HIGHLIGHT, cardinal * 0.62);
+    col = mix(col, SOBERANO_HIGHLIGHT, cardinal * 0.34);
 
-    float mote = step(0.9965, hash12(floor(px * 0.5)));
-    col += SOBERANO_HIGHLIGHT * mote * 0.30;
-    col += vec3((hash12(floor(px * 0.75)) - 0.5) * 0.026);
+    float mote = step(0.9980, hash12(floor(px * 0.5)));
+    col += SOBERANO_HIGHLIGHT * mote * 0.14;
+    col += vec3((hash12(floor(px * 0.75)) - 0.5) * 0.014);
 
     fragColor = vec4(clamp(col, 0.0, 1.0), src.a);
 }
