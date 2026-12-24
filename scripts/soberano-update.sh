@@ -327,6 +327,32 @@ check_hypr_config() {
         "critical"
 }
 
+# Recarrega o live wallpaper ativo com os binários recém-instalados. Sem isso,
+# engine e watcher continuam rodando o inode antigo até o próximo wallpaper.
+reload_active_livewallpaper_after_update() {
+    local picker="$DOTFILES_DIR/scripts/wallpaper-picker-rs"
+    local state_file="${XDG_CACHE_HOME:-$HOME/.cache}/soberano_livewallpaper.state"
+    [ -x "$picker" ] || return 0
+    [ -s "$state_file" ] || return 0
+
+    local live_active=false
+    if command -v systemctl >/dev/null 2>&1 \
+        && systemctl --user is-active --quiet soberano-livewallpaper.service 2>/dev/null; then
+        live_active=true
+    elif command -v pgrep >/dev/null 2>&1 \
+        && { pgrep -f '(^|/)linux-wallpaperengine([[:space:]]|$)' >/dev/null 2>&1 \
+            || pgrep -f '(^|/)mpvpaper([[:space:]]|$)' >/dev/null 2>&1; }; then
+        live_active=true
+    fi
+    [ "$live_active" = true ] || return 0
+
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 15 "$picker" --live-reload >/dev/null 2>&1 || true
+    else
+        "$picker" --live-reload >/dev/null 2>&1 || true
+    fi
+}
+
 # Updaters anteriores ao backup de runtime podiam deixar o índice não
 # resolvido (`git stash pop` falhou e ninguém olhou). Sem isso, todo pull
 # seguinte falha e a máquina fica presa numa versão antiga para sempre.
@@ -1342,6 +1368,12 @@ post_pull() {
 
     if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(tools/soberano-cursors-gen-rs/|scripts/soberano-cursors-gen-rs$)" && [ -x "$DOTFILES_DIR/scripts/soberano-cursors-gen-rs" ]; then
         "$DOTFILES_DIR/scripts/soberano-cursors-gen-rs" --all --force --restore --quiet >/dev/null 2>&1 || true
+    fi
+
+    # Live wallpaper/watcher/shim atualizados: reaplica o live ativo com os novos
+    # binários (o engine roda com --no-fullscreen-pause e o watcher assume a pausa).
+    if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/(wallpaper-picker-rs|soberano-wallpaper-watcher-rs|libsoberano_lwe_mouse\.so)$|tools/(wallpaper-picker-rs|soberano-wallpaper-watcher-rs)/(src/|Cargo\.(toml|lock)$)|tools/soberano-lwe-mouse-shim/)"; then
+        reload_active_livewallpaper_after_update
     fi
 
     run_migrations

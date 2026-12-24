@@ -6,16 +6,16 @@ use actions::{
     atomic_write_string, canonical_or_self, dirs_or_home_cache, find_workshop_dirs,
     detect_primary_refresh_rate, format_rgb_string, format_slider_value, inspect_workshop_item,
     is_live_engine_installed, is_live_engine_running, is_wallpaper_animator_installed,
-    load_live_config,
+    live_playlist_contains, load_live_config,
     load_wallpaper_prop_overrides, load_wallpaper_scene_meta, map_perceptual_volume,
     parse_rgb_string, reset_wallpaper_prop_overrides, save_live_config,
-    save_wallpaper_prop_override, wallpaper_prop_id, LiveCapabilities, LiveSubtype,
-    WallpaperPropertyKind,
+    save_wallpaper_prop_override, sync_playlist_rotator, wallpaper_prop_id, LiveAppRule,
+    LiveCapabilities, LiveSubtype, WallpaperPropertyKind,
 };
 use gtk4::prelude::*;
 use gtk4::{
     gdk, gdk_pixbuf::Pixbuf, glib, Application, ApplicationWindow, Box as GtkBox, Button,
-    ColorDialog, ColorDialogButton, ContentFit, EventControllerKey, FlowBox, FlowBoxChild,
+    ColorDialog, ColorDialogButton, ContentFit, Entry, EventControllerKey, FlowBox, FlowBoxChild,
     GestureClick, Label, Orientation, Picture, Scale, ScrolledWindow, SearchEntry, Switch,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -1343,6 +1343,7 @@ fn build_ui(app: &Application) {
     ));
 
     let live_config = Rc::new(RefCell::new(load_live_config()));
+    let playlist_ui_holder: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
 
     // Root overlay container
     let root_box = GtkBox::new(Orientation::Vertical, 0);
@@ -1587,6 +1588,70 @@ fn build_ui(app: &Application) {
     };
     update_apply_btn_label(&apply_btn, &selected_item.borrow());
 
+    let playlist_btn = Button::with_label("☆  Adicionar à Playlist");
+    playlist_btn.add_css_class("hero-btn-random");
+    playlist_btn.set_visible(false);
+
+    let tryon_btn = Button::with_label("⏱  Experimentar por 60s");
+    tryon_btn.add_css_class("hero-btn-random");
+    tryon_btn.set_visible(false);
+
+    let update_live_extra_btns = {
+        let cfg_ref = Rc::clone(&live_config);
+        move |pl_btn: &Button, try_btn: &Button, item: &WallpaperItem| {
+            let is_live = matches!(item.kind, WallpaperKind::Live { .. }) && has_live_support;
+            pl_btn.set_visible(is_live);
+            try_btn.set_visible(is_live);
+            if is_live {
+                let path_str = item.path.to_string_lossy();
+                let in_playlist = live_playlist_contains(&cfg_ref.borrow(), path_str.as_ref());
+                pl_btn.set_label(if in_playlist {
+                    "★  Na Playlist (remover)"
+                } else {
+                    "☆  Adicionar à Playlist"
+                });
+            }
+        }
+    };
+    update_live_extra_btns(&playlist_btn, &tryon_btn, &selected_item.borrow());
+
+    let pl_cfg = Rc::clone(&live_config);
+    let pl_sel = Rc::clone(&selected_item);
+    let pl_holder = Rc::downgrade(&playlist_ui_holder);
+    playlist_btn.connect_clicked(move |btn| {
+        let path = pl_sel.borrow().path.to_string_lossy().into_owned();
+        match actions::toggle_live_playlist(&path) {
+            Ok(now_in) => {
+                *pl_cfg.borrow_mut() = load_live_config();
+                btn.set_label(if now_in {
+                    "★  Na Playlist (remover)"
+                } else {
+                    "☆  Adicionar à Playlist"
+                });
+                if let Some(holder) = pl_holder.upgrade() {
+                    if let Some(rebuild) = holder.borrow().as_ref() {
+                        rebuild();
+                    }
+                }
+                if is_live_engine_running() {
+                    sync_playlist_rotator();
+                }
+            }
+            Err(err) => eprintln!("{err}"),
+        }
+    });
+
+    let win_try = window.clone();
+    let sel_try = Rc::clone(&selected_item);
+    tryon_btn.connect_clicked(move |_| {
+        let path = sel_try.borrow().path.to_string_lossy().into_owned();
+        let args = ["--live-try", path.as_str(), "60"];
+        spawn_self_cli(&args);
+        win_try.close();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::process::exit(0);
+    });
+
     let win_apply = window.clone();
     let sel_for_apply = Rc::clone(&selected_item);
     apply_btn.connect_clicked(move |_| {
@@ -1655,6 +1720,8 @@ fn build_ui(app: &Application) {
     hint_label.set_halign(gtk4::Align::Center);
 
     actions_box.append(&apply_btn);
+    actions_box.append(&playlist_btn);
+    actions_box.append(&tryon_btn);
     actions_box.append(&scene_props_btn);
     actions_box.append(&random_btn);
     actions_box.append(&stop_btn);
@@ -1751,6 +1818,9 @@ fn build_ui(app: &Application) {
     let cat_badge_rc = category_badge.clone();
     let status_pill_rc = status_pill.clone();
     let apply_btn_rc = apply_btn.clone();
+    let playlist_btn_rc = playlist_btn.clone();
+    let tryon_btn_rc = tryon_btn.clone();
+    let update_live_extra_sel = Rc::new(update_live_extra_btns);
     let scene_props_btn_sel = scene_props_btn.clone();
     let compat_hint_sel = compat_hint_btn.clone();
     let update_scene_controls_rc = Rc::new(update_scene_controls);
@@ -1787,6 +1857,7 @@ fn build_ui(app: &Application) {
         hero_title_rc.set_text(&item.name);
         update_meta_labels(&cat_badge_rc, &status_pill_rc, &item);
         update_apply_btn_label(&apply_btn_rc, &item);
+        update_live_extra_sel(&playlist_btn_rc, &tryon_btn_rc, &item);
         update_scene_controls_sel(&scene_props_btn_sel, &compat_hint_sel, &item);
 
         for meta in static_reg_for_sel.borrow().iter() {
@@ -2525,7 +2596,7 @@ fn build_ui(app: &Application) {
     let automute_title = Label::new(Some("Auto-Mute Inteligente"));
     automute_title.add_css_class("settings-row-label");
     automute_title.set_halign(gtk4::Align::Start);
-    let automute_desc = Label::new(Some("Silencia o wallpaper quando outro app (Spotify, Jogos) tocar áudio"));
+    let automute_desc = Label::new(Some("Muta e pausa o vídeo do wallpaper quando outro app (Spotify, Jogos, navegador) tocar áudio"));
     automute_desc.add_css_class("settings-row-desc");
     automute_desc.set_halign(gtk4::Align::Start);
     automute_texts.append(&automute_title);
@@ -2545,6 +2616,31 @@ fn build_ui(app: &Application) {
     automute_row.append(&automute_texts);
     automute_row.append(&automute_switch);
     audio_card.append(&automute_row);
+
+    let autopause_row = GtkBox::new(Orientation::Horizontal, 12);
+    let autopause_texts = GtkBox::new(Orientation::Vertical, 2);
+    autopause_texts.set_hexpand(true);
+    let autopause_title = Label::new(Some("Pausar Vídeo com Auto-Mute"));
+    autopause_title.add_css_class("settings-row-label");
+    autopause_title.set_halign(gtk4::Align::Start);
+    let autopause_desc = Label::new(Some("Congela o vídeo do wallpaper enquanto outro app toca áudio (retoma quando o áudio para)"));
+    autopause_desc.add_css_class("settings-row-desc");
+    autopause_desc.set_halign(gtk4::Align::Start);
+    autopause_texts.append(&autopause_title);
+    autopause_texts.append(&autopause_desc);
+
+    let autopause_switch = Switch::new();
+    autopause_switch.set_active(live_config.borrow().automute_pause);
+    autopause_switch.set_valign(gtk4::Align::Center);
+    let cfg_autopause = Rc::clone(&live_config);
+    autopause_switch.connect_active_notify(move |sw| {
+        // The watcher re-reads livewallpaper.json every tick; no engine restart needed.
+        cfg_autopause.borrow_mut().automute_pause = sw.is_active();
+        save_live_config(&cfg_autopause.borrow());
+    });
+    autopause_row.append(&autopause_texts);
+    autopause_row.append(&autopause_switch);
+    audio_card.append(&autopause_row);
 
     let audioproc_row = GtkBox::new(Orientation::Horizontal, 12);
     let audioproc_texts = GtkBox::new(Orientation::Vertical, 2);
@@ -2680,6 +2776,33 @@ fn build_ui(app: &Application) {
     pause_row.append(&pause_texts);
     pause_row.append(&pause_switch);
     perf_card.append(&pause_row);
+
+    let max_row = GtkBox::new(Orientation::Horizontal, 12);
+    let max_texts = GtkBox::new(Orientation::Vertical, 2);
+    max_texts.set_hexpand(true);
+    let max_title = Label::new(Some("Pausar com Janela Maximizada"));
+    max_title.add_css_class("settings-row-label");
+    max_title.set_halign(gtk4::Align::Start);
+    let max_desc = Label::new(Some("Congela o wallpaper quando uma janela maximizada (não tela cheia) cobre o desktop"));
+    max_desc.add_css_class("settings-row-desc");
+    max_desc.set_halign(gtk4::Align::Start);
+    max_texts.append(&max_title);
+    max_texts.append(&max_desc);
+
+    let max_switch = Switch::new();
+    max_switch.set_active(live_config.borrow().maximized_pause);
+    max_switch.set_valign(gtk4::Align::Center);
+    let cfg_max = Rc::clone(&live_config);
+    max_switch.connect_active_notify(move |sw| {
+        cfg_max.borrow_mut().maximized_pause = sw.is_active();
+        save_live_config(&cfg_max.borrow());
+        if is_live_engine_running() {
+            reload_live_wallpaper();
+        }
+    });
+    max_row.append(&max_texts);
+    max_row.append(&max_switch);
+    perf_card.append(&max_row);
 
     let scale_box = GtkBox::new(Orientation::Vertical, 6);
     let scale_lbl = Label::new(Some("Enquadramento de Imagem (Scaling)"));
@@ -2824,6 +2947,286 @@ fn build_ui(app: &Application) {
     part_row.append(&part_switch);
     fx_card.append(&part_row);
 
+    // Per-Application Rules Card (evaluated by soberano-wallpaper-watcher-rs)
+    let rules_card = GtkBox::new(Orientation::Vertical, 10);
+    rules_card.add_css_class("settings-card");
+
+    let rules_title = Label::new(Some("󰒓  Regras por Aplicativo (Hyprland)"));
+    rules_title.add_css_class("settings-card-title");
+    rules_title.set_halign(gtk4::Align::Start);
+    rules_card.append(&rules_title);
+
+    let rules_desc = Label::new(Some("Quando o app estiver em foco: Pausar congela o wallpaper, Manter ativo ignora tela cheia/maximizado, Silenciar só muta o áudio. A classe aceita curinga (*)."));
+    rules_desc.add_css_class("settings-row-desc");
+    rules_desc.set_halign(gtk4::Align::Start);
+    rules_desc.set_wrap(true);
+    rules_card.append(&rules_desc);
+
+    let rules_list = GtkBox::new(Orientation::Vertical, 6);
+    rules_card.append(&rules_list);
+
+    let add_rule_row = GtkBox::new(Orientation::Horizontal, 8);
+    let class_entry = Entry::new();
+    class_entry.set_placeholder_text(Some("Classe do app (ex.: discord, firefox)"));
+    class_entry.set_hexpand(true);
+    let action_dropdown = gtk4::DropDown::from_strings(&["Pausar", "Manter ativo", "Silenciar"]);
+    let add_rule_btn = Button::with_label("Adicionar");
+    add_rule_btn.add_css_class("category-chip");
+    add_rule_row.append(&class_entry);
+    add_rule_row.append(&action_dropdown);
+    add_rule_row.append(&add_rule_btn);
+    rules_card.append(&add_rule_row);
+
+    // The rebuild closure holds a Weak to its own holder slot, so remove buttons
+    // can refresh the list without creating an Rc cycle.
+    let rebuild_rules_holder: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let rebuild_rules: Rc<dyn Fn()> = {
+        let holder_weak = Rc::downgrade(&rebuild_rules_holder);
+        let list = rules_list.clone();
+        let cfg_for_list = Rc::clone(&live_config);
+        Rc::new(move || {
+            while let Some(child) = list.first_child() {
+                list.remove(&child);
+            }
+            let rules = cfg_for_list.borrow().rules.clone();
+            if rules.is_empty() {
+                let empty = Label::new(Some("Nenhuma regra configurada — tela cheia e maximizado seguem os interruptores acima."));
+                empty.add_css_class("settings-row-desc");
+                empty.set_halign(gtk4::Align::Start);
+                empty.set_wrap(true);
+                list.append(&empty);
+                return;
+            }
+            for (idx, rule) in rules.iter().enumerate() {
+                let action_label = match rule.action.as_str() {
+                    "keep" => "Manter ativo",
+                    "mute" => "Silenciar",
+                    _ => "Pausar",
+                };
+                let row = GtkBox::new(Orientation::Horizontal, 8);
+                let label = Label::new(Some(&format!("{}  →  {}", rule.class, action_label)));
+                label.add_css_class("settings-row-label");
+                label.set_hexpand(true);
+                label.set_halign(gtk4::Align::Start);
+                let remove_btn = Button::with_label("Remover");
+                let cfg_rm = Rc::clone(&cfg_for_list);
+                let holder_rm = holder_weak.clone();
+                remove_btn.connect_clicked(move |_| {
+                    {
+                        let mut cfg = cfg_rm.borrow_mut();
+                        if idx < cfg.rules.len() {
+                            cfg.rules.remove(idx);
+                        }
+                    }
+                    save_live_config(&cfg_rm.borrow());
+                    if let Some(holder) = holder_rm.upgrade() {
+                        if let Some(rebuild) = holder.borrow().as_ref() {
+                            rebuild();
+                        }
+                    }
+                    if is_live_engine_running() {
+                        reload_live_wallpaper();
+                    }
+                });
+                row.append(&label);
+                row.append(&remove_btn);
+                list.append(&row);
+            }
+        })
+    };
+    *rebuild_rules_holder.borrow_mut() = Some(Rc::clone(&rebuild_rules));
+    rebuild_rules();
+
+    let cfg_add = Rc::clone(&live_config);
+    let rebuild_add = Rc::clone(&rebuild_rules);
+    let entry_add = class_entry.clone();
+    let dd_add = action_dropdown.clone();
+    add_rule_btn.connect_clicked(move |_| {
+        let class = entry_add.text().trim().to_string();
+        if class.is_empty() {
+            return;
+        }
+        let action = match dd_add.selected() {
+            1 => "keep",
+            2 => "mute",
+            _ => "pause",
+        };
+        {
+            let mut cfg = cfg_add.borrow_mut();
+            if let Some(existing) = cfg
+                .rules
+                .iter_mut()
+                .find(|r| r.class.eq_ignore_ascii_case(&class))
+            {
+                existing.class = class.clone();
+                existing.action = action.to_string();
+            } else {
+                cfg.rules.push(LiveAppRule {
+                    class: class.clone(),
+                    action: action.to_string(),
+                });
+            }
+        }
+        save_live_config(&cfg_add.borrow());
+        entry_add.set_text("");
+        rebuild_add();
+        if is_live_engine_running() {
+            reload_live_wallpaper();
+        }
+    });
+
+    // Playlist & Rotation Card
+    let playlist_card = GtkBox::new(Orientation::Vertical, 10);
+    playlist_card.add_css_class("settings-card");
+
+    let pl_title = Label::new(Some("󰐊  Playlist & Rotação Automática"));
+    pl_title.add_css_class("settings-card-title");
+    pl_title.set_halign(gtk4::Align::Start);
+    playlist_card.append(&pl_title);
+
+    let pl_desc = Label::new(Some("Adicione live wallpapers pelo botão \"Adicionar à Playlist\" na galeria. Com rotação ligada, o wallpaper animado troca sozinho (e re-sincroniza o Matugen) no intervalo escolhido."));
+    pl_desc.add_css_class("settings-row-desc");
+    pl_desc.set_halign(gtk4::Align::Start);
+    pl_desc.set_wrap(true);
+    playlist_card.append(&pl_desc);
+
+    let rot_lbl = Label::new(Some("Intervalo de Rotação"));
+    rot_lbl.add_css_class("settings-row-label");
+    rot_lbl.set_halign(gtk4::Align::Start);
+    playlist_card.append(&rot_lbl);
+
+    let rot_chips_row = GtkBox::new(Orientation::Horizontal, 8);
+    let rot_options = [
+        ("Desligado", 0u32),
+        ("1 min", 1),
+        ("5 min", 5),
+        ("15 min", 15),
+        ("30 min", 30),
+        ("60 min", 60),
+    ];
+    let rot_buttons = Rc::new(RefCell::new(Vec::<(u32, Button)>::new()));
+    let playlist_items_box = GtkBox::new(Orientation::Vertical, 6);
+
+    let rebuild_playlist: Rc<dyn Fn()> = {
+        let holder_weak = Rc::downgrade(&playlist_ui_holder);
+        let list = playlist_items_box.clone();
+        let cfg_for_list = Rc::clone(&live_config);
+        let rot_btns = Rc::clone(&rot_buttons);
+        let pl_btn_ui = playlist_btn.clone();
+        let sel_item_ui = Rc::clone(&selected_item);
+        Rc::new(move || {
+            while let Some(child) = list.first_child() {
+                list.remove(&child);
+            }
+            let cfg = cfg_for_list.borrow().clone();
+            for (mins, btn) in rot_btns.borrow().iter() {
+                if *mins == cfg.rotation_minutes {
+                    btn.add_css_class("active");
+                } else {
+                    btn.remove_css_class("active");
+                }
+            }
+            let sel_path = sel_item_ui.borrow().path.to_string_lossy().into_owned();
+            let in_pl = live_playlist_contains(&cfg, &sel_path);
+            pl_btn_ui.set_label(if in_pl {
+                "★  Na Playlist (remover)"
+            } else {
+                "☆  Adicionar à Playlist"
+            });
+
+            if cfg.playlist.is_empty() {
+                let empty = Label::new(Some("Playlist vazia — selecione um live wallpaper na galeria e clique em \"Adicionar à Playlist\"."));
+                empty.add_css_class("settings-row-desc");
+                empty.set_halign(gtk4::Align::Start);
+                empty.set_wrap(true);
+                list.append(&empty);
+                return;
+            }
+            for (idx, raw) in cfg.playlist.iter().enumerate() {
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                let row = GtkBox::new(Orientation::Horizontal, 8);
+                let name = Path::new(raw)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(raw.as_str())
+                    .to_string();
+                let texts = GtkBox::new(Orientation::Vertical, 1);
+                texts.set_hexpand(true);
+                let name_lbl = Label::new(Some(&name));
+                name_lbl.add_css_class("settings-row-label");
+                name_lbl.set_halign(gtk4::Align::Start);
+                name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+                let path_lbl = Label::new(Some(raw));
+                path_lbl.add_css_class("settings-row-desc");
+                path_lbl.set_halign(gtk4::Align::Start);
+                path_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+                texts.append(&name_lbl);
+                texts.append(&path_lbl);
+
+                let remove_btn = Button::with_label("Remover");
+                let cfg_rm = Rc::clone(&cfg_for_list);
+                let holder_rm = holder_weak.clone();
+                remove_btn.connect_clicked(move |_| {
+                    {
+                        let mut cfg = cfg_rm.borrow_mut();
+                        if idx < cfg.playlist.len() {
+                            cfg.playlist.remove(idx);
+                        }
+                    }
+                    save_live_config(&cfg_rm.borrow());
+                    if let Some(holder) = holder_rm.upgrade() {
+                        if let Some(rebuild) = holder.borrow().as_ref() {
+                            rebuild();
+                        }
+                    }
+                    if is_live_engine_running() {
+                        sync_playlist_rotator();
+                    }
+                });
+                row.append(&texts);
+                row.append(&remove_btn);
+                list.append(&row);
+            }
+        })
+    };
+    *playlist_ui_holder.borrow_mut() = Some(Rc::clone(&rebuild_playlist));
+
+    for &(rot_label, rot_val) in &rot_options {
+        let btn = Button::with_label(rot_label);
+        btn.add_css_class("category-chip");
+        let cfg_rot = Rc::clone(&live_config);
+        let holder_rot = Rc::downgrade(&playlist_ui_holder);
+        btn.connect_clicked(move |_| {
+            cfg_rot.borrow_mut().rotation_minutes = rot_val;
+            save_live_config(&cfg_rot.borrow());
+            if let Some(holder) = holder_rot.upgrade() {
+                if let Some(rebuild) = holder.borrow().as_ref() {
+                    rebuild();
+                }
+            }
+            if is_live_engine_running() {
+                sync_playlist_rotator();
+            }
+        });
+        rot_buttons.borrow_mut().push((rot_val, btn.clone()));
+        rot_chips_row.append(&btn);
+    }
+    playlist_card.append(&rot_chips_row);
+    playlist_card.append(&playlist_items_box);
+
+    let pl_actions_row = GtkBox::new(Orientation::Horizontal, 8);
+    let next_pl_btn = Button::with_label("⏭  Avançar Agora");
+    next_pl_btn.add_css_class("category-chip");
+    next_pl_btn.connect_clicked(move |_| {
+        spawn_self_cli(&["--playlist-next"]);
+    });
+    pl_actions_row.append(&next_pl_btn);
+    playlist_card.append(&pl_actions_row);
+
+    rebuild_playlist();
+
     // Actions Row
     let actions_row = GtkBox::new(Orientation::Horizontal, 12);
     actions_row.set_margin_top(6);
@@ -2849,6 +3252,8 @@ fn build_ui(app: &Application) {
 
     settings_content.append(&audio_card);
     settings_content.append(&perf_card);
+    settings_content.append(&rules_card);
+    settings_content.append(&playlist_card);
     settings_content.append(&fx_card);
     settings_content.append(&actions_row);
 

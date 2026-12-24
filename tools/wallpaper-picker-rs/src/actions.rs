@@ -19,11 +19,28 @@ use walkdir::WalkDir;
 
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
+const SIGCONT: i32 = 18;
 const LOCK_EX: i32 = 2;
+const PLAYLIST_ROTATE_UNIT: &str = "soberano-playlist-rotate";
 
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
     fn flock(fd: i32, operation: i32) -> i32;
+}
+
+/// Per-application rule evaluated by `soberano-wallpaper-watcher-rs` against
+/// the focused Hyprland window class. `class` accepts `*` / `?` wildcards,
+/// case-insensitively; `action` is `pause`, `keep` or `mute`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LiveAppRule {
+    #[serde(default)]
+    pub class: String,
+    #[serde(default = "default_rule_action")]
+    pub action: String,
+}
+
+fn default_rule_action() -> String {
+    "pause".to_string()
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -36,10 +53,15 @@ pub struct LiveWallpaperConfig {
     pub silent: bool,
     #[serde(default)]
     pub automute: bool,
+    /// Pause the live video (not just mute audio) while another app plays audio.
+    #[serde(default = "default_true")]
+    pub automute_pause: bool,
     #[serde(default = "default_true")]
     pub audio_processing: bool,
     #[serde(default = "default_true")]
     pub fullscreen_pause: bool,
+    #[serde(default = "default_true")]
+    pub maximized_pause: bool,
     #[serde(default = "default_scaling")]
     pub scaling: String,
     #[serde(default = "default_true")]
@@ -48,6 +70,14 @@ pub struct LiveWallpaperConfig {
     pub parallax: bool,
     #[serde(default = "default_true")]
     pub particles: bool,
+    #[serde(default)]
+    pub rules: Vec<LiveAppRule>,
+    /// Automatic live-wallpaper rotation interval in minutes; 0 disables it.
+    #[serde(default)]
+    pub rotation_minutes: u32,
+    /// Live wallpaper targets (canonical paths) rotated by the playlist worker.
+    #[serde(default)]
+    pub playlist: Vec<String>,
 }
 
 fn default_fps() -> u32 {
@@ -70,12 +100,17 @@ impl Default for LiveWallpaperConfig {
             volume: 50,
             silent: false,
             automute: false,
+            automute_pause: true,
             audio_processing: true,
             fullscreen_pause: true,
+            maximized_pause: true,
             scaling: "fill".to_string(),
             mouse_interaction: true,
             parallax: true,
             particles: true,
+            rules: Vec::new(),
+            rotation_minutes: 0,
+            playlist: Vec::new(),
         }
     }
 }
@@ -855,6 +890,402 @@ pub fn save_live_config(cfg: &LiveWallpaperConfig) {
     }
 }
 
+/// Canonical, de-duplicated playlist entries in insertion order.
+fn live_playlist_entries(playlist: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in playlist {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let canon = canonical_or_self(&resolve_live_target(trimmed));
+        if seen.insert(canon.clone()) {
+            out.push(canon.to_string_lossy().into_owned());
+        }
+    }
+    out
+}
+
+/// A path that the live engine can actually run: Wallpaper Animator video
+/// folders, standalone video files, LWE scene packages or web projects.
+fn is_valid_live_target(path: &Path) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    if detect_wa_video(path).is_some() {
+        return true;
+    }
+    path.is_dir()
+        && ["project.json", "scene.pkg", "scene.json", "index.html"]
+            .iter()
+            .any(|f| path.join(f).is_file())
+}
+
+/// Playlist entries that still resolve to a valid live wallpaper target.
+fn live_playlist_existing_entries(playlist: &[String]) -> Vec<String> {
+    live_playlist_entries(playlist)
+        .into_iter()
+        .filter(|entry| is_valid_live_target(&resolve_live_target(entry)))
+        .collect()
+}
+
+pub fn live_playlist_contains(cfg: &LiveWallpaperConfig, target: &str) -> bool {
+    let canon = canonical_or_self(&resolve_live_target(target));
+    live_playlist_entries(&cfg.playlist)
+        .iter()
+        .any(|entry| canonical_or_self(&resolve_live_target(entry)) == canon)
+}
+
+/// Adds `target` to the playlist or removes it if already present. Returns
+/// `Ok(true)` when the item is now in the playlist, `Ok(false)` when removed.
+pub fn toggle_live_playlist(target: &str) -> Result<bool, String> {
+    let path = resolve_live_target(target);
+    if !is_valid_live_target(&path) {
+        return Err(format!(
+            "Wallpaper inválido para a playlist: {}",
+            path.display()
+        ));
+    }
+    let canon = canonical_or_self(&path);
+    let mut cfg = load_live_config();
+    let present = live_playlist_entries(&cfg.playlist)
+        .iter()
+        .any(|entry| canonical_or_self(&resolve_live_target(entry)) == canon);
+    if present {
+        cfg.playlist.retain(|raw| {
+            let trimmed = raw.trim();
+            !trimmed.is_empty() && canonical_or_self(&resolve_live_target(trimmed)) != canon
+        });
+    } else {
+        cfg.playlist.push(canon.to_string_lossy().into_owned());
+    }
+    save_live_config(&cfg);
+    Ok(!present)
+}
+
+/// Next playlist target after `current`, wrapping around. Pure index logic:
+/// compares canonicalized targets and falls back to the first entry when the
+/// current wallpaper is not part of the playlist.
+pub(crate) fn next_playlist_target(playlist: &[String], current: Option<&str>) -> Option<String> {
+    let entries = live_playlist_entries(playlist);
+    if entries.is_empty() {
+        return None;
+    }
+    let current_canon = current
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|c| canonical_or_self(&resolve_live_target(c)));
+    let current_pos = current_canon.and_then(|cur| {
+        entries
+            .iter()
+            .position(|entry| canonical_or_self(&resolve_live_target(entry)) == cur)
+    });
+    let next_pos = current_pos.map_or(0, |i| (i + 1) % entries.len());
+    Some(entries[next_pos].clone())
+}
+
+fn playlist_rotation_active(cfg: &LiveWallpaperConfig) -> bool {
+    cfg.rotation_minutes > 0 && !live_playlist_existing_entries(&cfg.playlist).is_empty()
+}
+
+/// Advances the active live wallpaper to the next valid playlist entry,
+/// re-syncing Matugen/Wayle through the normal apply path. With no live
+/// wallpaper running, starts the first valid playlist entry instead.
+pub fn advance_playlist() -> Result<(), String> {
+    let cfg = load_live_config();
+    let entries = live_playlist_existing_entries(&cfg.playlist);
+    if entries.is_empty() {
+        return Err(
+            "Playlist vazia: adicione wallpapers animados na galeria (botão Playlist)."
+                .to_string(),
+        );
+    }
+    if !is_live_engine_running() {
+        return apply_live_wallpaper(&entries[0]);
+    }
+    let state_file = dirs_or_home_cache().join("soberano_livewallpaper.state");
+    let current = fs::read_to_string(&state_file).ok();
+    let current = current.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let Some(next) = next_playlist_target(&entries, current) else {
+        return Err("Playlist sem wallpapers válidos.".to_string());
+    };
+    if let Some(cur) = current {
+        if canonical_or_self(&resolve_live_target(cur))
+            == canonical_or_self(&resolve_live_target(&next))
+        {
+            return Ok(());
+        }
+    }
+    apply_live_wallpaper(&next)
+}
+
+/// Long-running rotation worker spawned as transient unit while a live
+/// wallpaper is active and `rotation_minutes > 0`. Each tick spawns a child
+/// with `SOBERANO_ROTATION_TICK=1` so the apply pass keeps this unit alive.
+/// The config file is re-read while sleeping so interval/playlist edits apply
+/// without restarting the unit manually.
+pub fn run_playlist_rotator() -> Result<(), String> {
+    let cfg_path = get_config_file();
+    let mut last_mtime = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+    let mut cfg = load_live_config();
+    let mut elapsed = Duration::ZERO;
+
+    loop {
+        if !playlist_rotation_active(&cfg) || !is_live_engine_running() {
+            return Ok(());
+        }
+        let interval = Duration::from_secs(
+            (cfg.rotation_minutes as u64).saturating_mul(60).max(60),
+        );
+        if elapsed >= interval {
+            elapsed = Duration::ZERO;
+            let exe = env::current_exe().map_err(|e| format!("exec atual indisponível: {e}"))?;
+            let status = Command::new(&exe)
+                .arg("--playlist-next")
+                .env("SOBERANO_ROTATION_TICK", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if let Err(err) = status {
+                return Err(format!("falha ao avançar playlist: {err}"));
+            }
+            if !is_live_engine_running() {
+                return Ok(());
+            }
+        }
+        thread::sleep(Duration::from_secs(1));
+        elapsed += Duration::from_secs(1);
+
+        let mtime = fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+        if mtime != last_mtime {
+            last_mtime = mtime;
+            let fresh = load_live_config();
+            if fresh.rotation_minutes != cfg.rotation_minutes || fresh.playlist != cfg.playlist {
+                elapsed = Duration::ZERO;
+            }
+            cfg = fresh;
+        }
+    }
+}
+
+fn kill_playlist_rotator_procs() {
+    for pid in find_matching_pids(|argv| argv.iter().any(|a| a == "--playlist-rotate-worker")) {
+        unsafe {
+            let _ = kill(pid, SIGTERM);
+        }
+    }
+}
+
+fn stop_playlist_rotator_unit() {
+    if systemd_unit_needs_cleanup(PLAYLIST_ROTATE_UNIT) {
+        run_quiet("systemctl", &["--user", "stop", PLAYLIST_ROTATE_UNIT]);
+        run_quiet(
+            "systemctl",
+            &["--user", "reset-failed", PLAYLIST_ROTATE_UNIT],
+        );
+    }
+    kill_playlist_rotator_procs();
+}
+
+fn start_playlist_rotator(cfg: &LiveWallpaperConfig) {
+    // A rotation tick child must leave its own worker unit untouched.
+    if env::var("SOBERANO_ROTATION_TICK").ok().as_deref() == Some("1") {
+        return;
+    }
+    if !playlist_rotation_active(cfg) {
+        return;
+    }
+    let Ok(exe) = env::current_exe() else {
+        return;
+    };
+    let prog = vec![
+        exe.to_string_lossy().into_owned(),
+        "--playlist-rotate-worker".to_string(),
+    ];
+    spawn_systemd_transient_unit(
+        PLAYLIST_ROTATE_UNIT,
+        &collect_systemd_env_args(),
+        &prog,
+    );
+}
+
+/// Starts, restarts or stops the rotation worker to match the saved config
+/// while a live wallpaper is active. Called after settings/playlist edits.
+pub fn sync_playlist_rotator() {
+    if env::var("SOBERANO_ROTATION_TICK").ok().as_deref() == Some("1") {
+        return;
+    }
+    let running = systemd_unit_needs_cleanup(PLAYLIST_ROTATE_UNIT);
+    let cfg = load_live_config();
+    let want = playlist_rotation_active(&cfg) && is_live_engine_running();
+    if !want {
+        if running {
+            stop_playlist_rotator_unit();
+        } else {
+            kill_playlist_rotator_procs();
+        }
+        return;
+    }
+    // Restart so playlist/interval edits reset the countdown deterministically.
+    if running {
+        stop_playlist_rotator_unit();
+    }
+    start_playlist_rotator(&cfg);
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct LiveTryOnState {
+    token: String,
+    target: String,
+    prev_live: Option<String>,
+    prev_static: Option<String>,
+}
+
+fn live_try_on_state_file() -> PathBuf {
+    dirs_or_home_cache().join("soberano_live_tryon.json")
+}
+
+fn kill_live_try_workers() {
+    for pid in find_matching_pids(|argv| argv.iter().any(|a| a == "--live-try-worker")) {
+        unsafe {
+            let _ = kill(pid, SIGTERM);
+        }
+    }
+}
+
+pub fn cancel_live_try_on() {
+    kill_live_try_workers();
+    let _ = fs::remove_file(live_try_on_state_file());
+}
+
+fn live_try_on_state_matches_target(target_canon: &str) -> bool {
+    let Ok(raw) = fs::read_to_string(live_try_on_state_file()) else {
+        return false;
+    };
+    let Ok(state) = serde_json::from_str::<LiveTryOnState>(&raw) else {
+        return false;
+    };
+    canonical_or_self(&resolve_live_target(&state.target)).to_string_lossy() == target_canon
+}
+
+fn spawn_live_try_worker(seconds: u64, token: &str) -> Result<(), String> {
+    let exe = env::current_exe().map_err(|e| format!("exec atual indisponível: {e}"))?;
+    Command::new(exe)
+        .args(["--live-try-worker", &seconds.to_string(), token])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("falha ao agendar reversão do teste: {e}"))
+}
+
+/// Applies `target` as a timed preview. The previous live wallpaper (or
+/// previous static wallpaper) is restored when the timer expires unless the
+/// user applies something else first.
+pub fn start_live_try_on(target: &str, seconds: u64) -> Result<(), String> {
+    let path = resolve_live_target(target);
+    if !is_valid_live_target(&path) {
+        return Err(format!("Wallpaper inválido para teste: {}", path.display()));
+    }
+    let secs = seconds.clamp(1, 3600);
+    let cache = dirs_or_home_cache();
+    let existing_state = fs::read_to_string(live_try_on_state_file())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<LiveTryOnState>(&raw).ok());
+    cancel_live_try_on();
+
+    let (prev_live, prev_static) = if let Some(st) = existing_state {
+        (
+            st.prev_live.filter(|p| Path::new(p).exists()),
+            st.prev_static.filter(|p| Path::new(p).is_file()),
+        )
+    } else {
+        let prev_live = if is_live_engine_running() {
+            fs::read_to_string(cache.join("soberano_livewallpaper.state"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && Path::new(s).exists())
+        } else {
+            None
+        };
+        let prev_static = fs::read_to_string(cache.join("soberano_wallpaper.txt"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && Path::new(s).is_file());
+        (prev_live, prev_static)
+    };
+
+    let token = next_req_token("tryon");
+    let target_str = path.to_string_lossy().into_owned();
+    apply_live_wallpaper_with_opts(&target_str, false)?;
+
+    // A newer request may have superseded this apply; only arm the timer when
+    // the target actually became the active live wallpaper.
+    let state_file = cache.join("soberano_livewallpaper.state");
+    let applied_now = fs::read_to_string(&state_file)
+        .ok()
+        .map(|s| canonical_or_self(&resolve_live_target(s.trim())) == canonical_or_self(&path))
+        .unwrap_or(false);
+    if !applied_now {
+        return Ok(());
+    }
+
+    let state = LiveTryOnState {
+        token: token.clone(),
+        target: target_str,
+        prev_live,
+        prev_static,
+    };
+    let json = serde_json::to_string(&state)
+        .map_err(|e| format!("falha ao registrar teste: {e}"))?;
+    let _ = fs::create_dir_all(&cache);
+    atomic_write_string(&live_try_on_state_file(), &format!("{json}\n"));
+    spawn_live_try_worker(secs, &token)?;
+
+    notify(
+        "normal",
+        "Soberano Wallpapers",
+        "⏱ Live Wallpaper em Teste",
+        &format!("Prévia por {secs}s — aplique outro wallpaper para manter."),
+    );
+    Ok(())
+}
+
+/// Worker process: sleeps for `seconds`, then restores the previous wallpaper
+/// only if its token is still the active try-on session.
+pub fn run_live_try_worker(seconds: u64, token: &str) -> Result<(), String> {
+    thread::sleep(Duration::from_secs(seconds.clamp(1, 3600)));
+    let path = live_try_on_state_file();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let Ok(state) = serde_json::from_str::<LiveTryOnState>(&raw) else {
+        let _ = fs::remove_file(&path);
+        return Ok(());
+    };
+    if state.token != token {
+        return Ok(());
+    }
+    // Remove state before applying so the nested apply does not try to cancel
+    // (and kill) this very worker.
+    let _ = fs::remove_file(&path);
+    if let Some(prev_live) = state.prev_live {
+        if resolve_live_target(&prev_live).exists() {
+            return apply_live_wallpaper_with_opts(&prev_live, false);
+        }
+    }
+    if let Some(prev_static) = state.prev_static {
+        let p = Path::new(&prev_static);
+        if p.is_file() {
+            return apply_static_wallpaper(p);
+        }
+    }
+    stop_live_wallpaper()
+}
+
 pub fn command_exists(bin: &str) -> bool {
     if bin.contains('/') {
         let p = Path::new(bin);
@@ -908,6 +1339,33 @@ fn run_quiet(program: &str, args: &[&str]) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+/// Like `run_quiet` but bounded: `pactl set-sink-input-mute` can block forever
+/// when the stream's owning client is frozen (SIGSTOP), so a wedged child is
+/// killed after `timeout` instead of freezing the caller.
+fn run_quiet_timeout(program: &str, args: &[&str], timeout: Duration) -> bool {
+    let Ok(mut child) = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 fn notify(urgency: &str, app: &str, summary: &str, body: &str) {
@@ -1513,52 +1971,181 @@ fn update_wayle_config_wallpaper(dotfiles: &Path, img_path: &Path) {
     }
 }
 
-pub fn parse_pactl_sink_inputs(stdout: &str) -> Vec<String> {
-    let mut ids = Vec::new();
-    let mut current_id: Option<String> = None;
-    let mut matched = false;
+#[derive(Debug, Clone, Default)]
+struct PactlSinkEntry {
+    id: String,
+    client_id: Option<String>,
+    app_name: String,
+    binary: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PactlClientEntry {
+    app_name: String,
+    binary: String,
+    process_id: Option<i32>,
+}
+
+fn parse_pactl_clients(stdout: &str) -> HashMap<String, PactlClientEntry> {
+    let mut out = HashMap::new();
+    let mut cur_id: Option<String> = None;
+    let mut cur = PactlClientEntry::default();
+
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if let Some(rest) = line.strip_prefix("Client #") {
+            if let Some(id) = cur_id.take() {
+                out.insert(id, cur);
+            }
+            cur = PactlClientEntry::default();
+            let id = rest.trim();
+            if !id.is_empty() {
+                cur_id = Some(id.to_string());
+            }
+            continue;
+        }
+        if cur_id.is_none() {
+            continue;
+        }
+        if let Some((key, val)) = line.split_once(" = ") {
+            let val = val.trim().trim_matches('"');
+            match key.trim() {
+                "application.name" => cur.app_name = val.to_string(),
+                "application.process.binary" => cur.binary = val.to_string(),
+                "application.process.id" => cur.process_id = val.parse().ok(),
+                _ => {}
+            }
+        }
+    }
+    if let Some(id) = cur_id {
+        out.insert(id, cur);
+    }
+    out
+}
+
+fn parse_pactl_sink_entries(stdout: &str) -> Vec<PactlSinkEntry> {
+    let mut out = Vec::new();
+    let mut cur: Option<PactlSinkEntry> = None;
 
     for raw in stdout.lines() {
         let line = raw.trim();
         if let Some(rest) = line.strip_prefix("Sink Input #") {
-            current_id = Some(rest.trim().to_string());
-            matched = false;
+            if let Some(prev) = cur.take() {
+                out.push(prev);
+            }
+            cur = Some(PactlSinkEntry {
+                id: rest.trim().to_string(),
+                ..Default::default()
+            });
             continue;
         }
-        if matched {
+        let Some(s) = cur.as_mut() else {
             continue;
-        }
-        let is_target = line.contains(r#"application.name = "linux-wallpaperengine""#)
-            || line.contains(r#"application.name = "mpv""#)
-            || line.contains(r#"application.process.binary = "linux-wallpaperengine""#)
-            || line.contains(r#"application.process.binary = "mpvpaper""#);
-        if is_target {
-            if let Some(ref id) = current_id {
-                if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
-                    ids.push(id.clone());
-                    matched = true;
-                }
+        };
+        if let Some(v) = line.strip_prefix("Client:") {
+            let id = v.trim();
+            if !id.is_empty() {
+                s.client_id = Some(id.to_string());
+            }
+        } else if let Some((key, val)) = line.split_once(" = ") {
+            let val = val.trim().trim_matches('"');
+            match key.trim() {
+                "application.name" => s.app_name = val.to_string(),
+                "application.process.binary" => s.binary = val.to_string(),
+                _ => {}
             }
         }
     }
-    ids
+    if let Some(last) = cur {
+        out.push(last);
+    }
+    out
+}
+
+fn pactl_entry_is_wallpaper(
+    s: &PactlSinkEntry,
+    clients: &HashMap<String, PactlClientEntry>,
+    engine_pids: &[i32],
+) -> bool {
+    let client = s.client_id.as_deref().and_then(|id| clients.get(id));
+    let app = format!(
+        "{} {}",
+        s.app_name,
+        client.map(|c| c.app_name.as_str()).unwrap_or("")
+    )
+    .to_ascii_lowercase();
+    let bin = format!(
+        "{} {}",
+        s.binary,
+        client.map(|c| c.binary.as_str()).unwrap_or("")
+    )
+    .to_ascii_lowercase();
+    if app.contains("linux-wallpaperengine")
+        || bin.contains("linux-wallpaperengine")
+        || app.contains("mpvpaper")
+        || bin.contains("mpvpaper")
+    {
+        return true;
+    }
+    client
+        .and_then(|c| c.process_id)
+        .map(|pid| engine_pids.contains(&pid))
+        .unwrap_or(false)
+}
+
+/// Returns sink-input IDs owned by the live wallpaper engines. Ownership is
+/// resolved through `pactl list clients` too: Wallpaper Engine scene videos
+/// carrying `mpv` metadata expose `application.name = "mpv"` while their
+/// PipeWire client is the `linux-wallpaperengine` process. A plain `mpv`
+/// instance (the user's video player) is NOT a wallpaper stream.
+pub fn parse_pactl_sink_inputs(
+    sink_stdout: &str,
+    clients_stdout: &str,
+    engine_pids: &[i32],
+) -> Vec<String> {
+    let clients = parse_pactl_clients(clients_stdout);
+    parse_pactl_sink_entries(sink_stdout)
+        .into_iter()
+        .filter(|s| !s.id.is_empty() && s.id.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|s| pactl_entry_is_wallpaper(s, &clients, engine_pids))
+        .map(|s| s.id)
+        .collect()
+}
+
+fn pactl_list(kind: &str) -> Option<String> {
+    let out = Command::new("pactl")
+        .args(["list", kind])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn pactl_live_sink_input_ids() -> Vec<String> {
-    let Ok(out) = Command::new("pactl").args(["list", "sink-inputs"]).output() else {
+    let Some(sinks) = pactl_list("sink-inputs") else {
         return Vec::new();
     };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    parse_pactl_sink_inputs(&String::from_utf8_lossy(&out.stdout))
+    let clients = pactl_list("clients").unwrap_or_default();
+    let engine_pids = find_matching_pids(|argv| {
+        let base = argv0_basename(argv);
+        base == "linux-wallpaperengine" || base == "mpvpaper"
+    });
+    parse_pactl_sink_inputs(&sinks, &clients, &engine_pids)
 }
 
 pub fn apply_runtime_volume(vol: u32) {
     let clamped = vol.min(100);
     let vol_arg = format!("{clamped}%");
     for id in pactl_live_sink_input_ids() {
-        run_quiet("pactl", &["set-sink-input-volume", &id, &vol_arg]);
+        run_quiet_timeout(
+            "pactl",
+            &["set-sink-input-volume", &id, &vol_arg],
+            Duration::from_millis(400),
+        );
     }
 }
 
@@ -1576,7 +2163,11 @@ pub fn set_live_volume(vol: u32) {
 pub fn set_runtime_mute(mute: bool) {
     let arg = if mute { "1" } else { "0" };
     for id in pactl_live_sink_input_ids() {
-        run_quiet("pactl", &["set-sink-input-mute", &id, arg]);
+        run_quiet_timeout(
+            "pactl",
+            &["set-sink-input-mute", &id, arg],
+            Duration::from_millis(400),
+        );
     }
 }
 
@@ -1916,6 +2507,13 @@ fn systemd_unit_needs_cleanup(unit: &str) -> bool {
 }
 
 fn stop_live_units_and_procs() {
+    // During a rotation tick this process belongs to the rotator unit; leave
+    // the worker alive so it can continue ticking after the wallpaper swap.
+    let rotation_tick = env::var("SOBERANO_ROTATION_TICK").ok().as_deref() == Some("1");
+    if !rotation_tick {
+        stop_playlist_rotator_unit();
+    }
+
     let watcher_alive = !find_matching_pids(|argv| {
         argv0_basename(argv).starts_with("soberano-wallpaper-watcher")
     })
@@ -1937,11 +2535,14 @@ fn stop_live_units_and_procs() {
     let live_unit = systemd_unit_needs_cleanup("soberano-livewallpaper");
 
     if lwe_alive || mpv_alive {
-        // Send SIGTERM first so EGL/PipeWire/CEF release resources cleanly, then bound wait to 300ms
+        // The supervisor freezes engines with SIGSTOP for pause rules; thaw before
+        // SIGTERM so EGL/PipeWire/CEF can shut down cleanly, then bound the wait.
         if lwe_alive {
+            kill_procs_by_name("linux-wallpaperengine", SIGCONT);
             kill_procs_by_name("linux-wallpaperengine", SIGTERM);
         }
         if mpv_alive {
+            kill_procs_by_name("mpvpaper", SIGCONT);
             kill_procs_by_name("mpvpaper", SIGTERM);
         }
         let deadline = Instant::now() + Duration::from_millis(300);
@@ -1984,6 +2585,7 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
     if !img.is_file() {
         return Err(format!("Wallpaper não encontrado: {}", img.display()));
     }
+    cancel_live_try_on();
     let dotfiles = dotfiles_dir();
     let cache = dirs_or_home_cache();
     let state_file = cache.join("soberano_wallpaper.txt");
@@ -3190,11 +3792,9 @@ pub(crate) fn build_lwe_args(spec: &LweLaunchSpec<'_>) -> Vec<String> {
         args.push("--no-audio-processing".to_string());
     }
 
-    if spec.cfg.fullscreen_pause {
-        args.push("--fullscreen-pause-only-active".to_string());
-    } else {
-        args.push("--no-fullscreen-pause".to_string());
-    }
+    // The Rust watcher owns fullscreen/maximized/auto-mute/app-rule pauses via
+    // Hyprland IPC; LWE's built-in fullscreen detector is not used under Hyprland.
+    args.push("--no-fullscreen-pause".to_string());
 
     if !spec.cfg.mouse_interaction {
         args.push("--disable-mouse".to_string());
@@ -3247,7 +3847,10 @@ fn spawn_live_watcher(dotfiles: &Path, env_args: &[String]) {
     let watcher_bin = dotfiles.join("scripts/soberano-wallpaper-watcher-rs");
     if watcher_bin.is_file() {
         let watcher_prog = vec![watcher_bin.to_string_lossy().into_owned()];
-        spawn_systemd_transient_unit("soberano-wallpaper-watcher", env_args, &watcher_prog);
+        let mut watcher_env = env_args.to_vec();
+        // Signals that the supervisor owns fullscreen/maximized/pause rules.
+        watcher_env.push("--setenv=SOBERANO_LWE_PAUSE_OWNED=1".to_string());
+        spawn_systemd_transient_unit("soberano-wallpaper-watcher", &watcher_env, &watcher_prog);
     }
 }
 
@@ -3312,6 +3915,14 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
             &format!("Caminho ou ID inválido: {}", target.display()),
         );
         return Err(format!("Caminho ou ID inválido: {}", target.display()));
+    }
+
+    // Reloading/tweaking the wallpaper being previewed (settings changes) keeps
+    // the try-on timer alive; an explicit apply confirms the new choice, and
+    // applying any other live wallpaper also cancels the old timer.
+    let target_canon = canonical_or_self(&target).to_string_lossy().into_owned();
+    if !(skip_palette_sync && live_try_on_state_matches_target(&target_canon)) {
+        cancel_live_try_on();
     }
 
     let dotfiles = dotfiles_dir();
@@ -3396,6 +4007,7 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
         ];
         spawn_systemd_transient_unit("soberano-livewallpaper", &env_args, &prog);
         spawn_live_watcher(&dotfiles, &env_args);
+        start_playlist_rotator(&cfg);
         atomic_write_string(&state_file, &format!("{target_str}\n"));
 
         if !skip_palette_sync {
@@ -3503,6 +4115,7 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
     atomic_write_string(&state_file, &format!("{target_str}\n"));
 
     spawn_live_watcher(&dotfiles, &env_args);
+    start_playlist_rotator(&cfg);
 
     // 4. Kick off Matugen + Wayle + adaptive shader sync completely off the critical path
     if !skip_palette_sync {
@@ -3538,6 +4151,7 @@ fn apply_live_wallpaper_with_opts(target_arg: &str, skip_palette_sync: bool) -> 
 }
 
 pub fn stop_live_wallpaper() -> Result<(), String> {
+    cancel_live_try_on();
     let state_file = dirs_or_home_cache().join("soberano_livewallpaper.state");
     stop_live_units_and_procs();
     let _ = fs::remove_file(&state_file);
@@ -3770,6 +4384,9 @@ fn print_help() {
            wallpaper-picker-rs --live-status        Exibe estado (active: ... | inactive)\n\
            wallpaper-picker-rs --live-toggle        Para live wallpaper se ativo, ou abre seletor\n\
            wallpaper-picker-rs --live-menu          Abre seletor Fuzzel de live wallpapers\n\
+           wallpaper-picker-rs --live-try <alvo> [s] Testa um live wallpaper por N segundos (padrão 60) e reverte\n\
+           wallpaper-picker-rs --playlist-toggle <alvo> Adiciona/remove live wallpaper da playlist\n\
+           wallpaper-picker-rs --playlist-next      Avança para o próximo item da playlist\n\
            wallpaper-picker-rs --workshop           Abre o painel direto na aba Oficina Steam (QR Code)\n\
            wallpaper-picker-rs --launch-wa-studio   Inicia Wallpaper Animator Studio com auto-restore\n\
            wallpaper-picker-rs --refresh-cache      Reindexa cache do catálogo (estático + Steam + IA)\n\
@@ -3853,6 +4470,48 @@ pub fn try_handle_cli(args: &[String]) -> Option<i32> {
             }
         }
         "--live-menu" => finish(fuzzel_live_menu()),
+        "--live-try" => {
+            let Some(target) = args.get(1) else {
+                eprintln!("Uso: wallpaper-picker-rs --live-try <caminho|id> [segundos]");
+                return Some(1);
+            };
+            let secs = args
+                .get(2)
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(60);
+            finish(start_live_try_on(target, secs))
+        }
+        "--live-try-worker" => {
+            let (Some(secs), Some(token)) = (
+                args.get(1).and_then(|s| s.parse::<u64>().ok()),
+                args.get(2).map(String::as_str),
+            ) else {
+                return Some(1);
+            };
+            finish(run_live_try_worker(secs, token))
+        }
+        "--playlist-toggle" => {
+            let Some(target) = args.get(1) else {
+                eprintln!("Uso: wallpaper-picker-rs --playlist-toggle <caminho|id>");
+                return Some(1);
+            };
+            match toggle_live_playlist(target) {
+                Ok(true) => {
+                    println!("Playlist: adicionado {target}");
+                    Some(0)
+                }
+                Ok(false) => {
+                    println!("Playlist: removido {target}");
+                    Some(0)
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    Some(1)
+                }
+            }
+        }
+        "--playlist-next" => finish(advance_playlist()),
+        "--playlist-rotate-worker" => finish(run_playlist_rotator()),
         "--launch-wa-studio" => finish(launch_wa_studio_detached()),
         "--wa-studio-supervisor" => finish(run_wa_studio_supervisor()),
         "--sync-live-palette" => {
@@ -3899,9 +4558,73 @@ Sink Input #219
 	Properties:
 		application.name = "mpv"
 		application.process.binary = "mpvpaper"
+
+Sink Input #300
+	Driver: PipeWire
+	Properties:
+		application.name = "mpv"
+		application.process.binary = "mpv"
+		media.name = "meu video.mp4"
+
+Sink Input #301
+	Driver: PipeWire
+	Properties:
+		application.name = "mpv"
 "#;
-        let ids = parse_pactl_sink_inputs(sample);
+        let ids = parse_pactl_sink_inputs(sample, "", &[]);
         assert_eq!(ids, vec!["107".to_string(), "219".to_string()]);
+    }
+
+    #[test]
+    fn pactl_parser_uses_client_owner_for_mpv_labeled_wallpaper_stream() {
+        let sinks = r#"
+Sink Input #231580
+	Client: 231579
+	Driver: PipeWire
+	Properties:
+		application.name = "mpv"
+		media.name = "3715653151840396 - mpv"
+
+Sink Input #500
+	Client: 499
+	Driver: PipeWire
+	Properties:
+		application.name = "mpv"
+		application.process.binary = "mpv"
+		media.name = "meu filme.mp4"
+"#;
+        let clients = r#"
+Client #231579
+	Driver: PipeWire
+	Properties:
+		application.name = "linux-wallpaperengine"
+		application.process.binary = "linux-wallpaperengine"
+		application.process.id = "3830829"
+
+Client #499
+	Driver: PipeWire
+	Properties:
+		application.name = "mpv"
+		application.process.binary = "mpv"
+		application.process.id = "5555"
+"#;
+        // The scene's "mpv" stream belongs to the wallpaper client; the real mpv is excluded.
+        assert_eq!(
+            parse_pactl_sink_inputs(sinks, clients, &[3830829]),
+            vec!["231580".to_string()]
+        );
+        // Plain mpv never matches, even as the only stream.
+        let only_mpv = sinks.split("Sink Input #500").nth(1).unwrap();
+        let only_mpv = format!("Sink Input #500{only_mpv}");
+        assert!(parse_pactl_sink_inputs(&only_mpv, clients, &[3830829]).is_empty());
+
+        // PID ownership still protects the wallpaper stream if the client name is generic.
+        let generic = clients.replace("linux-wallpaperengine", "mpv");
+        assert_eq!(
+            parse_pactl_sink_inputs(sinks, &generic, &[3830829]),
+            vec!["231580".to_string()]
+        );
+        assert!(parse_pactl_sink_inputs(sinks, &generic, &[]).is_empty());
     }
 
     #[test]
@@ -4045,12 +4768,17 @@ Sink Input #219
             volume: 80,
             silent: true,
             automute: false,
+            automute_pause: true,
             audio_processing: false,
             fullscreen_pause: false,
+            maximized_pause: true,
             scaling: "bogus".to_string(),
             mouse_interaction: false,
             parallax: false,
             particles: false,
+            rules: Vec::new(),
+            rotation_minutes: 0,
+            playlist: Vec::new(),
         };
         let monitors = vec!["DP-1".to_string()];
         let args = build_lwe_args(&LweLaunchSpec {
@@ -4074,6 +4802,174 @@ Sink Input #219
         assert!(!args.iter().any(|a| a == "--set-property"));
         assert!(!args.iter().any(|a| a == "--screenshot"));
         assert!(args.windows(2).any(|w| w == ["--scaling", "fill"]));
+    }
+
+    #[test]
+    fn live_config_json_defaults_and_rule_roundtrip() {
+        let legacy: LiveWallpaperConfig = serde_json::from_str(r#"{"fps":120}"#).unwrap();
+        assert!(legacy.fullscreen_pause);
+        assert!(legacy.maximized_pause);
+        assert!(legacy.automute_pause);
+        assert!(legacy.rules.is_empty());
+        assert_eq!(legacy.rotation_minutes, 0);
+        assert!(legacy.playlist.is_empty());
+        assert_eq!(legacy.scaling, "fill");
+
+        let custom: LiveWallpaperConfig = serde_json::from_str(
+            r#"{"maximized_pause":false,"automute_pause":false,"rules":[{"class":"fire*","action":"keep"},{"class":"discord","action":"mute"}],"rotation_minutes":15,"playlist":["/a/one","/b/two"]}"#,
+        )
+        .unwrap();
+        assert!(!custom.maximized_pause);
+        assert!(!custom.automute_pause);
+        assert_eq!(custom.rotation_minutes, 15);
+        assert_eq!(custom.playlist, vec!["/a/one".to_string(), "/b/two".to_string()]);
+        assert_eq!(
+            custom.rules,
+            vec![
+                LiveAppRule { class: "fire*".into(), action: "keep".into() },
+                LiveAppRule { class: "discord".into(), action: "mute".into() },
+            ]
+        );
+        let json = serde_json::to_string(&custom).unwrap();
+        let again: LiveWallpaperConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(again.rules, custom.rules);
+        assert_eq!(again.rotation_minutes, 15);
+        assert_eq!(again.playlist, custom.playlist);
+    }
+
+    #[test]
+    fn playlist_dedups_and_next_wraps_or_falls_back_to_first() {
+        let dir = env::temp_dir().join(format!(
+            "soberano-playlist-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        let c = dir.join("c");
+        for p in [&a, &b, &c] {
+            fs::write(p, b"x").unwrap();
+        }
+        let sa = a.to_string_lossy().into_owned();
+        let sb = b.to_string_lossy().into_owned();
+        let sc = c.to_string_lossy().into_owned();
+        let playlist = vec![sa.clone(), sb.clone(), sa.clone(), "  ".into(), sc.clone()];
+
+        let entries = live_playlist_entries(&playlist);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(next_playlist_target(&playlist, Some(&sa)), Some(sb.clone()));
+        assert_eq!(next_playlist_target(&playlist, Some(&sb)), Some(sc.clone()));
+        assert_eq!(next_playlist_target(&playlist, Some(&sc)), Some(sa.clone()));
+        assert_eq!(
+            next_playlist_target(&playlist, Some("/not/in/the/list")),
+            Some(sa.clone())
+        );
+        assert_eq!(next_playlist_target(&playlist, None), Some(sa.clone()));
+        assert_eq!(next_playlist_target(&[], Some(&sa)), None);
+        assert_eq!(next_playlist_target(&["   ".to_string()], None), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotation_requires_interval_and_existing_playlist_entries() {
+        let dir = env::temp_dir().join(format!(
+            "soberano-rotation-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("live")).unwrap();
+        fs::write(dir.join("live/project.json"), r#"{"title":"Test","type":"scene"}"#).unwrap();
+        fs::write(dir.join("plain.txt"), b"x").unwrap();
+        let existing_s = dir.join("live").to_string_lossy().into_owned();
+        let plain_s = dir.join("plain.txt").to_string_lossy().into_owned();
+        let missing_s = dir.join("missing").to_string_lossy().into_owned();
+        assert!(is_valid_live_target(Path::new(&existing_s)));
+        assert!(!is_valid_live_target(Path::new(&plain_s)));
+        assert!(!is_valid_live_target(Path::new(&missing_s)));
+
+        let mut cfg = LiveWallpaperConfig::default();
+        assert!(!playlist_rotation_active(&cfg));
+
+        cfg.rotation_minutes = 5;
+        assert!(!playlist_rotation_active(&cfg));
+
+        cfg.playlist = vec![missing_s];
+        assert!(!playlist_rotation_active(&cfg));
+
+        cfg.playlist = vec![existing_s];
+        assert!(playlist_rotation_active(&cfg));
+
+        cfg.rotation_minutes = 0;
+        assert!(!playlist_rotation_active(&cfg));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_on_state_json_roundtrips() {
+        let state = LiveTryOnState {
+            token: "tryon:1:2".into(),
+            target: "/steam/431960/1".into(),
+            prev_live: Some("/steam/431960/2".into()),
+            prev_static: Some("/wallpapers/a.webp".into()),
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        let again: LiveTryOnState = serde_json::from_str(&json).unwrap();
+        assert_eq!(again, state);
+        let none = LiveTryOnState {
+            token: "t".into(),
+            target: "/x".into(),
+            prev_live: None,
+            prev_static: None,
+        };
+        let json = serde_json::to_string(&none).unwrap();
+        assert_eq!(serde_json::from_str::<LiveTryOnState>(&json).unwrap(), none);
+    }
+
+    #[test]
+    fn lwe_always_disables_builtin_fullscreen_pause_for_watcher_ownership() {
+        // The Rust supervisor pauses via Hyprland IPC; LWE's built-in detector
+        // is unreliable under Hyprland, so the flag is always disabled.
+        let mut cfg = LiveWallpaperConfig::default();
+        let monitors = vec!["DP-2".to_string()];
+        let check = |cfg: &LiveWallpaperConfig| {
+            let args = build_lwe_args(&LweLaunchSpec {
+                monitors: &monitors,
+                target: "/steam/431960/12345",
+                cfg,
+                assets_dir: None,
+                screenshot_out: None,
+                screenshot_delay: 18,
+                user_properties: &[],
+                max_refresh_hz: None,
+            });
+            assert!(args.iter().any(|a| a == "--no-fullscreen-pause"));
+            assert!(!args.iter().any(|a| a == "--fullscreen-pause-only-active"));
+        };
+
+        check(&cfg);
+
+        cfg.rules.push(LiveAppRule { class: "firefox".into(), action: "keep".into() });
+        check(&cfg);
+
+        cfg.rules = vec![
+            LiveAppRule { class: "discord".into(), action: "mute".into() },
+            LiveAppRule { class: "obs".into(), action: "pause".into() },
+        ];
+        check(&cfg);
+
+        cfg.fullscreen_pause = false;
+        check(&cfg);
     }
 
     #[test]
@@ -4122,12 +5018,17 @@ Sink Input #219
             volume: 100,
             silent: false,
             automute: false,
+            automute_pause: true,
             audio_processing: true,
             fullscreen_pause: true,
+            maximized_pause: true,
             scaling: "fill".to_string(),
             mouse_interaction: true,
             parallax: true,
             particles: true,
+            rules: Vec::new(),
+            rotation_minutes: 0,
+            playlist: Vec::new(),
         };
         assert_eq!(build_mpvpaper_options(&cfg), "loop volume=100 panscan=1.0");
 
