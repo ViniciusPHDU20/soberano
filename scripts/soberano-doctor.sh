@@ -772,8 +772,17 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
 
     # PipeWire control plane daemon + IPC check
     if systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null; then
-        if [ -x "$DOTFILES_DIR/scripts/soberano-audiod" ] && timeout 1 "$DOTFILES_DIR/scripts/soberano-audiod" status >/dev/null 2>&1; then
-            rec_ok "soberano-audiod.service" "Ativo e respondendo IPC (daemon headless PipeWire)"
+        _AUDIO_STATUS_JSON=""
+        if [ -x "$DOTFILES_DIR/scripts/soberano-audiod" ] \
+            && _AUDIO_STATUS_JSON="$(timeout 1 "$DOTFILES_DIR/scripts/soberano-audiod" --json status 2>/dev/null)"; then
+            case "$_AUDIO_STATUS_JSON" in
+                *'"degraded": true'*)
+                    rec_warn "soberano-audiod.service" "Ativo em modo degradado (nó virtual em erro); fail-safe de áudio mantém o sink físico"
+                    ;;
+                *)
+                    rec_ok "soberano-audiod.service" "Ativo e respondendo IPC (daemon headless PipeWire)"
+                    ;;
+            esac
         else
             rec_warn "soberano-audiod.service" "Serviço ativo, mas CLI status não respondeu no socket"
         fi

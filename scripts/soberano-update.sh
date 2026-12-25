@@ -488,18 +488,37 @@ ensure_gtk_and_mime_defaults() {
     fi
 }
 
-# Avisa uma única vez se o helper privilegiado de energia ainda não foi instalado
-# (comum em máquinas atualizadas via soberano-update a partir de v2.0.x).
+# Avisa uma única vez por revisão se o helper privilegiado de energia ainda não foi
+# instalado (comum em máquinas atualizadas via soberano-update a partir de v2.0.x) ou se
+# a cópia root ficou desatualizada em relação a scripts/soberano-power-rs. O sudoers não
+# valida hash, então um helper antigo continuaria sendo executado sem qualquer aviso.
 check_power_helper_notice() {
-    [ -x "$DOTFILES_DIR/scripts/soberano-power-rs" ] || return 0
+    local src="$DOTFILES_DIR/scripts/soberano-power-rs"
+    [ -x "$src" ] || return 0
     local helper="/usr/local/libexec/soberano-power-helper"
-    if [ -x "$helper" ] && timeout 2 sudo -n -l "$helper" --apply-hw balanced >/dev/null 2>&1; then
-        return 0
-    fi
     mkdir -p "$STATE_DIR" 2>/dev/null || true
-    local marker="$STATE_DIR/power-helper-notice-rev"
     local cur_rev
     cur_rev="$(git -C "$DOTFILES_DIR" rev-parse --short HEAD 2>/dev/null || echo 'v2')"
+    if [ -x "$helper" ] && timeout 2 sudo -n -l "$helper" --apply-hw balanced >/dev/null 2>&1; then
+        if cmp -s "$helper" "$src" 2>/dev/null; then
+            rm -f "$STATE_DIR/power-helper-notice-rev" "$STATE_DIR/power-helper-stale-rev" 2>/dev/null || true
+            return 0
+        fi
+        local stale_marker="$STATE_DIR/power-helper-stale-rev"
+        if [ -f "$stale_marker" ] && [ "$(cat "$stale_marker" 2>/dev/null)" = "$cur_rev" ]; then
+            return 0
+        fi
+        printf '%s\n' "$cur_rev" > "$stale_marker"
+        if [ "$IS_TTY" = true ]; then
+            printf ':: Dica GameMode/Energia: o helper root está numa versão anterior. Para atualizar (1 senha): soberano-power --install-helper\n'
+        else
+            notify "GameMode / Energia: helper desatualizado" \
+                "Sua cópia root do helper está numa versão anterior à de scripts/soberano-power-rs. Para atualizar: rode 1x no terminal: soberano-power --install-helper" \
+                "normal"
+        fi
+        return 0
+    fi
+    local marker="$STATE_DIR/power-helper-notice-rev"
     if [ -f "$marker" ] && [ "$(cat "$marker" 2>/dev/null)" = "$cur_rev" ]; then
         return 0
     fi
@@ -1323,15 +1342,37 @@ post_pull() {
     fi
 
     # Native audio manager daemon (soberano-audiod): enable always; restart when the
-    # crate/binary/unit changed or when it is enabled but not active and PipeWire is up.
+    # crate/binary/unit changed, when it is disabled/inactive, when the running process
+    # still maps an older binary inode (manual pull/interrupted update), or when PipeWire
+    # is up. PipeWire detection accepts the user unit, runtime socket or raw process so
+    # sessions that start PipeWire outside systemd are also recovered.
     if command -v systemctl >/dev/null 2>&1 && [ -f "$CONFIG_DIR/systemd/user/soberano-audiod.service" ]; then
         systemctl --user enable soberano-audiod.service >/dev/null 2>&1 || true
+        _audiod_pw_up=false
+        if systemctl --user is-active --quiet pipewire.service 2>/dev/null \
+            || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" ] \
+            || pgrep -u "$(id -u)" -x pipewire >/dev/null 2>&1; then
+            _audiod_pw_up=true
+        fi
+        _audiod_restart=false
         if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-audiod(-rs)?$|tools/soberano-audiod-rs/|config/systemd/user/soberano-audiod\.service$)" \
             || ! systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null; then
-            if systemctl --user is-active --quiet pipewire.service 2>/dev/null; then
-                systemctl --user reset-failed soberano-audiod.service >/dev/null 2>&1 || true
-                systemctl --user restart soberano-audiod.service >/dev/null 2>&1 || true
+            _audiod_restart=true
+        elif [ -x "$DOTFILES_DIR/scripts/soberano-audiod" ]; then
+            _audiod_pid="$(systemctl --user show -p MainPID --value soberano-audiod.service 2>/dev/null | tr -d '[:space:]' || true)"
+            if [ -n "$_audiod_pid" ] && [ "$_audiod_pid" != "0" ]; then
+                _audiod_proc_key="$(stat -Lc '%d:%i' "/proc/$_audiod_pid/exe" 2>/dev/null || true)"
+                _audiod_bin_key="$(stat -Lc '%d:%i' "$DOTFILES_DIR/scripts/soberano-audiod" 2>/dev/null || true)"
+                if [ -n "$_audiod_bin_key" ] && [ "$_audiod_proc_key" != "$_audiod_bin_key" ]; then
+                    _audiod_restart=true
+                fi
+            else
+                _audiod_restart=true
             fi
+        fi
+        if [ "$_audiod_restart" = true ] && [ "$_audiod_pw_up" = true ]; then
+            systemctl --user reset-failed soberano-audiod.service >/dev/null 2>&1 || true
+            systemctl --user restart soberano-audiod.service >/dev/null 2>&1 || true
         fi
     fi
 

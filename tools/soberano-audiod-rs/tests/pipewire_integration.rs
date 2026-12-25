@@ -32,7 +32,10 @@ where
 async fn pipewire_channel_route_volume_mute_and_destroy() {
     let (backend, _events) = PipeWireBackend::spawn().await.expect("connect PipeWire");
     let snap = backend.snapshot().await.expect("snapshot");
-    assert!(snap.pw_version.is_some(), "PipeWire core version not received");
+    assert!(
+        snap.pw_version.is_some(),
+        "PipeWire core version not received"
+    );
     println!("PipeWire version: {:?}", snap.pw_version);
     let sink = wait_for(
         || async {
@@ -84,7 +87,10 @@ async fn pipewire_channel_route_volume_mute_and_destroy() {
     .await;
     println!("channel node id={} name={}", ch_node.id, ch_node.node_name);
     assert!(ch_node.is_virtual, "node.virtual should be true");
-    assert_eq!(ch_node.factory_name.as_deref(), Some("support.null-audio-sink"));
+    assert_eq!(
+        ch_node.factory_name.as_deref(),
+        Some("support.null-audio-sink")
+    );
     // The backend attempts the spec volume on creation, but WirePlumber can reset a brand-new
     // node to 100%; in production the coordinator re-applies the scene value. Here we set it
     // explicitly and verify the Props round-trip.
@@ -147,7 +153,13 @@ async fn pipewire_channel_route_volume_mute_and_destroy() {
         "route links",
     )
     .await;
-    println!("route links: {:?}", links.iter().map(|l| (l.id, l.state.clone())).collect::<Vec<_>>());
+    println!(
+        "route links: {:?}",
+        links
+            .iter()
+            .map(|l| (l.id, l.state.clone()))
+            .collect::<Vec<_>>()
+    );
 
     // Volume/mute via SPA Props round-trips through the server and back into the snapshot.
     backend.set_volume(ch_node.id, 0.5).await.unwrap();
@@ -192,7 +204,6 @@ async fn pipewire_channel_route_volume_mute_and_destroy() {
     backend.shutdown().await.unwrap();
 }
 
-
 /// Canonical 16-bit PCM stereo WAV with a 1 kHz sine on both channels.
 fn write_tone_wav(path: &std::path::Path, rate: u32, seconds: f32, amp: f32) {
     let frames = (rate as f32 * seconds) as u32;
@@ -233,12 +244,7 @@ fn wav_samples(path: &std::path::Path) -> Option<Vec<i16>> {
         let end = (start + size).min(raw.len());
         if id == b"data" {
             let (chunks, _) = raw[start..end].as_chunks::<2>();
-            return Some(
-                chunks
-                    .iter()
-                    .map(|c| i16::from_le_bytes(*c))
-                    .collect(),
-            );
+            return Some(chunks.iter().map(|c| i16::from_le_bytes(*c)).collect());
         }
         pos = start + size + (size & 1);
     }
@@ -308,7 +314,10 @@ async fn pipewire_virtual_mic_links_transport_volume_mute_and_destroy() {
     .await;
     println!("mic node id={} name={}", mic_node.id, mic_node.node_name);
     assert_eq!(mic_node.media_class, "Audio/Source/Virtual");
-    assert_eq!(mic_node.factory_name.as_deref(), Some("support.null-audio-sink"));
+    assert_eq!(
+        mic_node.factory_name.as_deref(),
+        Some("support.null-audio-sink")
+    );
     assert!(mic_node.is_virtual, "node.virtual should be true");
 
     backend.set_volume(mic_node.id, 0.8).await.unwrap();
@@ -365,7 +374,10 @@ async fn pipewire_virtual_mic_links_transport_volume_mute_and_destroy() {
     .await;
     println!(
         "mic links: {:?}",
-        links.iter().map(|l| (l.id, l.state.clone())).collect::<Vec<_>>()
+        links
+            .iter()
+            .map(|l| (l.id, l.state.clone()))
+            .collect::<Vec<_>>()
     );
 
     let dir = std::env::temp_dir().join(format!("soberano-mic-it-{}", std::process::id()));
@@ -400,8 +412,14 @@ async fn pipewire_virtual_mic_links_transport_volume_mute_and_destroy() {
     let (peak, rms, frames) = wav_stats(&cap).expect("captured wav");
     println!("virtual mic capture: frames={frames} peak={peak} rms={rms:.1}");
     assert!(frames > 0, "pw-record captured no frames");
-    assert!(peak > 1000, "expected audible tone through virtual mic, peak={peak}");
-    assert!(rms > 200.0, "expected non-silent rms through virtual mic, rms={rms:.1}");
+    assert!(
+        peak > 1000,
+        "expected audible tone through virtual mic, peak={peak}"
+    );
+    assert!(
+        rms > 200.0,
+        "expected non-silent rms through virtual mic, rms={rms:.1}"
+    );
 
     // A second source (a channel monitor) can be mixed into the same mic input ports:
     // PipeWire sums multiple links into one input port. Play a tone into the channel only.
@@ -566,7 +584,10 @@ async fn pipewire_virtual_mic_links_transport_volume_mute_and_destroy() {
         "muted virtual mic should silence output: peak={peak_mute} rms={rms_mute:.1} (unmuted rms={rms:.1})"
     );
 
-    backend.destroy_mic("soberano.mic.it").await.expect("destroy mic");
+    backend
+        .destroy_mic("soberano.mic.it")
+        .await
+        .expect("destroy mic");
     wait_for(
         || async {
             let s = backend.snapshot().await.ok()?;
@@ -581,6 +602,135 @@ async fn pipewire_virtual_mic_links_transport_volume_mute_and_destroy() {
     )
     .await;
     println!("virtual mic removed cleanly");
+    let _ = std::fs::remove_dir_all(&dir);
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires a running PipeWire instance (use scripts/pw-isolated-test.sh)"]
+async fn pipewire_move_and_clear_stream_target_updates_both_metadata_keys() {
+    let (backend, _events) = PipeWireBackend::spawn().await.expect("connect PipeWire");
+    let _sink = wait_for(
+        || async {
+            let s = backend.snapshot().await.ok()?;
+            s.nodes
+                .iter()
+                .find(|n| n.node_name == "test.hw.sink" && n.is_sink() && !n.is_channel())
+                .or_else(|| s.nodes.iter().find(|n| n.is_sink() && !n.is_channel()))
+                .cloned()
+        },
+        Duration::from_secs(5),
+        "physical/null sink in the graph",
+    )
+    .await;
+    backend
+        .create_channel(ChannelSpec {
+            id: "meta".to_string(),
+            name: "Meta Target".to_string(),
+            volume: 1.0,
+            mute: false,
+            sample_rate: 48_000,
+        })
+        .await
+        .expect("create channel");
+    let ch = wait_for(
+        || async {
+            let s = backend.snapshot().await.ok()?;
+            let n = s.channel_node("meta")?.clone();
+            (s.ports_of(n.id).filter(|p| p.direction == "out").count() >= 2).then_some(n)
+        },
+        Duration::from_secs(5),
+        "channel node + monitor ports",
+    )
+    .await;
+
+    let dir = std::env::temp_dir().join(format!("soberano-meta-it-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tone = dir.join("tone.wav");
+    write_tone_wav(&tone, 48_000, 6.0, 8_000.0);
+    let mut play = Command::new("pw-play")
+        .args(["-P", "application.name=TestMeta"])
+        .arg(&tone)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn pw-play");
+    let stream = wait_for(
+        || async {
+            let s = backend.snapshot().await.ok()?;
+            s.nodes
+                .iter()
+                .find(|n| n.is_output_stream() && n.app_name.as_deref() == Some("TestMeta"))
+                .cloned()
+        },
+        Duration::from_secs(5),
+        "pw-play stream",
+    )
+    .await;
+
+    // move_stream sets target.object (serial) + target.node (id); target.object must win.
+    backend
+        .move_stream(stream.id, ch.id)
+        .await
+        .expect("move stream");
+    let snap = wait_for(
+        || async {
+            let s = backend.snapshot().await.ok()?;
+            let has_object = s.metadata_object_targets.contains_key(&stream.id);
+            let has_node = s.metadata_targets.contains_key(&stream.id);
+            let linked = s
+                .links
+                .iter()
+                .any(|l| l.output_node == stream.id && l.input_node == ch.id);
+            (has_object && has_node && linked && s.metadata_target_node(stream.id) == Some(ch.id))
+                .then_some(s)
+        },
+        Duration::from_secs(5),
+        "stream moved via target.object + target.node",
+    )
+    .await;
+    let serial = snap
+        .nodes
+        .iter()
+        .find(|n| n.id == ch.id)
+        .unwrap()
+        .serial
+        .to_string();
+    assert_eq!(
+        snap.metadata_object_targets.get(&stream.id),
+        Some(&serial),
+        "target.object must carry the channel's object.serial"
+    );
+    assert_eq!(
+        snap.metadata_targets.get(&stream.id),
+        Some(&ch.id.to_string()),
+        "target.node must carry the channel's node id"
+    );
+
+    // clear_stream_target clears both keys, so WirePlumber stops persisting the route
+    // and target.object cannot keep overriding target.node.
+    backend
+        .clear_stream_target(stream.id)
+        .await
+        .expect("clear target");
+    let _ = wait_for(
+        || async {
+            let s = backend.snapshot().await.ok()?;
+            (!s.metadata_object_targets.contains_key(&stream.id)
+                && !s.metadata_targets.contains_key(&stream.id))
+            .then_some(())
+        },
+        Duration::from_secs(5),
+        "both stream target keys cleared",
+    )
+    .await;
+
+    let _ = play.kill();
+    let _ = play.wait();
+    backend
+        .destroy_channel("soberano.channel.meta")
+        .await
+        .expect("destroy channel");
     let _ = std::fs::remove_dir_all(&dir);
     backend.shutdown().await.unwrap();
 }

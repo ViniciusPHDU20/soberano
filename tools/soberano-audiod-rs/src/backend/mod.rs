@@ -59,6 +59,10 @@ impl BackendNode {
     pub fn is_source(&self) -> bool {
         self.media_class == "Audio/Source" || self.media_class == "Audio/Source/Virtual"
     }
+    /// PipeWire reports a node that failed to start as `"error: <message>"`.
+    pub fn is_failed(&self) -> bool {
+        self.state.starts_with("error")
+    }
     pub fn is_output_stream(&self) -> bool {
         self.media_class == "Stream/Output/Audio"
     }
@@ -124,6 +128,10 @@ pub struct BackendSnapshot {
     pub default_effective_source: Option<String>,
     /// `default` metadata `target.node` per subject (stream node id) as raw string values.
     pub metadata_targets: HashMap<u32, String>,
+    /// `default` metadata `target.object` per subject as raw `object.serial` strings.
+    /// WirePlumber restores persisted stream targets with this key, and it takes precedence
+    /// over `target.node` in its linking policy.
+    pub metadata_object_targets: HashMap<u32, String>,
     pub pw_version: Option<String>,
 }
 
@@ -148,6 +156,17 @@ impl BackendSnapshot {
     }
     pub fn ports_of(&self, node_id: u32) -> impl Iterator<Item = &BackendPort> {
         self.ports.iter().filter(move |p| p.node_id == node_id)
+    }
+    /// Effective `default` metadata target for a stream, preferring `target.object`
+    /// (`object.serial`) over `target.node` (node id), matching WirePlumber's precedence.
+    pub fn metadata_target_node(&self, stream_id: u32) -> Option<u32> {
+        if let Some(raw) = self.metadata_object_targets.get(&stream_id) {
+            let serial = raw.parse::<u64>().ok()?;
+            return self.nodes.iter().find(|n| n.serial == serial).map(|n| n.id);
+        }
+        self.metadata_targets
+            .get(&stream_id)
+            .and_then(|v| v.parse::<u32>().ok())
     }
 }
 
@@ -220,7 +239,9 @@ pub trait AudioBackend: Send + Sync {
 /// WirePlumber stores defaults in the `default` metadata as JSON `{"name":"..."}`.
 pub fn parse_default_name(value: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(value).ok()?;
-    v.get("name").and_then(|n| n.as_str()).map(|s| s.to_string())
+    v.get("name")
+        .and_then(|n| n.as_str())
+        .map(|s| s.to_string())
 }
 
 /// Encode a default sink/source name the way WirePlumber expects it.

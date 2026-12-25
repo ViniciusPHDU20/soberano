@@ -5,7 +5,7 @@ use super::{
     AudioBackend, BackendError, BackendEvent, BackendLink, BackendNode, BackendPort,
     BackendSnapshot, ChannelSpec, DefaultKind, MicSpec,
 };
-use crate::model::{CHANNEL_NODE_PREFIX, MIC_NODE_PREFIX, NULL_SINK_FACTORY, NODE_GROUP};
+use crate::model::{CHANNEL_NODE_PREFIX, MIC_NODE_PREFIX, NODE_GROUP, NULL_SINK_FACTORY};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -25,6 +25,7 @@ struct FakeState {
     default_configured_source: Option<String>,
     default_effective_source: Option<String>,
     metadata_targets: HashMap<u32, String>,
+    metadata_object_targets: HashMap<u32, String>,
 }
 
 pub struct FakeBackend {
@@ -341,9 +342,7 @@ impl FakeBackend {
                 let targets: Vec<BackendPort> = st
                     .ports
                     .iter()
-                    .filter(|p| {
-                        p.node_id == sink.id && p.direction == "in" && !p.is_monitor
-                    })
+                    .filter(|p| p.node_id == sink.id && p.direction == "in" && !p.is_monitor)
                     .cloned()
                     .collect();
                 for (i, out_port) in [out_fl, out_fr].iter().enumerate() {
@@ -434,11 +433,7 @@ impl FakeBackend {
                         let chan = if i == 0 { "FL" } else { "FR" };
                         st.ports
                             .iter()
-                            .find(|p| {
-                                p.node_id == id
-                                    && p.direction == "in"
-                                    && p.channel == chan
-                            })
+                            .find(|p| p.node_id == id && p.direction == "in" && p.channel == chan)
                             .map(|p| p.id)
                     };
                     if let Some(ip) = target {
@@ -481,6 +476,7 @@ impl FakeBackend {
         st.links
             .retain(|l| l.output_node != stream_id && l.input_node != stream_id);
         st.metadata_targets.remove(&stream_id);
+        st.metadata_object_targets.remove(&stream_id);
         drop(st);
         self.notify();
     }
@@ -489,8 +485,37 @@ impl FakeBackend {
     pub fn simulate_user_move(&self, stream_id: u32, target_node_id: u32) {
         let mut st = self.state.lock().unwrap();
         let _ = Self::relink_stream(&mut st, stream_id, target_node_id);
+        let serial = st
+            .nodes
+            .iter()
+            .find(|n| n.id == target_node_id)
+            .map(|n| n.serial);
         st.metadata_targets
             .insert(stream_id, target_node_id.to_string());
+        if let Some(serial) = serial {
+            st.metadata_object_targets
+                .insert(stream_id, serial.to_string());
+        }
+        drop(st);
+        self.notify();
+    }
+
+    /// Simulate WirePlumber restoring a persisted `target` from `stream-properties`:
+    /// the stream is linked to the target and only `target.object` (object.serial) is set.
+    pub fn simulate_restored_target_object(&self, stream_id: u32, target_node_id: u32) {
+        let mut st = self.state.lock().unwrap();
+        let Some(serial) = st
+            .nodes
+            .iter()
+            .find(|n| n.id == target_node_id)
+            .map(|n| n.serial)
+        else {
+            return;
+        };
+        let _ = Self::relink_stream(&mut st, stream_id, target_node_id);
+        st.metadata_targets.remove(&stream_id);
+        st.metadata_object_targets
+            .insert(stream_id, serial.to_string());
         drop(st);
         self.notify();
     }
@@ -576,6 +601,7 @@ impl AudioBackend for FakeBackend {
             default_configured_source: st.default_configured_source.clone(),
             default_effective_source: st.default_effective_source.clone(),
             metadata_targets: st.metadata_targets.clone(),
+            metadata_object_targets: st.metadata_object_targets.clone(),
             pw_version: Some("fake".to_string()),
         })
     }
@@ -772,8 +798,17 @@ impl AudioBackend for FakeBackend {
                 "cannot move stream {stream_id} to node {target_node_id}"
             )));
         }
+        let serial = st
+            .nodes
+            .iter()
+            .find(|n| n.id == target_node_id)
+            .map(|n| n.serial);
         st.metadata_targets
             .insert(stream_id, target_node_id.to_string());
+        if let Some(serial) = serial {
+            st.metadata_object_targets
+                .insert(stream_id, serial.to_string());
+        }
         drop(st);
         self.notify();
         Ok(())
@@ -785,6 +820,7 @@ impl AudioBackend for FakeBackend {
             return Err(BackendError::new(format!("stream {stream_id} not found")));
         }
         st.metadata_targets.remove(&stream_id);
+        st.metadata_object_targets.remove(&stream_id);
         let fallback = st
             .default_effective_sink
             .clone()

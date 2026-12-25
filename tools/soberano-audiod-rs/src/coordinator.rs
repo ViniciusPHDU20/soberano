@@ -22,6 +22,10 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 const PENDING_TTL: Duration = Duration::from_secs(3);
 const RECONCILE_DEBOUNCE: Duration = Duration::from_millis(50);
 const RECONCILE_RETRY: Duration = Duration::from_millis(250);
+/// How long a virtual node may stay in PipeWire `error` state before being recreated.
+const NODE_HEAL_GRACE: Duration = Duration::from_secs(1);
+/// Minimum delay between recreate attempts for a virtual node stuck in PipeWire `error` state.
+const NODE_HEAL_COOLDOWN: Duration = Duration::from_secs(3);
 
 pub struct CoordRequest {
     pub method: String,
@@ -63,6 +67,10 @@ pub struct Coordinator {
     profile_anchor: Option<(Option<String>, Option<String>)>,
     /// Re-entrancy guard while a profile loads a scene (apply_scene calls reconcile).
     applying_profile: bool,
+    /// node.name -> first instant a virtual channel/mic node was seen in `error` state.
+    node_failed_since: HashMap<String, Instant>,
+    /// node.name -> last recreate attempt for a virtual channel/mic node in `error` state.
+    node_heal_attempts: HashMap<String, Instant>,
     last_fingerprint: Option<Value>,
     revision: u64,
 }
@@ -87,13 +95,15 @@ fn opt_u32(params: &Value, key: &str) -> Result<Option<u32>, RpcError> {
             .as_u64()
             .and_then(|v| u32::try_from(v).ok())
             .map(Some)
-            .ok_or_else(|| RpcError::invalid_params(format!("`{key}` must be a non-negative integer"))),
-        Some(Value::String(s)) => s
-            .trim()
-            .parse::<u32>()
-            .map(Some)
-            .map_err(|_| RpcError::invalid_params(format!("`{key}` must be a non-negative integer"))),
-        Some(_) => Err(RpcError::invalid_params(format!("`{key}` must be an integer"))),
+            .ok_or_else(|| {
+                RpcError::invalid_params(format!("`{key}` must be a non-negative integer"))
+            }),
+        Some(Value::String(s)) => s.trim().parse::<u32>().map(Some).map_err(|_| {
+            RpcError::invalid_params(format!("`{key}` must be a non-negative integer"))
+        }),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "`{key}` must be an integer"
+        ))),
     }
 }
 
@@ -148,7 +158,9 @@ fn opt_i32(params: &Value, key: &str) -> Result<Option<i32>, RpcError> {
             .parse::<i32>()
             .map(Some)
             .map_err(|_| RpcError::invalid_params(format!("`{key}` must be an integer"))),
-        Some(_) => Err(RpcError::invalid_params(format!("`{key}` must be an integer"))),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "`{key}` must be an integer"
+        ))),
     }
 }
 
@@ -158,7 +170,8 @@ fn opt_volume(params: &Value, key: &str) -> Result<Option<f32>, RpcError> {
         Some(Value::Number(n)) => {
             let v = n
                 .as_f64()
-                .ok_or_else(|| RpcError::invalid_params(format!("invalid `{key}`")))? as f32;
+                .ok_or_else(|| RpcError::invalid_params(format!("invalid `{key}`")))?
+                as f32;
             if !v.is_finite() || v < 0.0 || v > MAX_VOLUME {
                 return Err(RpcError::invalid_params(format!(
                     "`{key}` must be within 0.0..={MAX_VOLUME}"
@@ -170,7 +183,9 @@ fn opt_volume(params: &Value, key: &str) -> Result<Option<f32>, RpcError> {
             let v = parse_volume_arg(s).map_err(RpcError::invalid_params)?;
             Ok(Some(v))
         }
-        Some(_) => Err(RpcError::invalid_params(format!("`{key}` must be a number"))),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "`{key}` must be a number"
+        ))),
     }
 }
 
@@ -225,6 +240,8 @@ impl Coordinator {
             recent_mics: HashMap::new(),
             profile_anchor: None,
             applying_profile: false,
+            node_failed_since: HashMap::new(),
+            node_heal_attempts: HashMap::new(),
             last_fingerprint: None,
             revision: 0,
         })
@@ -303,6 +320,7 @@ impl Coordinator {
             || self.pending_default.is_some()
             || !self.recent_channels.is_empty()
             || !self.recent_mics.is_empty()
+            || !self.node_failed_since.is_empty()
     }
 
     async fn refresh_snapshot(&mut self) {
@@ -337,9 +355,75 @@ impl Coordinator {
         self.snapshot
             .nodes
             .iter()
-            .filter(|n| n.is_sink() && !n.is_channel())
+            .filter(|n| n.is_sink() && !n.is_channel() && !n.is_failed())
             .max_by_key(|n| n.priority)
             .map(|n| n.node_name.clone())
+    }
+
+    /// Hardware sink to fall back to when a virtual channel is failed/unrouted or the
+    /// current default is broken. Never returns a channel, virtual mic or errored node.
+    fn hardware_fallback_sink_name(&self) -> Option<String> {
+        let usable = |name: &String| {
+            self.snapshot
+                .node_by_name(name)
+                .map(|n| n.is_sink() && !n.is_channel() && !n.is_failed())
+                .unwrap_or(false)
+        };
+        self.state
+            .last_hardware_sink
+            .clone()
+            .filter(usable)
+            .or_else(|| self.snapshot.default_effective_sink.clone().filter(usable))
+            .or_else(|| self.snapshot.default_configured_sink.clone().filter(usable))
+            .or_else(|| self.first_physical_sink_name())
+    }
+
+    /// True when a virtual channel has a live node outside PipeWire's `error` state and is
+    /// linked to its hardware target. Unusable channels must never receive app streams or
+    /// become the configured default sink.
+    fn channel_usable(&self, channel_id: &str) -> bool {
+        self.active_scene.channels.iter().any(|c| c.id == channel_id)
+            && self
+                .snapshot
+                .channel_node(channel_id)
+                .map(|n| !n.is_failed())
+                .unwrap_or(false)
+            && self.channel_routed(channel_id)
+    }
+
+    /// True when either `default` metadata target key on the stream (`target.object` or
+    /// `target.node`) is dangling or points to a failed/unrouted virtual channel, a virtual
+    /// mic or an errored node. WirePlumber restores persisted stream routes with
+    /// `target.object`, so checking only `target.node` leaves apps pinned to a dead channel.
+    fn metadata_target_is_unusable(&self, stream_id: u32) -> bool {
+        let usable_stream_target = |node_id: u32| -> bool {
+            match self.snapshot.node(node_id) {
+                None => false,
+                Some(node) => {
+                    if node.is_channel() {
+                        let id = node.channel_id().unwrap_or("");
+                        self.active_scene.channels.iter().any(|c| c.id == id)
+                            && self.channel_usable(id)
+                    } else {
+                        !node.is_failed() && !node.is_mic()
+                    }
+                }
+            }
+        };
+        let mut unusable = false;
+        if let Some(raw) = self.snapshot.metadata_object_targets.get(&stream_id) {
+            let resolved = raw
+                .parse::<u64>()
+                .ok()
+                .and_then(|serial| self.snapshot.nodes.iter().find(|n| n.serial == serial))
+                .map(|n| n.id);
+            unusable |= resolved.map(|id| !usable_stream_target(id)).unwrap_or(true);
+        }
+        if let Some(raw) = self.snapshot.metadata_targets.get(&stream_id) {
+            let resolved = raw.parse::<u32>().ok();
+            unusable |= resolved.map(|id| !usable_stream_target(id)).unwrap_or(true);
+        }
+        unusable
     }
 
     /// Sink currently in use. WirePlumber keeps a stale `default.configured.audio.sink`
@@ -364,7 +448,7 @@ impl Coordinator {
         let usable = |name: &String| {
             self.snapshot
                 .node_by_name(name)
-                .map(|n| n.is_sink() && !n.is_channel())
+                .map(|n| n.is_sink() && !n.is_channel() && !n.is_failed())
                 .unwrap_or(false)
         };
         if let Some(name) = self.current_default_sink().filter(usable) {
@@ -390,19 +474,24 @@ impl Coordinator {
         let usable = |name: &String| {
             self.snapshot
                 .node_by_name(name)
-                .map(|n| n.is_source() && !n.is_mic())
+                .map(|n| n.is_source() && !n.is_mic() && !n.is_failed())
                 .unwrap_or(false)
         };
         self.snapshot
             .default_effective_source
             .clone()
             .filter(usable)
-            .or_else(|| self.snapshot.default_configured_source.clone().filter(usable))
+            .or_else(|| {
+                self.snapshot
+                    .default_configured_source
+                    .clone()
+                    .filter(usable)
+            })
             .or_else(|| {
                 self.snapshot
                     .nodes
                     .iter()
-                    .filter(|n| n.is_source() && !n.is_mic() && !n.is_virtual)
+                    .filter(|n| n.is_source() && !n.is_mic() && !n.is_virtual && !n.is_failed())
                     .max_by_key(|n| n.priority)
                     .map(|n| n.node_name.clone())
             })
@@ -410,7 +499,7 @@ impl Coordinator {
                 self.snapshot
                     .nodes
                     .iter()
-                    .filter(|n| n.is_source() && !n.is_mic())
+                    .filter(|n| n.is_source() && !n.is_mic() && !n.is_failed())
                     .max_by_key(|n| n.priority)
                     .map(|n| n.node_name.clone())
             })
@@ -426,37 +515,35 @@ impl Coordinator {
                 .default_effective_source
                 .as_deref()
                 .and_then(|name| self.snapshot.node_by_name(name))
-                .filter(|n| n.is_source() && !n.is_mic());
+                .filter(|n| n.is_source() && !n.is_mic() && !n.is_failed());
             eff.or_else(|| {
                 self.snapshot
                     .default_configured_source
                     .as_deref()
                     .and_then(|name| self.snapshot.node_by_name(name))
-                    .filter(|n| n.is_source() && !n.is_mic())
+                    .filter(|n| n.is_source() && !n.is_mic() && !n.is_failed())
             })
             .or_else(|| {
                 self.snapshot
                     .nodes
                     .iter()
-                    .filter(|n| n.is_source() && !n.is_mic() && !n.is_virtual)
+                    .filter(|n| n.is_source() && !n.is_mic() && !n.is_virtual && !n.is_failed())
                     .max_by_key(|n| n.priority)
             })
             .or_else(|| {
                 self.snapshot
                     .nodes
                     .iter()
-                    .filter(|n| n.is_source() && !n.is_mic())
+                    .filter(|n| n.is_source() && !n.is_mic() && !n.is_failed())
                     .max_by_key(|n| n.priority)
             })
         } else {
-            self.snapshot
-                .nodes
-                .iter()
-                .find(|n| {
-                    (n.is_source() && !n.is_mic() && n.node_name == source)
-                        || (n.is_channel()
-                            && (n.node_name == source || n.channel_id() == Some(source)))
-                })
+            self.snapshot.nodes.iter().find(|n| {
+                (n.is_source() && !n.is_mic() && !n.is_failed() && n.node_name == source)
+                    || (n.is_channel()
+                        && !n.is_failed()
+                        && (n.node_name == source || n.channel_id() == Some(source)))
+            })
         }
     }
 
@@ -491,7 +578,7 @@ impl Coordinator {
     }
 
     fn resolve_target_node(&self, target: &str) -> Option<&BackendNode> {
-        let is_physical_sink = |n: &BackendNode| n.is_sink() && !n.is_channel();
+        let is_physical_sink = |n: &BackendNode| n.is_sink() && !n.is_channel() && !n.is_failed();
         if target.trim().is_empty() || target == "auto" {
             let effective = self
                 .snapshot
@@ -535,7 +622,11 @@ impl Coordinator {
     fn desired_links(&self) -> HashSet<(u32, u32)> {
         let mut desired = HashSet::new();
         for ch in &self.active_scene.channels {
-            let Some(ch_node) = self.snapshot.channel_node(&ch.id) else {
+            let Some(ch_node) = self
+                .snapshot
+                .channel_node(&ch.id)
+                .filter(|n| !n.is_failed())
+            else {
                 continue;
             };
             let Some(target) = self.resolve_target_node(&ch.target) else {
@@ -561,7 +652,10 @@ impl Coordinator {
                 } else {
                     None
                 }
-                .or_else(|| ins.iter().find(|p| p.name.ends_with(channel) && !channel.is_empty()))
+                .or_else(|| {
+                    ins.iter()
+                        .find(|p| p.name.ends_with(channel) && !channel.is_empty())
+                })
                 .or_else(|| ins.get(i))
                 .or_else(|| ins.first());
                 if let Some(inp) = matched {
@@ -578,7 +672,7 @@ impl Coordinator {
     fn desired_mic_links(&self) -> HashSet<(u32, u32)> {
         let mut desired = HashSet::new();
         for mic in &self.active_scene.mics {
-            let Some(mic_node) = self.snapshot.mic_node(&mic.id) else {
+            let Some(mic_node) = self.snapshot.mic_node(&mic.id).filter(|n| !n.is_failed()) else {
                 continue;
             };
             let ins: Vec<&BackendPort> = self
@@ -604,7 +698,8 @@ impl Coordinator {
                 for (i, inp) in ins.iter().enumerate() {
                     let channel = inp.channel.trim();
                     let matched = if !channel.is_empty() {
-                        outs.iter().find(|p| p.channel.eq_ignore_ascii_case(channel))
+                        outs.iter()
+                            .find(|p| p.channel.eq_ignore_ascii_case(channel))
                     } else {
                         None
                     }
@@ -642,7 +737,11 @@ impl Coordinator {
     }
 
     fn channel_routed(&self, channel_id: &str) -> bool {
-        let Some(ch_node) = self.snapshot.channel_node(channel_id) else {
+        let Some(ch_node) = self
+            .snapshot
+            .channel_node(channel_id)
+            .filter(|n| !n.is_failed())
+        else {
             return false;
         };
         let out_ports: HashSet<u32> = self
@@ -651,10 +750,14 @@ impl Coordinator {
             .filter(|p| p.direction == "out")
             .map(|p| p.id)
             .collect();
-        self.snapshot
-            .links
-            .iter()
-            .any(|l| out_ports.contains(&l.output_port))
+        self.snapshot.links.iter().any(|l| {
+            out_ports.contains(&l.output_port)
+                && self
+                    .snapshot
+                    .node(l.input_node)
+                    .map(|n| n.is_sink() && !n.is_channel() && !n.is_failed())
+                    .unwrap_or(false)
+        })
     }
 
     fn stream_channel_id(&self, stream_id: u32) -> Option<String> {
@@ -685,6 +788,9 @@ impl Coordinator {
                 self.pending_default = None;
             }
         }
+
+        // 0. Track and self-heal virtual nodes stuck in PipeWire `error` state.
+        self.recover_failed_nodes(now).await;
 
         // 1. Destroy channels that exist in PipeWire but are no longer in the active scene.
         let scene_ids: HashSet<String> = self
@@ -800,7 +906,8 @@ impl Coordinator {
         // 2b. Push the scene's volume/mute once to each freshly created channel node. The
         // adapter's inner node does not exist yet at `create_object` time, so a Props write
         // sent immediately after creation is dropped by the server; wait for the global.
-        self.initialized_channels.retain(|id| scene_ids.contains(id));
+        self.initialized_channels
+            .retain(|id| scene_ids.contains(id));
         let mut init_actions: Vec<(String, u32, f32, bool)> = Vec::new();
         for ch in &self.active_scene.channels {
             if self.initialized_channels.contains(&ch.id)
@@ -808,13 +915,12 @@ impl Coordinator {
             {
                 continue;
             }
-            if let Some(node) = self.snapshot.channel_node(&ch.id) {
-                init_actions.push((
-                    ch.id.clone(),
-                    node.id,
-                    clamp_volume(ch.volume),
-                    ch.mute,
-                ));
+            if let Some(node) = self
+                .snapshot
+                .channel_node(&ch.id)
+                .filter(|n| !n.is_failed())
+            {
+                init_actions.push((ch.id.clone(), node.id, clamp_volume(ch.volume), ch.mute));
             }
         }
         for (id, node_id, volume, mute) in init_actions {
@@ -842,7 +948,11 @@ impl Coordinator {
             if now.duration_since(*last_fix) < Duration::from_millis(100) {
                 continue;
             }
-            let Some(node) = self.snapshot.channel_node(&ch.id) else {
+            let Some(node) = self
+                .snapshot
+                .channel_node(&ch.id)
+                .filter(|n| !n.is_failed())
+            else {
                 continue;
             };
             let volume = clamp_volume(ch.volume);
@@ -871,8 +981,13 @@ impl Coordinator {
             {
                 continue;
             }
-            if let Some(node) = self.snapshot.mic_node(&mic.id) {
-                mic_init_actions.push((mic.id.clone(), node.id, clamp_volume(mic.volume), mic.mute));
+            if let Some(node) = self.snapshot.mic_node(&mic.id).filter(|n| !n.is_failed()) {
+                mic_init_actions.push((
+                    mic.id.clone(),
+                    node.id,
+                    clamp_volume(mic.volume),
+                    mic.mute,
+                ));
             }
         }
         for (id, node_id, volume, mute) in mic_init_actions {
@@ -883,7 +998,8 @@ impl Coordinator {
                 log::warn!("init mic mute {id}: {e}");
             }
             self.initialized_mics.insert(id.clone());
-            self.recent_mics.insert(id, (now + Duration::from_secs(2), now));
+            self.recent_mics
+                .insert(id, (now + Duration::from_secs(2), now));
         }
         self.recent_mics
             .retain(|id, (expires, _)| *expires > now && mic_ids.contains(id));
@@ -895,7 +1011,7 @@ impl Coordinator {
             if now.duration_since(*last_fix) < Duration::from_millis(100) {
                 continue;
             }
-            let Some(node) = self.snapshot.mic_node(&mic.id) else {
+            let Some(node) = self.snapshot.mic_node(&mic.id).filter(|n| !n.is_failed()) else {
                 continue;
             };
             let volume = clamp_volume(mic.volume);
@@ -937,7 +1053,8 @@ impl Coordinator {
                 .node(link.input_node)
                 .map(|n| n.is_mic())
                 .unwrap_or(false);
-            if (out_is_channel || in_is_mic) && !desired.contains(&(link.output_port, link.input_port))
+            if (out_is_channel || in_is_mic)
+                && !desired.contains(&(link.output_port, link.input_port))
             {
                 if let Err(e) = self.backend.destroy_link(link.id).await {
                     log::warn!("destroy stale link {}: {}", link.id, e);
@@ -985,14 +1102,92 @@ impl Coordinator {
         self.pending_mic_creates
             .retain(|id, _| !existing_mic_names.contains(&format!("{MIC_NODE_PREFIX}{id}")));
 
-        // 4. Apply app routing rules to live output streams.
-        self.reconcile_streams(now).await;
-
-        // 5. Enforce default sink mode (hardware fail-safe vs channel).
+        // 4. Enforce default sink mode (hardware fail-safe vs channel) BEFORE routing
+        // streams, so a failed channel is no longer the default when targets are cleared.
         self.reconcile_default(now).await;
+
+        // 5. Apply app routing rules to live output streams.
+        self.reconcile_streams(now).await;
 
         // 6. Apply automatic profiles when the physical default pair changed.
         self.check_profile_triggers().await;
+    }
+
+    /// Detect virtual channel/mic nodes stuck in PipeWire `error` state (for example
+    /// `start node error -22` / `-EINVAL` from the adapter before format negotiation).
+    /// Tracks them for the degraded status and recreates them after a grace period so a
+    /// stubborn node cannot stay dead for the rest of the session. Stream/default
+    /// fail-safes run independently in `reconcile_streams`/`reconcile_default`.
+    async fn recover_failed_nodes(&mut self, now: Instant) {
+        let mut active_names: HashSet<String> = HashSet::new();
+        let mut failed: Vec<(String, String, bool)> = Vec::new();
+        let mut healthy_names: HashSet<String> = HashSet::new();
+        for ch in &self.active_scene.channels {
+            let name = ch.node_name();
+            active_names.insert(name.clone());
+            if let Some(node) = self.snapshot.channel_node(&ch.id) {
+                if node.is_failed() {
+                    failed.push((name, ch.id.clone(), true));
+                } else {
+                    healthy_names.insert(name);
+                }
+            }
+        }
+        for mic in &self.active_scene.mics {
+            let name = mic.node_name();
+            active_names.insert(name.clone());
+            if let Some(node) = self.snapshot.mic_node(&mic.id) {
+                if node.is_failed() {
+                    failed.push((name, mic.id.clone(), false));
+                } else {
+                    healthy_names.insert(name);
+                }
+            }
+        }
+        let failed_names: HashSet<String> = failed.iter().map(|(n, _, _)| n.clone()).collect();
+        self.node_failed_since
+            .retain(|name, _| failed_names.contains(name));
+        // Keep the last recreate timestamp while the scene still owns the node, even if it
+        // looked healthy briefly; a quick healthy→error flap must respect the cooldown.
+        self.node_heal_attempts
+            .retain(|name, _| active_names.contains(name));
+
+        for (name, id, is_channel) in failed {
+            let since = *self.node_failed_since.entry(name.clone()).or_insert_with(|| {
+                let kind = if is_channel { "channel" } else { "mic" };
+                log::warn!(
+                    "{kind} {id:?}: virtual node {name} is in PipeWire error state (streams fall back to hardware)"
+                );
+                now
+            });
+            if now.duration_since(since) < NODE_HEAL_GRACE {
+                continue;
+            }
+            if let Some(last) = self.node_heal_attempts.get(&name) {
+                if now.duration_since(*last) < NODE_HEAL_COOLDOWN {
+                    continue;
+                }
+            }
+            let kind = if is_channel { "channel" } else { "mic" };
+            log::warn!("{kind} {id:?}: recreating failed virtual node {name}");
+            let res = if is_channel {
+                self.initialized_channels.remove(&id);
+                self.recent_channels.remove(&id);
+                self.pending_channel_creates.remove(&id);
+                self.backend.destroy_channel(&name).await
+            } else {
+                self.initialized_mics.remove(&id);
+                self.recent_mics.remove(&id);
+                self.pending_mic_creates.remove(&id);
+                self.backend.destroy_mic(&name).await
+            };
+            if let Err(e) = res {
+                log::warn!("recreate {kind} {id:?} ({name}): {e}");
+            }
+            // Keep the cooldown marker even if the node vanished: if the recreated node
+            // fails again immediately we wait before destroying it a second time.
+            self.node_heal_attempts.insert(name, now);
+        }
     }
 
     /// Load the scene matching the current physical default sink/source pair when that pair
@@ -1013,8 +1208,8 @@ impl Coordinator {
             return;
         }
         self.profile_anchor = Some(anchor);
-        let Some(profile) = match_profile(&self.config.profiles, sink.as_deref(), source.as_deref())
-            .cloned()
+        let Some(profile) =
+            match_profile(&self.config.profiles, sink.as_deref(), source.as_deref()).cloned()
         else {
             return;
         };
@@ -1064,7 +1259,11 @@ impl Coordinator {
     /// Channel chosen for an output stream: persistent manual override > enabled app rule
     /// (priority, then scene order) > remembered last channel (opt-in).
     fn resolve_stream_channel(&self, stream: &BackendNode) -> Option<String> {
-        let exists = |id: &str| self.active_scene.channels.iter().any(|c| c.id == id);
+        // Only route to channels present in the scene whose node is alive AND linked to
+        // its hardware target. A failed/unrouted channel must never capture app streams.
+        let exists = |id: &str| {
+            self.active_scene.channels.iter().any(|c| c.id == id) && self.channel_usable(id)
+        };
         let key = app_identity(stream.binary.as_deref(), stream.app_name.as_deref());
         if let Some(k) = &key {
             if let Some(ov) = self.state.app_overrides.get(k) {
@@ -1104,9 +1303,8 @@ impl Coordinator {
             .map(|n| n.id)
             .collect();
         self.stream_tracks.retain(|id, _| live_ids.contains(id));
-        self.pending_moves.retain(|id, (_, t)| {
-            live_ids.contains(id) && now.duration_since(*t) < PENDING_TTL
-        });
+        self.pending_moves
+            .retain(|id, (_, t)| live_ids.contains(id) && now.duration_since(*t) < PENDING_TTL);
 
         let streams: Vec<BackendNode> = self
             .snapshot
@@ -1123,6 +1321,39 @@ impl Coordinator {
 
         for stream in streams {
             let current_channel = self.stream_channel_id(stream.id);
+            let current_unusable = current_channel
+                .as_deref()
+                .map(|id| !self.channel_usable(id))
+                .unwrap_or(false);
+            // WirePlumber restores persisted routes through target.object; check both keys
+            // (object supersedes node id in its policy) and treat dangling targets as dead.
+            let meta_target_unusable = self.metadata_target_is_unusable(stream.id);
+            if current_unusable || meta_target_unusable {
+                // Fail-safe: a stream pinned/attached to a failed, unrouted or stale virtual
+                // channel never stays muted there. Move it to hardware (if still attached to
+                // the broken channel) and clear target.node so WirePlumber follows policy
+                // again instead of persisting the dead channel target.
+                let fallback_id = self
+                    .hardware_fallback_sink_name()
+                    .and_then(|name| self.snapshot.node_by_name(&name).map(|n| n.id));
+                if current_unusable {
+                    if let Some(hw_id) = fallback_id {
+                        if let Err(e) = self.backend.move_stream(stream.id, hw_id).await {
+                            log::warn!(
+                                "fail-safe move stream {} -> hardware {hw_id}: {e}",
+                                stream.id
+                            );
+                        }
+                    }
+                }
+                if let Err(e) = self.backend.clear_stream_target(stream.id).await {
+                    log::warn!("fail-safe clear target stream {}: {e}", stream.id);
+                } else {
+                    self.pending_moves.remove(&stream.id);
+                    self.stream_tracks.remove(&stream.id);
+                }
+                continue;
+            }
             let app_key = app_identity(stream.binary.as_deref(), stream.app_name.as_deref());
             let rule_channel = self.resolve_stream_channel(&stream);
             if let (Some(rule), Some(key)) = (&rule_channel, &app_key) {
@@ -1135,11 +1366,7 @@ impl Coordinator {
                 .and_then(|id| self.snapshot.channel_node(id))
                 .map(|n| n.id);
             let pending_target = self.pending_moves.get(&stream.id).map(|(t, _)| *t);
-            let meta_target = self
-                .snapshot
-                .metadata_targets
-                .get(&stream.id)
-                .and_then(|v| v.parse::<u32>().ok());
+            let meta_target = self.snapshot.metadata_target_node(stream.id);
 
             match self.stream_tracks.get(&stream.id).cloned() {
                 None => {
@@ -1231,8 +1458,7 @@ impl Coordinator {
         }
         if self.config.general.remember_last_channel {
             for (key, value) in last_updates {
-                if self.state.app_last_channel.get(&key).map(|v| v.as_str())
-                    != Some(value.as_str())
+                if self.state.app_last_channel.get(&key).map(|v| v.as_str()) != Some(value.as_str())
                 {
                     self.state.app_last_channel.insert(key, value);
                     state_changed = true;
@@ -1273,9 +1499,16 @@ impl Coordinator {
                     .unwrap_or_else(|| name.starts_with(CHANNEL_NODE_PREFIX))
             })
             .unwrap_or(false);
+        let current_failed = current
+            .as_deref()
+            .and_then(|name| self.snapshot.node_by_name(name))
+            .map(|n| n.is_failed())
+            .unwrap_or(false);
         if let Some(cur) = &current {
             if let Some(node) = self.snapshot.node_by_name(cur) {
-                if node.is_sink() && !node.is_channel()
+                if node.is_sink()
+                    && !node.is_channel()
+                    && !node.is_failed()
                     && self.state.last_hardware_sink.as_deref() != Some(cur.as_str())
                 {
                     self.state.last_hardware_sink = Some(cur.clone());
@@ -1283,30 +1516,34 @@ impl Coordinator {
                 }
             }
         }
+        let healthy_default_channel = self
+            .active_scene
+            .default_channel
+            .as_deref()
+            .filter(|id| {
+                self.active_scene.channels.iter().any(|c| c.id == **id) && self.channel_usable(id)
+            })
+            .and_then(|id| self.snapshot.channel_node(id))
+            .map(|n| n.node_name.clone());
         let desired_name: Option<String> = match mode {
             DefaultSinkMode::Hardware => {
-                if current_is_channel {
-                    self.state
-                        .last_hardware_sink
-                        .clone()
-                        .filter(|name| {
-                            self.snapshot
-                                .node_by_name(name)
-                                .map(|n| n.is_sink() && !n.is_channel())
-                                .unwrap_or(false)
-                        })
-                        .or_else(|| self.first_physical_sink_name())
+                if current_is_channel || current_failed {
+                    self.hardware_fallback_sink_name()
                 } else {
                     None
                 }
             }
-            DefaultSinkMode::Channel => self
-                .active_scene
-                .default_channel
-                .as_deref()
-                .and_then(|id| self.snapshot.channel_node(id))
-                .map(|n| n.node_name.clone())
-                .filter(|name| current.as_deref() != Some(name.as_str())),
+            DefaultSinkMode::Channel => {
+                if let Some(name) = healthy_default_channel {
+                    (current.as_deref() != Some(name.as_str())).then_some(name)
+                } else if current_is_channel || current_failed {
+                    // Requested channel failed or is not routed to hardware: fall back to a
+                    // physical sink instead of keeping the whole system on a dead sink.
+                    self.hardware_fallback_sink_name()
+                } else {
+                    None
+                }
+            }
         };
         let Some(name) = desired_name else {
             return;
@@ -1362,7 +1599,8 @@ impl Coordinator {
             // *The node appears on the next PipeWire registry cycle (usually <1 ms). Poll
             //  at 2 ms for the first 40 ms instead of a flat 20 ms so channel creation does
             //  not pay an avoidable scheduler tick; back off to 20 ms after that.*
-            let elapsed = timeout.saturating_sub(deadline.saturating_duration_since(Instant::now()));
+            let elapsed =
+                timeout.saturating_sub(deadline.saturating_duration_since(Instant::now()));
             let pause = if elapsed < Duration::from_millis(40) {
                 Duration::from_millis(2)
             } else {
@@ -1383,7 +1621,8 @@ impl Coordinator {
                 return None;
             }
             self.reconcile().await;
-            let elapsed = timeout.saturating_sub(deadline.saturating_duration_since(Instant::now()));
+            let elapsed =
+                timeout.saturating_sub(deadline.saturating_duration_since(Instant::now()));
             let pause = if elapsed < Duration::from_millis(40) {
                 Duration::from_millis(2)
             } else {
@@ -1409,6 +1648,7 @@ impl Coordinator {
             "resolved_target": resolved.map(|n| n.node_name.clone()),
             "resolved_target_id": resolved.map(|n| n.id),
             "routed": self.channel_routed(&ch.id),
+            "failed": node.map(|n| n.is_failed()).unwrap_or(false),
             "volume": volume,
             "volume_percent": volume_to_percent(volume),
             "mute": mute,
@@ -1466,6 +1706,7 @@ impl Coordinator {
             "resolved_mix": resolved_mix,
             "resolved_sources": resolved_sources,
             "linked": self.mic_linked(&mic.id),
+            "failed": node.map(|n| n.is_failed()).unwrap_or(false),
             "volume": volume,
             "volume_percent": volume_to_percent(volume),
             "mute": mute,
@@ -1513,11 +1754,7 @@ impl Coordinator {
             } else {
                 None
             };
-            let target_node = self
-                .snapshot
-                .metadata_targets
-                .get(&node.id)
-                .and_then(|v| v.parse::<u32>().ok());
+            let target_node = self.snapshot.metadata_target_node(node.id);
             out.push(json!({
                 "id": node.id,
                 "serial": node.serial,
@@ -1647,12 +1884,24 @@ impl Coordinator {
             .filter(|s| s["is_input"] == json!(false))
             .cloned()
             .collect();
+        let degraded = self.active_scene.channels.iter().any(|c| {
+            self.snapshot
+                .channel_node(&c.id)
+                .map(|n| n.is_failed())
+                .unwrap_or(false)
+        }) || self.active_scene.mics.iter().any(|m| {
+            self.snapshot
+                .mic_node(&m.id)
+                .map(|n| n.is_failed())
+                .unwrap_or(false)
+        });
         json!({
             "version": env!("CARGO_PKG_VERSION"),
             "pipewire_version": self.snapshot.pw_version,
             "active_scene": self.active_scene.id,
             "scene_name": display_scene_name(&self.active_scene),
             "scene_dirty": self.scene_dirty(),
+            "degraded": degraded,
             "default_sink_mode": mode.as_str(),
             "default_channel": self.active_scene.default_channel,
             "default_sink": default_sink,
@@ -1876,7 +2125,8 @@ impl Coordinator {
         self.active_scene.channels.remove(idx);
         self.active_scene.apps.retain(|r| r.channel != id);
         if self.active_scene.default_channel.as_deref() == Some(id.as_str()) {
-            self.active_scene.default_channel = self.active_scene.channels.first().map(|c| c.id.clone());
+            self.active_scene.default_channel =
+                self.active_scene.channels.first().map(|c| c.id.clone());
         }
         self.state.channels.remove(&id);
         self.stream_tracks.clear();
@@ -2068,7 +2318,10 @@ impl Coordinator {
         self.refresh_snapshot().await;
         if let Some(node) = self.snapshot.mic_node(&id).map(|n| n.id) {
             let mic = self.active_scene.mics[idx].clone();
-            let _ = self.backend.set_volume(node, clamp_volume(mic.volume)).await;
+            let _ = self
+                .backend
+                .set_volume(node, clamp_volume(mic.volume))
+                .await;
             let _ = self.backend.set_mute(node, mic.mute).await;
             self.refresh_snapshot().await;
         }
@@ -2112,7 +2365,10 @@ impl Coordinator {
             }
         } else {
             self.reconcile().await;
-            if let Some(node) = self.wait_for_mic_node(&id, Duration::from_millis(500)).await {
+            if let Some(node) = self
+                .wait_for_mic_node(&id, Duration::from_millis(500))
+                .await
+            {
                 let _ = self.backend.set_volume(node, clamp_volume(volume)).await;
             }
         }
@@ -2145,7 +2401,10 @@ impl Coordinator {
             }
         } else {
             self.reconcile().await;
-            if let Some(node) = self.wait_for_mic_node(&id, Duration::from_millis(500)).await {
+            if let Some(node) = self
+                .wait_for_mic_node(&id, Duration::from_millis(500))
+                .await
+            {
                 let _ = self.backend.set_mute(node, mute).await;
             }
         }
@@ -2214,11 +2473,7 @@ impl Coordinator {
             return Ok(());
         }
         if self.resolve_source_node(trimmed).is_some()
-            || self
-                .active_scene
-                .channels
-                .iter()
-                .any(|c| c.id == trimmed)
+            || self.active_scene.channels.iter().any(|c| c.id == trimmed)
         {
             return Ok(());
         }
@@ -2237,7 +2492,9 @@ impl Coordinator {
         let sink = opt_str(&params, "sink").filter(|s| !s.trim().is_empty());
         let source = opt_str(&params, "source").filter(|s| !s.trim().is_empty());
         if sink.is_none() && source.is_none() {
-            return Err(RpcError::invalid_params("profile needs sink and/or source glob"));
+            return Err(RpcError::invalid_params(
+                "profile needs sink and/or source glob",
+            ));
         }
         let priority = opt_i32(&params, "priority")?.unwrap_or(0);
         self.config.profiles.push(ProfileConfig {
@@ -2267,16 +2524,23 @@ impl Coordinator {
 
     async fn rpc_app_assign(&mut self, params: Value) -> Result<Value, RpcError> {
         let channel_id = req_str(&params, "channel")?;
-        if !self.active_scene.channels.iter().any(|c| c.id == channel_id) {
-            return Err(RpcError::app(format!(
-                "channel {channel_id:?} not found"
-            )));
+        if !self
+            .active_scene
+            .channels
+            .iter()
+            .any(|c| c.id == channel_id)
+        {
+            return Err(RpcError::app(format!("channel {channel_id:?} not found")));
         }
         let stream_id_param = opt_u32(&params, "stream_id")?;
         let match_param = opt_str(&params, "match").or_else(|| opt_str(&params, "app"));
         let priority_opt = opt_i32(&params, "priority")?;
         self.refresh_snapshot().await;
-        let target_node = self.snapshot.channel_node(&channel_id).map(|n| n.id);
+        let target_node = self
+            .snapshot
+            .channel_node(&channel_id)
+            .filter(|_| self.channel_usable(&channel_id))
+            .map(|n| n.id);
         let mut moved_stream: Option<u32> = None;
         let mut rule_added = false;
         let mut rule_updated = false;
@@ -2307,6 +2571,9 @@ impl Coordinator {
                     .wait_for_channel_node(&channel_id, Duration::from_millis(800))
                     .await;
             }
+            // Never move a live stream into a failed/unrouted virtual channel; the rule is
+            // still persisted and reconcile applies it automatically once the channel heals.
+            let target_id_opt = target_id_opt.filter(|_| self.channel_usable(&channel_id));
             if let Some(target_id) = target_id_opt {
                 if let Err(e) = self.backend.move_stream(stream.id, target_id).await {
                     return Err(RpcError::app(format!("move stream {}: {e}", stream.id)));
@@ -2355,9 +2622,12 @@ impl Coordinator {
         if match_binary.is_some() || match_name.is_some() {
             // Update an existing rule with the same matchers instead of stacking duplicates
             // (otherwise the old rule would keep winning with equal priority).
-            if let Some(existing) = self.active_scene.apps.iter_mut().find(|r| {
-                r.match_binary == match_binary && r.match_name == match_name
-            }) {
+            if let Some(existing) = self
+                .active_scene
+                .apps
+                .iter_mut()
+                .find(|r| r.match_binary == match_binary && r.match_name == match_name)
+            {
                 let mut changed = false;
                 if existing.channel != channel_id {
                     existing.channel = channel_id.clone();
@@ -2394,7 +2664,9 @@ impl Coordinator {
                     && self.state.app_last_channel.get(key).map(|v| v.as_str())
                         != Some(channel_id.as_str())
                 {
-                    self.state.app_last_channel.insert(key.clone(), channel_id.clone());
+                    self.state
+                        .app_last_channel
+                        .insert(key.clone(), channel_id.clone());
                     state_changed = true;
                 }
             }
@@ -2486,12 +2758,16 @@ impl Coordinator {
                 let hit_bin = r
                     .match_binary
                     .as_deref()
-                    .map(|p| p.eq_ignore_ascii_case(m) || glob_match(m, p) || p.to_lowercase() == m_lower)
+                    .map(|p| {
+                        p.eq_ignore_ascii_case(m) || glob_match(m, p) || p.to_lowercase() == m_lower
+                    })
                     .unwrap_or(false);
                 let hit_name = r
                     .match_name
                     .as_deref()
-                    .map(|p| p.eq_ignore_ascii_case(m) || glob_match(m, p) || p.to_lowercase() == m_lower)
+                    .map(|p| {
+                        p.eq_ignore_ascii_case(m) || glob_match(m, p) || p.to_lowercase() == m_lower
+                    })
                     .unwrap_or(false);
                 !(hit_bin || hit_name)
             });
@@ -2512,7 +2788,8 @@ impl Coordinator {
         }
         if let Some(sid) = stream_id_param {
             if let Some(stream) = self.snapshot.node(sid) {
-                if let Some(k) = app_identity(stream.binary.as_deref(), stream.app_name.as_deref()) {
+                if let Some(k) = app_identity(stream.binary.as_deref(), stream.app_name.as_deref())
+                {
                     keys.push(k);
                 }
             }
@@ -2541,9 +2818,7 @@ impl Coordinator {
 
     async fn rpc_app_override(&mut self, params: Value) -> Result<Value, RpcError> {
         let channel = req_str(&params, "channel")?;
-        if channel != "default"
-            && !self.active_scene.channels.iter().any(|c| c.id == channel)
-        {
+        if channel != "default" && !self.active_scene.channels.iter().any(|c| c.id == channel) {
             return Err(RpcError::app(format!("channel {channel:?} not found")));
         }
         let stream_id_param = opt_u32(&params, "stream_id")?;
@@ -2593,11 +2868,13 @@ impl Coordinator {
                     .wait_for_channel_node(&channel, Duration::from_millis(800))
                     .await;
             }
-            let Some(target_id) = target_id else {
-                return Err(RpcError::app(format!(
-                    "channel node {channel:?} is not available yet"
-                )));
-            };
+            let target_id = target_id
+                .filter(|_| self.channel_usable(&channel))
+                .ok_or_else(|| {
+                    RpcError::app(format!(
+                        "channel node {channel:?} is not available/routed to hardware yet"
+                    ))
+                })?;
             for stream in &target_streams {
                 if let Err(e) = self.backend.move_stream(stream.id, target_id).await {
                     return Err(RpcError::app(format!("move stream {}: {e}", stream.id)));
@@ -2636,7 +2913,9 @@ impl Coordinator {
         let mut state_changed = false;
         for key in &keys {
             if self.state.app_overrides.get(key).map(|v| v.as_str()) != Some(channel.as_str()) {
-                self.state.app_overrides.insert(key.clone(), channel.clone());
+                self.state
+                    .app_overrides
+                    .insert(key.clone(), channel.clone());
                 state_changed = true;
             }
             if channel != "default"
@@ -2644,7 +2923,9 @@ impl Coordinator {
                 && self.state.app_last_channel.get(key).map(|v| v.as_str())
                     != Some(channel.as_str())
             {
-                self.state.app_last_channel.insert(key.clone(), channel.clone());
+                self.state
+                    .app_last_channel
+                    .insert(key.clone(), channel.clone());
                 state_changed = true;
             }
         }
@@ -2789,6 +3070,20 @@ impl Coordinator {
                 kind.as_str()
             )));
         }
+        if node.is_failed() {
+            return Err(RpcError::app(format!(
+                "{} is in PipeWire error state",
+                node.node_name
+            )));
+        }
+        if kind == DefaultKind::Sink && node.is_channel() {
+            let id = node.channel_id().unwrap_or("").to_string();
+            if !self.channel_usable(&id) {
+                return Err(RpcError::app(format!(
+                    "channel {id:?} is not routed to hardware yet"
+                )));
+            }
+        }
         if let Err(e) = self.backend.set_default(kind, &node.node_name).await {
             return Err(RpcError::app(format!("set default: {e}")));
         }
@@ -2905,7 +3200,8 @@ impl Coordinator {
         validate_scene(&self.active_scene).map_err(RpcError::app)?;
         let path = scene_path(&self.paths.scenes_dir, &new_id);
         save_scene_file(&path, &self.active_scene).map_err(|e| RpcError::app(format!("{e:#}")))?;
-        self.scenes.insert(new_id.clone(), self.active_scene.clone());
+        self.scenes
+            .insert(new_id.clone(), self.active_scene.clone());
         self.state.active_scene = Some(new_id.clone());
         self.persist_state();
         self.publish_if_changed().await;
@@ -3101,9 +3397,8 @@ fn compute_changes(prev: Option<&Value>, next: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let ps = prev.get("status");
     let ns = next.get("status");
-    let field = |v: Option<&Value>, key: &str| {
-        v.and_then(|s| s.get(key)).cloned().unwrap_or(Value::Null)
-    };
+    let field =
+        |v: Option<&Value>, key: &str| v.and_then(|s| s.get(key)).cloned().unwrap_or(Value::Null);
     if field(ps, "active_scene") != field(ns, "active_scene")
         || field(ps, "scene_name") != field(ns, "scene_name")
     {

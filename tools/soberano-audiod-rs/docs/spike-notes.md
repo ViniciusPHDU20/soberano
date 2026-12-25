@@ -39,7 +39,7 @@ Canal virtual = nó `adapter` com `factory.name=support.null-audio-sink`:
 | `node.name` | `soberano.channel.<id>` |
 | `node.description` | `Soberano — <nome>` |
 | `node.virtual` | `true` |
-| `node.always-process` | `true` |
+| `node.always-process` | `false` (ver correção pós-v2.6.1 abaixo) |
 | `node.driver` | `false` |
 | `node.group` | `soberano-audiod` |
 | `node.force-rate` | `48000` |
@@ -303,3 +303,41 @@ enable --now soberano-audiod.service`).
   override/lembrar, suspend/resume, eventos ricos), `cargo clippy --all-targets`
   limpo, `./scripts/pw-isolated-test.sh` 2/2 (canal + mic virtual com captura
   real, mix, mute e destroy).
+
+## Correção pós-v2.6.1 — `start node error -22` e fail-safe (2026-12-24)
+
+- **Causa raiz do `-22`:** `node.always-process=true` faz o PipeWire marcar
+  `node->want_driver=true` (`impl-node.c`). O adapter é então iniciado como
+  driver antes de os links negociarem formato; o `audioconvert` interno falha o
+  comando Start com `-EINVAL` (`setup_convert`: `!in->have_format ||
+  !out->have_format`), gerando `spa.audioadapter: can't send command 2` +
+  `pw.node: (...) start node error -22`. Reproduzido no PipeWire 1.6.12
+  isolado criando o canal com alvo explícito ausente no boot. Com
+  `node.always-process=false`, o nó fica `suspended` sem hardware e sobe
+  sozinho quando o sink aparece (links ativos; tom de 440 Hz capturado no
+  monitor do sink fake com pico 9344).
+- **Fail-safe no coordenador:** `channel_usable()` só considera canal utilizável
+  se o nó existe na cena ativa, não está em estado `error` e tem link ativo para
+  o hardware. Streams ligados/roteados para canal falho, sem rota ou com alvo
+  persistido órfão são movidos para o sink físico de fallback e têm o alvo
+  limpo (`clear_stream_target`), evitando que o WirePlumber persista a rota
+  morta. Em `default_sink_mode="channel"`, canal falho/sem rota devolve o
+  padrão ao hardware. Nós virtuais em `error` são recriados após 1 s de graça
+  (cooldown de 3 s); `status --json` expõe `degraded` e `failed` para o doctor.
+- **Rota persistida pelo WirePlumber:** o restore de `stream-properties` grava
+  `target.object` (`object.serial`), que tem precedência sobre `target.node` no
+  linking policy do WirePlumber 0.5. O backend agora expõe os dois mapas,
+  `move_stream` define ambos e `clear_stream_target` remove ambos; o coordenador
+  checa as duas chaves, então um app restaurado para canal morto/sem rota cai no
+  hardware e o `"target"` antigo sai do `stream-properties` sem tocar nas rotas
+  saudáveis.
+- **Recuperação no update:** `migrations/0010-audiod-recovery.sh` reabilita o
+  `soberano-audiod.service` desativado como workaround, reinicia se o processo
+  ainda mapeia um binário antigo e limpa `failed`/estado degradado. O updater
+  também detecta PipeWire por unidade systemd, socket ou processo e compara o
+  inode de `/proc/<pid>/exe` com o binário em disco.
+- **Testes:** `tests/daemon_fake.rs` cobre falha + fallback + auto-cura
+  (`failed_channel_fails_over_stream_and_self_heals`), alvo persistido para
+  canal falho, modo canal caindo para hardware, canal sem alvo não capturando
+  streams e `target.object` restaurado (`restored_target_object_to_unrouted_channel_falls_back_and_clears_both`);
+  `scripts/pw-isolated-test.sh` 3/3.

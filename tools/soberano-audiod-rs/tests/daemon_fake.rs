@@ -49,10 +49,7 @@ async fn setup_full(
     configure: impl FnOnce(&FakeBackend),
 ) -> Harness {
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
-    let temp = std::env::temp_dir().join(format!(
-        "soberano-audiod-it-{}-{n}",
-        std::process::id()
-    ));
+    let temp = std::env::temp_dir().join(format!("soberano-audiod-it-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&temp);
     let runtime_dir = temp.join("run");
     fs::create_dir_all(&runtime_dir).unwrap();
@@ -179,7 +176,10 @@ async fn stale_configured_sink_does_not_hide_hardware_default() {
     // Startup reconcile must record the live effective sink, not leave it null.
     let state: Value =
         serde_json::from_str(&fs::read_to_string(&h.paths.state_file).unwrap()).unwrap();
-    assert_eq!(state["last_hardware_sink"], "alsa_output.test.analog-stereo");
+    assert_eq!(
+        state["last_hardware_sink"],
+        "alsa_output.test.analog-stereo"
+    );
 
     // Switching to a channel-default scene and back must restore the effective sink.
     let custom = r#"
@@ -261,8 +261,12 @@ async fn channel_crud_volume_mute_target() {
     .await;
 
     // Invalid / duplicate create
-    assert!(rpc(&h.socket, "channel.create", json!({"id": "Bad Id"})).await.is_err());
-    assert!(rpc(&h.socket, "channel.create", json!({"id": "mix"})).await.is_err());
+    assert!(rpc(&h.socket, "channel.create", json!({"id": "Bad Id"}))
+        .await
+        .is_err());
+    assert!(rpc(&h.socket, "channel.create", json!({"id": "mix"}))
+        .await
+        .is_err());
 
     let created = ok(
         &h.socket,
@@ -320,9 +324,13 @@ async fn channel_crud_volume_mute_target() {
     )
     .await
     .is_err());
-    assert!(rpc(&h.socket, "channel.set_volume", json!({"id": "midia", "volume": 2.0}))
-        .await
-        .is_err());
+    assert!(rpc(
+        &h.socket,
+        "channel.set_volume",
+        json!({"id": "midia", "volume": 2.0})
+    )
+    .await
+    .is_err());
 
     let removed = ok(&h.socket, "channel.remove", json!({"id": "midia"})).await;
     assert_eq!(removed["removed"], "midia");
@@ -333,10 +341,13 @@ async fn channel_crud_volume_mute_target() {
     assert!(channel(&list, "mix").is_some());
     let snap = h.fake.snapshot().await.unwrap();
     assert!(snap.channel_node("midia").is_none());
-    assert!(!snap
-        .links
-        .iter()
-        .any(|l| l.output_node == snap.nodes.iter().find(|n| n.node_name == "soberano.channel.midia").map(|n| n.id).unwrap_or(u32::MAX)));
+    assert!(!snap.links.iter().any(|l| l.output_node
+        == snap
+            .nodes
+            .iter()
+            .find(|n| n.node_name == "soberano.channel.midia")
+            .map(|n| n.id)
+            .unwrap_or(u32::MAX)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -381,7 +392,10 @@ async fn app_assign_routes_stream_and_persists_rule() {
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(stream_id) && s["channel"] == "midia"))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(stream_id) && s["channel"] == "midia")
+            })
             .unwrap_or(false)
     })
     .await;
@@ -421,7 +435,10 @@ async fn app_assign_routes_stream_and_persists_rule() {
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(stream2) && s["channel"] == "midia"))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(stream2) && s["channel"] == "midia")
+            })
             .unwrap_or(false)
     })
     .await;
@@ -433,7 +450,10 @@ async fn app_assign_routes_stream_and_persists_rule() {
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(stream2) && s["channel"].is_null()))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(stream2) && s["channel"].is_null())
+            })
             .unwrap_or(false)
     })
     .await;
@@ -465,7 +485,10 @@ async fn manual_move_is_respected_until_reassigned() {
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(stream_id) && s["channel"] == "midia"))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(stream_id) && s["channel"] == "midia")
+            })
             .unwrap_or(false)
     })
     .await;
@@ -475,7 +498,10 @@ async fn manual_move_is_respected_until_reassigned() {
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(stream_id) && s["channel"].is_null()))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(stream_id) && s["channel"].is_null())
+            })
             .unwrap_or(false)
     })
     .await;
@@ -487,7 +513,10 @@ async fn manual_move_is_respected_until_reassigned() {
         .iter()
         .find(|s| s["id"] == json!(stream_id))
         .unwrap();
-    assert!(stream["channel"].is_null(), "daemon must not fight a manual move");
+    assert!(
+        stream["channel"].is_null(),
+        "daemon must not fight a manual move"
+    );
 
     // Explicit reassign applies again.
     ok(
@@ -499,7 +528,10 @@ async fn manual_move_is_respected_until_reassigned() {
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(stream_id) && s["channel"] == "midia"))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(stream_id) && s["channel"] == "midia")
+            })
             .unwrap_or(false)
     })
     .await;
@@ -650,8 +682,12 @@ async fn default_set_and_events_subscribe() {
     assert!(rpc(&h.socket, "no.such.method", json!({})).await.is_err());
 
     // State file records the active scene and channel runtime values.
-    ok(&h.socket, "channel.set_volume", json!({"id": "mix", "volume": 0.75}))
-        .await;
+    ok(
+        &h.socket,
+        "channel.set_volume",
+        json!({"id": "mix", "volume": 0.75}),
+    )
+    .await;
     let state_raw = fs::read_to_string(&h.paths.state_file).unwrap();
     let state: Value = serde_json::from_str(&state_raw).unwrap();
     assert_eq!(state["active_scene"], "default");
@@ -770,10 +806,9 @@ async fn virtual_mic_created_and_fed_by_default_source() {
         .collect();
     assert_eq!(mic_inputs.len(), 2);
     for inp in &mic_inputs {
-        assert!(snap
-            .links
-            .iter()
-            .any(|l| l.output_node == src.id && l.input_node == mic_node.id && l.input_port == *inp));
+        assert!(snap.links.iter().any(|l| l.output_node == src.id
+            && l.input_node == mic_node.id
+            && l.input_port == *inp));
     }
     let devices = ok(&h.socket, "devices.list", json!({})).await;
     assert!(devices["devices"]
@@ -789,7 +824,12 @@ async fn virtual_mic_created_and_fed_by_default_source() {
         json!({"id": "mic", "volume": 0.5}),
     )
     .await;
-    let muted = ok(&h.socket, "mic.set_mute", json!({"id": "mic", "mode": "on"})).await;
+    let muted = ok(
+        &h.socket,
+        "mic.set_mute",
+        json!({"id": "mic", "mode": "on"}),
+    )
+    .await;
     assert_eq!(muted["mic"]["mute"], json!(true));
     let snap = h.fake.snapshot().await.unwrap();
     let node = snap.mic_node("mic").unwrap();
@@ -836,8 +876,10 @@ async fn mic_hotplug_and_default_source_change() {
         .id;
 
     // Changing the default source moves the auto mic link to the new device.
-    h.fake
-        .set_default_sources(Some("alsa_input.usb.headset"), Some("alsa_input.usb.headset"));
+    h.fake.set_default_sources(
+        Some("alsa_input.usb.headset"),
+        Some("alsa_input.usb.headset"),
+    );
     let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
         v["mics"][0]["resolved_source"] == json!("alsa_input.usb.headset")
             && v["mics"][0]["linked"] == json!(true)
@@ -1026,13 +1068,9 @@ mute = false
     assert!(cfg.contains("*bluetooth*"), "{cfg}");
     let removed = ok(&h.socket, "profile.remove", json!({"index": 2})).await;
     assert_eq!(removed["profiles"].as_array().unwrap().len(), 2);
-    assert!(rpc(
-        &h.socket,
-        "profile.add",
-        json!({"scene": "default"})
-    )
-    .await
-    .is_err());
+    assert!(rpc(&h.socket, "profile.add", json!({"scene": "default"}))
+        .await
+        .is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1091,7 +1129,10 @@ enabled = false
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(ff) && s["channel"] == "alto"))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(ff) && s["channel"] == "alto")
+            })
             .unwrap_or(false)
     })
     .await;
@@ -1100,7 +1141,10 @@ enabled = false
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(fb) && s["channel"] == "baixo"))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(fb) && s["channel"] == "baixo")
+            })
             .unwrap_or(false)
     })
     .await;
@@ -1110,9 +1154,13 @@ enabled = false
     h.fake.simulate_user_move(ff, 50);
     let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
         v["overrides"]["firefox"] == json!("default")
-            && v["apps"].as_array().map(|a| {
-                a.iter().any(|s| s["id"] == json!(ff) && s["channel"].is_null())
-            }).unwrap_or(false)
+            && v["apps"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .any(|s| s["id"] == json!(ff) && s["channel"].is_null())
+                })
+                .unwrap_or(false)
     })
     .await;
     let state: Value =
@@ -1130,7 +1178,10 @@ enabled = false
         .iter()
         .find(|s| s["id"] == json!(ff2))
         .unwrap();
-    assert!(s2["channel"].is_null(), "persisted override should keep it on hardware: {s2}");
+    assert!(
+        s2["channel"].is_null(),
+        "persisted override should keep it on hardware: {s2}"
+    );
 
     // Explicit assign clears the override and routes again.
     let assigned = ok(
@@ -1144,7 +1195,10 @@ enabled = false
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(ff2) && s["channel"] == "alto"))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(ff2) && s["channel"] == "alto")
+            })
             .unwrap_or(false)
     })
     .await;
@@ -1173,7 +1227,12 @@ remember_last_channel = true
         v["channels"][0]["routed"] == json!(true)
     })
     .await;
-    ok(&h.socket, "channel.create", json!({"id": "midia", "name": "Mídia"})).await;
+    ok(
+        &h.socket,
+        "channel.create",
+        json!({"id": "midia", "name": "Mídia"}),
+    )
+    .await;
     let _ = wait_for(&h.socket, "channel.list", json!({}), |v| {
         channel(v, "midia")
             .map(|c| c["node_id"].is_u64() && c["routed"] == json!(true))
@@ -1189,19 +1248,13 @@ remember_last_channel = true
     .await;
     assert_eq!(over["stream_ids"], json!([ff]));
     let status = wait_for(&h.socket, "status.get", json!({}), |v| {
-        v["last_channels"]["firefox"] == json!("midia")
-            && v["apps"][0]["channel"] == json!("midia")
+        v["last_channels"]["firefox"] == json!("midia") && v["apps"][0]["channel"] == json!("midia")
     })
     .await;
     assert_eq!(status["remember_last_channel"], json!(true));
 
     // Clearing the override drops only the pin; the remembered last channel still routes.
-    ok(
-        &h.socket,
-        "app.clear_override",
-        json!({"match": "firefox"}),
-    )
-    .await;
+    ok(&h.socket, "app.clear_override", json!({"match": "firefox"})).await;
     let status = ok(&h.socket, "status.get", json!({})).await;
     assert!(status["overrides"].get("firefox").is_none());
     h.fake.remove_stream(ff);
@@ -1209,7 +1262,10 @@ remember_last_channel = true
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(ff2) && s["channel"] == "midia"))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(ff2) && s["channel"] == "midia")
+            })
             .unwrap_or(false)
     })
     .await;
@@ -1224,7 +1280,10 @@ remember_last_channel = true
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(ff2) && s["channel"].is_null()))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(ff2) && s["channel"].is_null())
+            })
             .unwrap_or(false)
     })
     .await;
@@ -1291,7 +1350,10 @@ async fn rich_state_changed_events_report_changes() {
             _ => break,
         }
     }
-    assert!(mic_event.is_some(), "expected state.changed with mics change");
+    assert!(
+        mic_event.is_some(),
+        "expected state.changed with mics change"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1343,7 +1405,10 @@ priority = 1
         v["channels"][0]["routed"] == json!(true)
     })
     .await;
-    assert_eq!(ok(&h.socket, "status.get", json!({})).await["active_scene"], "default");
+    assert_eq!(
+        ok(&h.socket, "status.get", json!({})).await["active_scene"],
+        "default"
+    );
 
     // Changing the default source to the mono mic applies the source profile.
     h.fake
@@ -1362,7 +1427,8 @@ priority = 1
     .await;
 
     // Hot-plug back + default switch re-applies the mono profile.
-    h.fake.add_physical_source("alsa_input.usb.mono", "USB Mono", 1500, true);
+    h.fake
+        .add_physical_source("alsa_input.usb.mono", "USB Mono", 1500, true);
     h.fake
         .set_default_sources(Some("alsa_input.usb.mono"), Some("alsa_input.usb.mono"));
     let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
@@ -1399,7 +1465,10 @@ async fn mic_mix_and_channel_source() {
     )
     .await;
     assert_eq!(res["mic"]["mix"], json!(["mix"]));
-    assert_eq!(res["mic"]["resolved_mix"][0]["resolved"], json!("soberano.channel.mix"));
+    assert_eq!(
+        res["mic"]["resolved_mix"][0]["resolved"],
+        json!("soberano.channel.mix")
+    );
     let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
         v["mics"][0]["resolved_mix"][0]["linked"] == json!(true)
             && v["mics"][0]["linked"] == json!(true)
@@ -1417,7 +1486,10 @@ async fn mic_mix_and_channel_source() {
         .filter(|l| l.output_node == ch_id && l.input_node == mic_id)
         .count();
     assert_eq!(from_src, 2, "physical source should feed both mic inputs");
-    assert_eq!(from_ch, 2, "channel monitor should mix into both mic inputs");
+    assert_eq!(
+        from_ch, 2,
+        "channel monitor should mix into both mic inputs"
+    );
     for inp in &mic_inputs {
         let incoming = snap
             .links
@@ -1542,15 +1614,20 @@ async fn suspend_resume_keeps_routes_and_mic() {
     let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
         v["streams"]
             .as_array()
-            .map(|a| a.iter().any(|s| s["id"] == json!(ff) && s["channel"] == "midia"))
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(ff) && s["channel"] == "midia")
+            })
             .unwrap_or(false)
     })
     .await;
 
     // Suspend the physical sink and source, then resume them.
     for state in ["suspended", "running"] {
-        h.fake.set_node_state("alsa_output.test.analog-stereo", state);
-        h.fake.set_node_state("alsa_input.test.analog-stereo", state);
+        h.fake
+            .set_node_state("alsa_output.test.analog-stereo", state);
+        h.fake
+            .set_node_state("alsa_input.test.analog-stereo", state);
         tokio::time::sleep(Duration::from_millis(120)).await;
         let status = ok(&h.socket, "status.get", json!({})).await;
         assert_eq!(status["channels"][0]["routed"], json!(true));
@@ -1566,4 +1643,356 @@ async fn suspend_resume_keeps_routes_and_mic() {
             .unwrap();
         assert_eq!(stream["channel"], json!("midia"));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_channel_fails_over_stream_and_self_heals() {
+    let h = setup().await;
+    let _ = wait_for(&h.socket, "channel.list", json!({}), |v| {
+        channel(v, "mix")
+            .map(|c| c["routed"] == json!(true))
+            .unwrap_or(false)
+    })
+    .await;
+    let before = ok(&h.socket, "channel.list", json!({})).await;
+    let old_node_id = channel(&before, "mix").unwrap()["node_id"]
+        .as_u64()
+        .unwrap();
+
+    let ff = h.fake.push_output_stream("Firefox", Some("firefox"));
+    ok(
+        &h.socket,
+        "app.assign",
+        json!({"match": "firefox", "channel": "mix"}),
+    )
+    .await;
+    let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(ff) && s["channel"] == "mix")
+            })
+            .unwrap_or(false)
+    })
+    .await;
+
+    // PipeWire marks the virtual channel node as errored (the -22 start failure).
+    h.fake.set_node_state(
+        "soberano.channel.mix",
+        "error: start node error -22: Argumento inválido",
+    );
+
+    // Fail-safe: the stream leaves the dead channel immediately, with target.node cleared
+    // so WirePlumber stops persisting a route to the broken channel.
+    let streams = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| {
+                a.iter().any(|s| {
+                    s["id"] == json!(ff) && s["channel"].is_null() && s["target_node"].is_null()
+                })
+            })
+            .unwrap_or(false)
+    })
+    .await;
+    assert!(streams["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == json!(ff)));
+    let snap = h.fake.snapshot().await.unwrap();
+    let failed_id = snap.channel_node("mix").map(|n| n.id).unwrap();
+    let stream_link = snap.links.iter().find(|l| l.output_node == ff).unwrap();
+    assert_ne!(
+        stream_link.input_node, failed_id,
+        "stream must not stay linked to failed channel"
+    );
+
+    // After the grace period the failed node is destroyed and recreated healthy; the scene
+    // rule re-applies and the stream returns to the channel.
+    let healed = wait_for(&h.socket, "channel.list", json!({}), |v| {
+        channel(v, "mix")
+            .map(|c| {
+                c["node_id"].as_u64() != Some(old_node_id)
+                    && c["routed"] == json!(true)
+                    && c["failed"] == json!(false)
+            })
+            .unwrap_or(false)
+    })
+    .await;
+    let new_node_id = channel(&healed, "mix").unwrap()["node_id"]
+        .as_u64()
+        .unwrap();
+    assert_ne!(new_node_id, old_node_id);
+    let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(ff) && s["channel"] == "mix")
+            })
+            .unwrap_or(false)
+    })
+    .await;
+    let status = ok(&h.socket, "status.get", json!({})).await;
+    assert_eq!(status["degraded"], json!(false));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persisted_target_to_failed_channel_is_cleared_on_new_stream() {
+    let h = setup().await;
+    let _ = wait_for(&h.socket, "channel.list", json!({}), |v| {
+        channel(v, "mix")
+            .map(|c| c["routed"] == json!(true))
+            .unwrap_or(false)
+    })
+    .await;
+    let list = ok(&h.socket, "channel.list", json!({})).await;
+    let channel_id = channel(&list, "mix").unwrap()["node_id"].as_u64().unwrap() as u32;
+
+    h.fake
+        .set_node_state("soberano.channel.mix", "error: start node error -22");
+    // Simulate WirePlumber restoring ~/.local/state/wireplumber/stream-properties target
+    // for an app that starts while the channel is broken.
+    let discord = h.fake.push_output_stream("Discord", Some("discord"));
+    h.fake.simulate_user_move(discord, channel_id);
+
+    let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| {
+                a.iter().any(|s| {
+                    s["id"] == json!(discord)
+                        && s["channel"].is_null()
+                        && s["target_node"].is_null()
+                })
+            })
+            .unwrap_or(false)
+    })
+    .await;
+    let snap = h.fake.snapshot().await.unwrap();
+    let failed_id = snap.channel_node("mix").map(|n| n.id).unwrap();
+    let stream_links: Vec<_> = snap
+        .links
+        .iter()
+        .filter(|l| l.output_node == discord)
+        .collect();
+    assert!(!stream_links.is_empty());
+    assert!(stream_links.iter().all(|l| l.input_node != failed_id));
+    assert_eq!(stream_links[0].input_node, 50);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_default_channel_falls_back_to_hardware_and_returns_after_heal() {
+    let h = setup().await;
+    let _ = wait_for(&h.socket, "channel.list", json!({}), |v| {
+        channel(v, "mix")
+            .map(|c| c["routed"] == json!(true))
+            .unwrap_or(false)
+    })
+    .await;
+    let custom = r#"
+id = "canal"
+name = "Canal"
+default_sink_mode = "channel"
+default_channel = "mix"
+
+[[channels]]
+id = "mix"
+name = "Mix"
+target = "auto"
+volume = 1.0
+mute = false
+"#;
+    fs::write(h.paths.scenes_dir.join("canal.toml"), custom).unwrap();
+    ok(&h.socket, "scene.load", json!({"id": "canal"})).await;
+    let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
+        v["default_sink"]["node_name"] == "soberano.channel.mix"
+            && channel(v, "mix")
+                .map(|c| c["routed"] == json!(true))
+                .unwrap_or(false)
+    })
+    .await;
+
+    h.fake.set_node_state(
+        "soberano.channel.mix",
+        "error: start node error -22: Argumento inválido",
+    );
+    let status = wait_for(&h.socket, "status.get", json!({}), |v| {
+        v["default_sink"]["node_name"] == "alsa_output.test.analog-stereo"
+            && v["degraded"] == json!(true)
+    })
+    .await;
+    assert_eq!(
+        status["default_sink"]["node_name"],
+        "alsa_output.test.analog-stereo"
+    );
+
+    // Once the node is recreated and routed again, channel-default mode resumes.
+    let _ = wait_for(&h.socket, "status.get", json!({}), |v| {
+        v["default_sink"]["node_name"] == "soberano.channel.mix"
+            && v["degraded"] == json!(false)
+            && channel(v, "mix")
+                .map(|c| c["routed"] == json!(true))
+                .unwrap_or(false)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unrouted_channel_does_not_capture_streams_until_target_exists() {
+    let scene = r#"
+id = "sem_alvo"
+name = "Sem alvo"
+[[channels]]
+id = "mix"
+name = "Mix"
+target = "alsa_output.usb-missing"
+volume = 1.0
+mute = false
+[[apps]]
+match_binary = "firefox"
+channel = "mix"
+priority = 0
+enabled = true
+"#;
+    let h = setup_full(
+        |paths| {
+            fs::write(paths.scenes_dir.join("sem_alvo.toml"), scene).unwrap();
+        },
+        |_| {},
+    )
+    .await;
+    ok(&h.socket, "scene.load", json!({"id": "sem_alvo"})).await;
+    let list = wait_for(&h.socket, "channel.list", json!({}), |v| {
+        channel(v, "mix")
+            .map(|c| c["node_id"].is_u64())
+            .unwrap_or(false)
+    })
+    .await;
+    let ch = channel(&list, "mix").unwrap();
+    assert_eq!(ch["routed"], json!(false));
+    assert_eq!(ch["resolved_target"], Value::Null);
+
+    // The stream must stay on hardware while the channel has no hardware target link.
+    let ff = h.fake.push_output_stream("Firefox", Some("firefox"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let streams = ok(&h.socket, "streams.list", json!({})).await;
+    let stream = streams["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == json!(ff))
+        .unwrap();
+    assert_eq!(stream["channel"], Value::Null);
+    assert_eq!(stream["target_node"], Value::Null);
+
+    // Pointing the channel at an existing sink makes it usable and the rule applies.
+    ok(
+        &h.socket,
+        "channel.set_target",
+        json!({"id": "mix", "target": "auto"}),
+    )
+    .await;
+    let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(ff) && s["channel"] == "mix")
+            })
+            .unwrap_or(false)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restored_target_object_to_unrouted_channel_falls_back_and_clears_both() {
+    // Covers WirePlumber's persisted stream-properties restore path: it writes
+    // target.object (object.serial), which takes precedence over target.node and used
+    // to keep apps pinned to a virtual channel that is not routed to hardware.
+    let scene = r#"
+id = "restaurado"
+name = "Restaurado"
+[[channels]]
+id = "mix"
+name = "Mix"
+target = "alsa_output.usb-missing"
+volume = 1.0
+mute = false
+[[apps]]
+match_name = "Discord"
+channel = "mix"
+priority = 0
+enabled = true
+"#;
+    let h = setup_full(
+        |paths| {
+            fs::write(paths.scenes_dir.join("restaurado.toml"), scene).unwrap();
+        },
+        |_| {},
+    )
+    .await;
+    ok(&h.socket, "scene.load", json!({"id": "restaurado"})).await;
+    let list = wait_for(&h.socket, "channel.list", json!({}), |v| {
+        channel(v, "mix")
+            .map(|c| c["node_id"].is_u64())
+            .unwrap_or(false)
+    })
+    .await;
+    let mix = channel(&list, "mix").unwrap();
+    assert_eq!(mix["routed"], json!(false));
+    let mix_id = mix["node_id"].as_u64().unwrap() as u32;
+    assert_ne!(mix_id, 50);
+
+    let discord = h.fake.push_output_stream("Discord", Some("discord"));
+    h.fake.simulate_restored_target_object(discord, mix_id);
+
+    let streams = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| {
+                a.iter().any(|s| {
+                    s["id"] == json!(discord)
+                        && s["channel"].is_null()
+                        && s["target_node"].is_null()
+                })
+            })
+            .unwrap_or(false)
+    })
+    .await;
+    assert!(streams["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == json!(discord)));
+    let snap = h.fake.snapshot().await.unwrap();
+    let links: Vec<_> = snap
+        .links
+        .iter()
+        .filter(|l| l.output_node == discord)
+        .collect();
+    assert!(!links.is_empty());
+    assert!(links.iter().all(|l| l.input_node == 50));
+    assert!(!snap.metadata_targets.contains_key(&discord));
+    assert!(!snap.metadata_object_targets.contains_key(&discord));
+
+    // Once the channel is routed again, the scene rule re-applies cleanly.
+    ok(
+        &h.socket,
+        "channel.set_target",
+        json!({"id": "mix", "target": "auto"}),
+    )
+    .await;
+    let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(discord) && s["channel"] == "mix")
+            })
+            .unwrap_or(false)
+    })
+    .await;
 }

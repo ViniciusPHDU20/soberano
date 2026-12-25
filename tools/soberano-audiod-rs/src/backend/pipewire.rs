@@ -9,8 +9,8 @@
 // *All RefCell borrows are scoped before dropping proxies or calling back into PipeWire.*
 
 use super::{
-    encode_default_name, parse_default_name, AudioBackend, BackendError, BackendEvent,
-    BackendLink, BackendNode, BackendPort, BackendSnapshot, ChannelSpec, DefaultKind, MicSpec,
+    encode_default_name, parse_default_name, AudioBackend, BackendError, BackendEvent, BackendLink,
+    BackendNode, BackendPort, BackendSnapshot, ChannelSpec, DefaultKind, MicSpec,
 };
 use crate::model::{CHANNEL_NODE_PREFIX, NODE_GROUP, NULL_SINK_FACTORY};
 use async_trait::async_trait;
@@ -225,10 +225,14 @@ fn build_snapshot(st: &PwState) -> BackendSnapshot {
             .and_then(|v| parse_default_name(v))
     };
     let mut metadata_targets = HashMap::new();
+    let mut metadata_object_targets = HashMap::new();
     for (subject, props) in &st.meta {
         if *subject != 0 {
             if let Some(v) = props.get("target.node") {
                 metadata_targets.insert(*subject, v.clone());
+            }
+            if let Some(v) = props.get("target.object") {
+                metadata_object_targets.insert(*subject, v.clone());
             }
         }
     }
@@ -241,6 +245,7 @@ fn build_snapshot(st: &PwState) -> BackendSnapshot {
         default_configured_source: get_default("default.configured.audio.source"),
         default_effective_source: get_default("default.audio.source"),
         metadata_targets,
+        metadata_object_targets,
         pw_version: if st.version.is_empty() {
             None
         } else {
@@ -252,6 +257,11 @@ fn build_snapshot(st: &PwState) -> BackendSnapshot {
 /// Virtual microphone source: `Audio/Source/Virtual` + `monitor.passthrough=true` gives the
 /// node `input_FL/FR` (fed by links from the physical source) and `capture_FL/FR` outputs
 /// that recording apps consume. Validated in the isolated PipeWire spike (1.6.12).
+///
+/// *`node.always-process` MUST stay false: in PipeWire it sets `want_driver=true`
+///  (impl-node.c), so the adapter is started before its links negotiate a format and the
+///  inner audioconvert fails Start with `-EINVAL` (`can't send command 2` / `start node
+///  error -22`). The node only needs to run when a link exists; the graph drives it then.*
 fn create_mic_props(spec: &MicSpec) -> pw::properties::PropertiesBox {
     pw::properties::properties! {
         "factory.name" => NULL_SINK_FACTORY,
@@ -259,7 +269,7 @@ fn create_mic_props(spec: &MicSpec) -> pw::properties::PropertiesBox {
         "node.name" => spec.node_name(),
         "node.description" => format!("Soberano — {}", spec.name),
         "node.virtual" => "true",
-        "node.always-process" => "true",
+        "node.always-process" => "false",
         "node.driver" => "false",
         "node.group" => NODE_GROUP,
         "node.force-rate" => spec.sample_rate.to_string(),
@@ -281,7 +291,9 @@ fn create_adapter_props(spec: &ChannelSpec) -> pw::properties::PropertiesBox {
         "node.name" => spec.node_name(),
         "node.description" => format!("Soberano — {}", spec.name),
         "node.virtual" => "true",
-        "node.always-process" => "true",
+        // See create_mic_props: always-process=true forces want_driver and makes the adapter
+        // start before format negotiation, failing with -22 and leaving the sink dead.
+        "node.always-process" => "false",
         "node.driver" => "false",
         "node.group" => NODE_GROUP,
         "node.force-rate" => spec.sample_rate.to_string(),
@@ -326,9 +338,8 @@ fn destroy_managed_node(
             .filter(|(_, _, p)| p.node_id == nid)
             .map(|(_, _, p)| p.id)
             .collect();
-        st.managed_links.retain(|l| {
-            !port_ids.contains(&l.output_port) && !port_ids.contains(&l.input_port)
-        });
+        st.managed_links
+            .retain(|l| !port_ids.contains(&l.output_port) && !port_ids.contains(&l.input_port));
     }
     st.managed_nodes.remove(idx);
     st.emit_changed();
@@ -347,9 +358,10 @@ fn handle_cmd(st_rc: &Rc<RefCell<PwState>>, cmd: PwCmd) {
                 {
                     let st = st_rc.borrow();
                     if st.managed_nodes.iter().any(|m| m.name == node_name)
-                        || st.nodes.values().any(|(_, _, n)| {
-                            n.is_channel() && n.node_name == node_name
-                        })
+                        || st
+                            .nodes
+                            .values()
+                            .any(|(_, _, n)| n.is_channel() && n.node_name == node_name)
                     {
                         return Ok(());
                     }
@@ -372,7 +384,8 @@ fn handle_cmd(st_rc: &Rc<RefCell<PwState>>, cmd: PwCmd) {
                     .register();
                 {
                     let mut st = st_rc.borrow_mut();
-                    st.pending_initial_props.insert(node_name.clone(), (cubic, spec.mute));
+                    st.pending_initial_props
+                        .insert(node_name.clone(), (cubic, spec.mute));
                     st.managed_nodes.push(ManagedNode {
                         _proxy: proxy,
                         _listener: listener,
@@ -418,7 +431,8 @@ fn handle_cmd(st_rc: &Rc<RefCell<PwState>>, cmd: PwCmd) {
                     .register();
                 {
                     let mut st = st_rc.borrow_mut();
-                    st.pending_initial_props.insert(node_name.clone(), (cubic, spec.mute));
+                    st.pending_initial_props
+                        .insert(node_name.clone(), (cubic, spec.mute));
                     st.managed_nodes.push(ManagedNode {
                         _proxy: proxy,
                         _listener: listener,
@@ -515,14 +529,34 @@ fn handle_cmd(st_rc: &Rc<RefCell<PwState>>, cmd: PwCmd) {
         } => {
             let res = {
                 let mut st = st_rc.borrow_mut();
-                let value = target_id.to_string();
+                let serial = st.nodes.get(&target_id).map(|(_, _, node)| node.serial);
+                let Some(serial) = serial else {
+                    let _ = reply.send(Err(format!("node {target_id} not found")));
+                    return;
+                };
+                let id_value = target_id.to_string();
+                let serial_value = serial.to_string();
                 match st.metadata.as_ref() {
                     Some(meta) => {
-                        meta.set_property(stream_id, "target.node", None, Some(&value));
-                        st.meta
-                            .entry(stream_id)
-                            .or_default()
-                            .insert("target.node".to_string(), value);
+                        // *WirePlumber's linking policy reads target.object (object.serial)
+                        //  before target.node. Set both so an older restored target.object
+                        //  cannot keep the stream pinned to the previous (possibly dead) node,
+                        //  and clear_stream_target removes both.*
+                        meta.set_property(
+                            stream_id,
+                            "target.object",
+                            Some("Spa:Id"),
+                            Some(&serial_value),
+                        );
+                        meta.set_property(
+                            stream_id,
+                            "target.node",
+                            Some("Spa:Id"),
+                            Some(&id_value),
+                        );
+                        let props = st.meta.entry(stream_id).or_default();
+                        props.insert("target.object".to_string(), serial_value);
+                        props.insert("target.node".to_string(), id_value);
                         st.emit_changed();
                         Ok(())
                     }
@@ -536,8 +570,13 @@ fn handle_cmd(st_rc: &Rc<RefCell<PwState>>, cmd: PwCmd) {
                 let mut st = st_rc.borrow_mut();
                 match st.metadata.as_ref() {
                     Some(meta) => {
+                        // WirePlumber saves the stream target on either key; clear both so
+                        // the persisted `stream-properties` entry stops pointing at a dead
+                        // virtual channel and target.object cannot keep overriding target.node.
+                        meta.set_property(stream_id, "target.object", None, None);
                         meta.set_property(stream_id, "target.node", None, None);
                         if let Some(props) = st.meta.get_mut(&stream_id) {
+                            props.remove("target.object");
                             props.remove("target.node");
                         }
                         st.emit_changed();
@@ -554,19 +593,20 @@ fn handle_cmd(st_rc: &Rc<RefCell<PwState>>, cmd: PwCmd) {
             reply,
         } => {
             let res = (|| -> Result<(), String> {
-                let (core, out, inp) = {
-                    let st = st_rc.borrow();
-                    if st.links.values().any(|(_, _, l)| {
-                        l.output_port == output_port && l.input_port == input_port
-                    }) {
-                        return Ok(());
-                    }
-                    (
-                        st.core.clone(),
-                        st.ports.get(&output_port).map(|(_, _, p)| p.clone()),
-                        st.ports.get(&input_port).map(|(_, _, p)| p.clone()),
-                    )
-                };
+                let (core, out, inp) =
+                    {
+                        let st = st_rc.borrow();
+                        if st.links.values().any(|(_, _, l)| {
+                            l.output_port == output_port && l.input_port == input_port
+                        }) {
+                            return Ok(());
+                        }
+                        (
+                            st.core.clone(),
+                            st.ports.get(&output_port).map(|(_, _, p)| p.clone()),
+                            st.ports.get(&input_port).map(|(_, _, p)| p.clone()),
+                        )
+                    };
                 let (Some(out), Some(inp)) = (out, inp) else {
                     return Err(format!(
                         "cannot link ports {output_port} -> {input_port}: port not found"
@@ -610,8 +650,7 @@ fn handle_cmd(st_rc: &Rc<RefCell<PwState>>, cmd: PwCmd) {
             let res = (|| -> Result<(), String> {
                 let mut st = st_rc.borrow_mut();
                 let idx = st.managed_links.iter().position(|l| {
-                    l.global_id.get() == Some(link_id)
-                        || l.proxy.upcast_ref().id() == link_id
+                    l.global_id.get() == Some(link_id) || l.proxy.upcast_ref().id() == link_id
                 });
                 if let Some(i) = idx {
                     st.managed_links.remove(i);
@@ -710,8 +749,7 @@ fn pw_thread(
                             let mut s = st_info.borrow_mut();
                             if let Some(entry) = s.nodes.get_mut(&id) {
                                 if mask.contains(NodeChangeMask::PROPS) {
-                                    let props =
-                                        info.props().map(dict_to_map).unwrap_or_default();
+                                    let props = info.props().map(dict_to_map).unwrap_or_default();
                                     let get = |k: &str| props.get(k).cloned();
                                     let old = &entry.2;
                                     let new = BackendNode {
@@ -838,10 +876,7 @@ fn pw_thread(
                                 .and_then(|v| v.parse().ok())
                                 .unwrap_or(0),
                             name: props.get("port.name").cloned().unwrap_or_default(),
-                            direction: props
-                                .get("port.direction")
-                                .cloned()
-                                .unwrap_or_default(),
+                            direction: props.get("port.direction").cloned().unwrap_or_default(),
                             is_monitor: props
                                 .get("port.monitor")
                                 .map(|v| v == "true")
@@ -1053,7 +1088,13 @@ pub struct PipeWireBackend {
 
 impl PipeWireBackend {
     /// Connect to the current PipeWire instance (respects PIPEWIRE_REMOTE/XDG_RUNTIME_DIR).
-    pub async fn spawn() -> Result<(std::sync::Arc<Self>, tokio_mpsc::UnboundedReceiver<BackendEvent>), BackendError> {
+    pub async fn spawn() -> Result<
+        (
+            std::sync::Arc<Self>,
+            tokio_mpsc::UnboundedReceiver<BackendEvent>,
+        ),
+        BackendError,
+    > {
         let (cmd_tx, cmd_rx) = pw::channel::channel::<PwCmd>();
         let (event_tx, event_rx) = tokio_mpsc::unbounded_channel::<BackendEvent>();
         let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Result<String, String>>(1);
@@ -1061,11 +1102,10 @@ impl PipeWireBackend {
             .name("soberano-pipewire".to_string())
             .spawn(move || pw_thread(cmd_rx, event_tx, ready_tx))
             .map_err(|e| BackendError::new(format!("spawn PipeWire thread: {e}")))?;
-        let ready = tokio::task::spawn_blocking(move || {
-            ready_rx.recv_timeout(Duration::from_secs(5))
-        })
-        .await
-        .map_err(|e| BackendError::new(format!("join handshake: {e}")))?;
+        let ready =
+            tokio::task::spawn_blocking(move || ready_rx.recv_timeout(Duration::from_secs(5)))
+                .await
+                .map_err(|e| BackendError::new(format!("join handshake: {e}")))?;
         match ready {
             Ok(Ok(version)) => {
                 log::info!("connected to PipeWire {version}");
@@ -1092,10 +1132,7 @@ impl PipeWireBackend {
         self.connected.load(Ordering::SeqCst)
     }
 
-    async fn request<T>(
-        &self,
-        make: impl FnOnce(Reply<T>) -> PwCmd,
-    ) -> Result<T, BackendError> {
+    async fn request<T>(&self, make: impl FnOnce(Reply<T>) -> PwCmd) -> Result<T, BackendError> {
         if !self.connected.load(Ordering::SeqCst) {
             return Err(BackendError::new("PipeWire backend is disconnected"));
         }
