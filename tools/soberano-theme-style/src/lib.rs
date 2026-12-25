@@ -1048,6 +1048,11 @@ pub enum LauncherLayout {
     DockRail,
     CommandBar,
     BentoDeck,
+    TerminalDeck,
+    CornerPad,
+    RightSheet,
+    HaloSearch,
+    StageHero,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1116,6 +1121,41 @@ pub const LAUNCHER_LAYOUTS: &[LauncherLayoutMeta] = &[
         summary: "Mosaico modular em 2 colunas com mais usados destacados no topo",
         chips: ["Bento 2×", "Frecency", "Cards"],
     },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::TerminalDeck,
+        slug: "terminal-deck",
+        title: "Terminal Deck",
+        summary: "Console central com barra de título, fonte mono e resultados numerados",
+        chips: ["Console", "Mono", "Numerado"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::CornerPad,
+        slug: "corner-pad",
+        title: "Canto Rápido",
+        summary: "Pad compacto no canto superior direito com grade 2× de acesso veloz",
+        chips: ["Canto", "Compacto", "Grade 2×"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::RightSheet,
+        slug: "right-sheet",
+        title: "Painel Direito",
+        summary: "Folha lateral de altura total na borda direita estilo central de controle",
+        chips: ["Direita", "Altura Total", "Lista"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::HaloSearch,
+        slug: "halo-search",
+        title: "Halo Search",
+        summary: "Busca gigante em tela cheia com véu translúcido e resultados flutuantes",
+        chips: ["Tela Cheia", "Busca Grande", "Véu"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::StageHero,
+        slug: "stage-hero",
+        title: "Palco Hero",
+        summary: "Cartão largo com palco de preview do item selecionado e grade 2× rica",
+        chips: ["Palco", "Preview", "Grade 2×"],
+    },
 ];
 
 impl LauncherLayout {
@@ -1129,6 +1169,11 @@ impl LauncherLayout {
             "dock-rail" | "dock" | "rail" | "sidebar" => Some(Self::DockRail),
             "command-bar" | "command" | "topbar" | "dropdown" => Some(Self::CommandBar),
             "bento-deck" | "bento" | "deck" | "mosaic" => Some(Self::BentoDeck),
+            "terminal-deck" | "terminal" | "console" | "tui" | "cli" => Some(Self::TerminalDeck),
+            "corner-pad" | "corner" | "pad" | "quick-pad" | "canto" => Some(Self::CornerPad),
+            "right-sheet" | "right" | "sheet" | "control-center" | "painel" => Some(Self::RightSheet),
+            "halo-search" | "halo" | "big-search" | "veil" => Some(Self::HaloSearch),
+            "stage-hero" | "stage" | "hero" | "palco" => Some(Self::StageHero),
             _ => None,
         }
     }
@@ -1693,7 +1738,7 @@ mod tests {
 
     #[test]
     fn launcher_layouts_and_materials_cover_all_themes_without_hex() {
-        assert_eq!(LAUNCHER_LAYOUTS.len(), 8);
+        assert_eq!(LAUNCHER_LAYOUTS.len(), 13);
         assert_eq!(LAUNCHER_MATERIALS.len(), 6);
         let mut l_slugs = HashSet::new();
         for m in LAUNCHER_LAYOUTS {

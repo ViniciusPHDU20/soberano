@@ -2133,6 +2133,258 @@ pub fn draw_launcher_preview(
                 }
             }
         }
+        "terminal-deck" => {
+            // Centered CLI window: filled titlebar with 3 dots, accent prompt, numbered rows
+            let sw = w * 0.80;
+            let sh = h * 0.78;
+            let sx = (w - sw) * 0.5;
+            let sy = (h - sh) * 0.5;
+            draw_shell_box(cr, sx, sy, sw, sh, Some(radius.min(5.0)));
+            // Titlebar strip
+            pal.window_fg.set_rgba(cr, 0.15);
+            rounded_rect(cr, sx + 1.0, sy + 1.0, sw - 2.0, 11.0, radius.min(4.0));
+            let _ = cr.fill();
+            for i in 0..3 {
+                pal.accent.set_rgba(cr, if i == 0 { 0.95 } else { 0.28 });
+                cr.arc(sx + 8.0 + i as f64 * 5.5, sy + 6.5, 1.8, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            }
+            pal.window_fg.set_rgba(cr, 0.42);
+            rounded_rect(cr, sx + sw * 0.34, sy + 5.2, sw * 0.32, 2.6, 1.3);
+            let _ = cr.fill();
+            // Prompt line
+            pal.accent.set_rgba(cr, 0.95);
+            rounded_rect(cr, sx + 9.0, sy + 17.0, 5.0, 5.0, 1.5);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.62);
+            rounded_rect(cr, sx + 18.0, sy + 18.0, sw * 0.46, 3.0, 1.5);
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.85);
+            rounded_rect(cr, sx + 18.0 + sw * 0.48, sy + 17.0, 2.0, 5.0, 0.8);
+            let _ = cr.fill();
+            // Numbered result rows
+            for i in 0..5 {
+                let ry = sy + 28.0 + i as f64 * 11.0;
+                let sel = i == 0;
+                if sel {
+                    pal.accent.set_rgba(cr, 0.20);
+                    rounded_rect(cr, sx + 7.0, ry, sw - 14.0, 8.5, 2.0);
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, 0.95);
+                    rounded_rect(cr, sx + 7.0, ry, 2.0, 8.5, 1.0);
+                    let _ = cr.fill();
+                }
+                pal.accent.set_rgba(cr, if sel { 0.85 } else { 0.42 });
+                rounded_rect(cr, sx + 13.0, ry + 2.7, 6.0, 2.6, 1.0);
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, if sel { 0.88 } else { 0.48 });
+                rounded_rect(cr, sx + 24.0, ry + 2.8, sw * (0.34 + (i % 2) as f64 * 0.12), 2.8, 1.2);
+                let _ = cr.fill();
+            }
+            // Scrollbar + status hint
+            pal.accent.set_rgba(cr, 0.55);
+            rounded_rect(cr, sx + sw - 6.0, sy + 28.0, 2.0, 26.0, 1.0);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.32);
+            rounded_rect(cr, sx + 9.0, sy + sh - 8.0, sw * 0.28, 2.2, 1.0);
+            let _ = cr.fill();
+        }
+        "corner-pad" => {
+            // Compact top-right quick pad with search and 2x2 icon grid
+            let sw = w * 0.58;
+            let sh = h * 0.68;
+            let sx = w - sw - 8.0;
+            let sy = 8.0;
+            draw_shell_box(cr, sx, sy, sw, sh, None);
+            draw_search(cr, sx + 7.0, sy + 7.0, sw - 14.0, 10.0, true);
+            // Mini mode pills
+            pal.accent.set_rgba(cr, 0.42);
+            rounded_rect(cr, sx + 8.0, sy + 21.0, 17.0, 4.5, 2.2);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.16);
+            rounded_rect(cr, sx + 28.0, sy + 21.0, 14.0, 4.5, 2.2);
+            let _ = cr.fill();
+            // 2x2 compact tiles
+            let gap = 6.0;
+            let tw = (sw - 14.0 - gap) * 0.5;
+            for r in 0..2 {
+                for c in 0..2 {
+                    let tx = sx + 7.0 + c as f64 * (tw + gap);
+                    let ty = sy + 30.0 + r as f64 * 21.0;
+                    let active = r == 0 && c == 0;
+                    if active {
+                        pal.accent.set_rgba(cr, 0.28);
+                    } else {
+                        pal.card_bg.set_rgba(cr, 0.58);
+                    }
+                    rounded_rect(cr, tx, ty, tw, 18.0, radius.min(5.0));
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, if active { 0.95 } else { 0.56 });
+                    rounded_rect(cr, tx + tw * 0.5 - 4.0, ty + 3.5, 8.0, 8.0, 2.5);
+                    let _ = cr.fill();
+                    pal.window_fg.set_rgba(cr, if active { 0.85 } else { 0.50 });
+                    rounded_rect(cr, tx + 5.0, ty + 13.5, tw - 10.0, 2.2, 1.0);
+                    let _ = cr.fill();
+                }
+            }
+            // Tiny footer bar
+            pal.window_fg.set_rgba(cr, 0.26);
+            rounded_rect(cr, sx + 8.0, sy + sh - 8.0, sw * 0.34, 2.2, 1.0);
+            let _ = cr.fill();
+        }
+        "right-sheet" => {
+            // Full-height right edge control sheet with brand, search, pills and list
+            let sw = w * 0.31;
+            let sx = w - sw;
+            draw_shell_box(cr, sx, 0.0, sw, h, Some(0.0));
+            pal.accent.set_rgba(cr, 0.90);
+            rounded_rect(cr, sx + 8.0, 8.0, sw * 0.48, 4.0, 1.5);
+            let _ = cr.fill();
+            draw_search(cr, sx + 7.0, 18.0, sw - 14.0, 10.0, false);
+            for i in 0..3 {
+                pal.accent.set_rgba(cr, if i == 0 { 0.40 } else { 0.14 });
+                rounded_rect(cr, sx + 8.0 + i as f64 * 19.0, 33.0, 15.0, 5.0, 2.5);
+                let _ = cr.fill();
+            }
+            for i in 0..6 {
+                let ry = 44.0 + i as f64 * 11.5;
+                let sel = i == 0;
+                if sel {
+                    pal.accent.set_rgba(cr, 0.28);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.54);
+                }
+                rounded_rect(cr, sx + 7.0, ry, sw - 14.0, 9.0, radius.min(4.0));
+                let _ = cr.fill();
+                if sel {
+                    pal.accent.set_rgba(cr, 0.95);
+                    rounded_rect(cr, sx + 7.0, ry, 2.0, 9.0, 1.0);
+                    let _ = cr.fill();
+                }
+                pal.accent.set_rgba(cr, if sel { 0.92 } else { 0.50 });
+                rounded_rect(cr, sx + 12.0, ry + 2.7, 4.0, 3.6, 1.2);
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, if sel { 0.85 } else { 0.48 });
+                rounded_rect(cr, sx + 19.0, ry + 3.1, sw * 0.44, 2.6, 1.1);
+                let _ = cr.fill();
+            }
+            pal.accent.set_rgba(cr, 0.85);
+            rounded_rect(cr, sx + 8.0, h - 14.0, sw - 16.0, 7.0, 3.5);
+            let _ = cr.fill();
+        }
+        "halo-search" => {
+            // Fullscreen veil, luminous halo ring, oversized centered search pill + floating rows
+            surf_rgb.set_rgba(cr, (surf_alpha * 0.46).min(0.55));
+            cr.rectangle(0.0, 0.0, w, h);
+            let _ = cr.fill();
+            // Halo ring behind the search
+            pal.accent.set_rgba(cr, 0.34);
+            cr.set_line_width(2.4);
+            cr.arc(w * 0.5, 40.0, 27.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+            pal.accent.set_rgba(cr, 0.18);
+            cr.set_line_width(1.2);
+            cr.arc(w * 0.5, 40.0, 34.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+            // Oversized search pill
+            pal.window_bg.set_rgba(cr, 0.92);
+            rounded_rect(cr, w * 0.15, 28.0, w * 0.70, 20.0, 10.0);
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.95);
+            cr.set_line_width(1.6);
+            rounded_rect(cr, w * 0.15 + 0.8, 28.8, w * 0.70 - 1.6, 18.4, 9.2);
+            let _ = cr.stroke();
+            pal.accent.set_rgba(cr, 0.95);
+            cr.arc(w * 0.15 + 13.0, 38.0, 3.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.68);
+            rounded_rect(cr, w * 0.15 + 21.0, 36.4, w * 0.30, 3.4, 1.7);
+            let _ = cr.fill();
+            // Floating pill rows
+            for i in 0..4 {
+                let ry = 60.0 + i as f64 * 13.5;
+                let sel = i == 0;
+                let rx = w * 0.24;
+                let rw = w * 0.52;
+                if sel {
+                    pal.accent.set_rgba(cr, 0.34);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.74);
+                }
+                rounded_rect(cr, rx, ry, rw, 10.0, 5.0);
+                let _ = cr.fill();
+                pal.accent.set_rgba(cr, if sel { 0.95 } else { 0.55 });
+                cr.arc(rx + 10.0, ry + 5.0, 2.6, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, if sel { 0.88 } else { 0.52 });
+                rounded_rect(cr, rx + 18.0, ry + 3.8, rw * 0.42, 2.6, 1.3);
+                let _ = cr.fill();
+            }
+            pal.window_fg.set_rgba(cr, 0.30);
+            rounded_rect(cr, w * 0.5 - 28.0, h - 11.0, 56.0, 2.2, 1.0);
+            let _ = cr.fill();
+        }
+        "stage-hero" => {
+            // Wide card: search, full-width hero preview panel, 2-column rich grid below
+            let sw = w * 0.86;
+            let sh = h * 0.86;
+            let sx = (w - sw) * 0.5;
+            let sy = (h - sh) * 0.5;
+            draw_shell_box(cr, sx, sy, sw, sh, None);
+            draw_search(cr, sx + 8.0, sy + 7.0, sw - 16.0, 9.0, false);
+            // Hero preview panel
+            let hx = sx + 8.0;
+            let hy = sy + 21.0;
+            let hw = sw - 16.0;
+            pal.accent.set_rgba(cr, 0.20);
+            rounded_rect(cr, hx, hy, hw, 32.0, radius.min(6.0));
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.62);
+            cr.set_line_width(1.0);
+            rounded_rect(cr, hx + 0.5, hy + 0.5, hw - 1.0, 31.0, radius.min(6.0));
+            let _ = cr.stroke();
+            pal.accent.set_rgba(cr, 0.90);
+            rounded_rect(cr, hx + 7.0, hy + 6.0, 20.0, 20.0, 5.0);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.88);
+            rounded_rect(cr, hx + 33.0, hy + 8.0, hw * 0.42, 4.0, 1.8);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.55);
+            rounded_rect(cr, hx + 33.0, hy + 15.0, hw * 0.30, 3.0, 1.4);
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.72);
+            rounded_rect(cr, hx + 33.0, hy + 21.0, hw * 0.20, 3.0, 1.4);
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.92);
+            rounded_rect(cr, hx + hw - 36.0, hy + 11.0, 28.0, 10.0, 5.0);
+            let _ = cr.fill();
+            // 2-column rich result cards
+            let gap = 6.0;
+            let cw = (sw - 16.0 - gap) * 0.5;
+            for r in 0..2 {
+                for c in 0..2 {
+                    let cx = sx + 8.0 + c as f64 * (cw + gap);
+                    let cy = sy + 58.0 + r as f64 * 20.0;
+                    let active = r == 0 && c == 0;
+                    if active {
+                        pal.accent.set_rgba(cr, 0.28);
+                    } else {
+                        pal.card_bg.set_rgba(cr, 0.58);
+                    }
+                    rounded_rect(cr, cx, cy, cw, 16.0, radius.min(5.0));
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, if active { 0.95 } else { 0.56 });
+                    rounded_rect(cr, cx + 4.0, cy + 4.0, 8.0, 8.0, 2.2);
+                    let _ = cr.fill();
+                    pal.window_fg.set_rgba(cr, if active { 0.88 } else { 0.50 });
+                    rounded_rect(cr, cx + 16.0, cy + 4.5, cw * 0.50, 2.8, 1.2);
+                    let _ = cr.fill();
+                    pal.window_fg.set_rgba(cr, 0.34);
+                    rounded_rect(cr, cx + 16.0, cy + 9.5, cw * 0.34, 2.2, 1.0);
+                    let _ = cr.fill();
+                }
+            }
+        }
         _ => {
             // "spotlight": crisp centered list card
             let sw = w * 0.62;
@@ -2278,7 +2530,7 @@ mod tests {
             );
             rendered.push((lm.slug, bytes));
         }
-        assert_eq!(rendered.len(), 8);
+        assert_eq!(rendered.len(), 13);
         let total_px = 264 * 132;
         for i in 0..rendered.len() {
             for j in (i + 1)..rendered.len() {

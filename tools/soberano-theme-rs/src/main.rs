@@ -35,7 +35,7 @@ fn print_help() {
            soberano-theme-rs variant [toggle|light|dark|status] Alterna a variante claro/escuro do tema ativo\n\
            soberano-theme-rs preset                Abre o Soberano Studio (aba Barras Wayle)\n\
            soberano-theme-rs preset <1..26 | nome> Aplica um dos 26 presets de barra Wayle\n\
-           soberano-theme-rs menu                  Abre o Soberano Studio (aba Menu · 8 layouts)\n\
+           soberano-theme-rs menu                  Abre o Soberano Studio (aba Menu · 13 layouts)\n\
            soberano-theme-rs menu <auto|layout> [auto|material] Define layout e material do launcher\n\
            soberano-theme-rs lock                  Abre o Soberano Studio (aba Bloqueio · 23)\n\
            soberano-theme-rs lock <auto|1..23|slug> Define o tema exclusivo da tela de bloqueio\n\

@@ -48,10 +48,10 @@ pub fn builtin_actions() -> Vec<AppEntry> {
         action(
             "soberano.action.menu-layouts",
             "Layouts & Materiais do Menu",
-            "Escolher entre 8 arquiteturas (Gnome, Start, Android, Split, Bento) e 7 materiais",
+            "Escolher entre 13 arquiteturas (Gnome, Start, Android, Split, Bento, Terminal, Palco) e 7 materiais",
             "preferences-desktop-theme",
             &format!("{scripts}/soberano-theme-rs menu"),
-            "menu launcher layout material gnome android start kickoff bento split glass oled",
+            "menu launcher layout material gnome android start kickoff bento split terminal corner sheet halo stage hero glass oled",
         ),
         action(
             "soberano.action.wallpapers",

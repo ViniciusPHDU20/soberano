@@ -473,7 +473,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
         "CORE"          "Hyprland Lua + Wayle Shell + Matugen + Polkit 1,09 MB (Rust)" "on"
         "AUDIO"         "PipeWire + WirePlumber + Soberano Audio (Rust 2,6 MB PSS)" "on"
         "FONTS"         "Nerd Fonts (JetBrainsMono, Meslo) + Emojis" "on"
-        "TOOLS"         "Suíte Nativa: Launcher 8 layouts, Shot, Session/S4, Overview, Doctor" "on"
+        "TOOLS"         "Suíte Nativa: Launcher 13 layouts, Shot, Session/S4, Overview, Doctor" "on"
         "OPTIMIZE"      "Otimizar Makepkg com CFLAGS nativos (-march=native -j$SAFE_JOBS)" "on"
         "AUTOUPDATE"    "Atualização Contínua Git + Central SysUp (Modo Autônomo opt-in)" "on"
         "LIVEWALLPAPER" "Wallpaper Engine Steam (Opcional • requer app Steam; compila do GitHub)" "$([ "$INSTALL_LIVEWALLPAPER" = true ] && echo "on" || echo "off")"
@@ -538,7 +538,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
         --backtitle "$BACKTITLE" \
         --title "\Zb\Z3 Tema Inicial Soberano (23 Nativos + 25 Loja GitHub) \ZB\Zn" \
         --radiolist \
-"Escolha o tema inicial (Barra Wayle + HUD + Bloqueio 60 FPS + Cursor + Som + Shader):\n(No Studio Super + Ctrl + B há +25 temas na Loja, 26 barras e Menu em 8 layouts)" \
+"Escolha o tema inicial (Barra Wayle + HUD + Bloqueio 60 FPS + Cursor + Som + Shader):\n(No Studio Super + Ctrl + B há +25 temas na Loja, 26 barras e Menu em 13 layouts)" \
         22 80 15 \
         "${THEME_CHOICES[@]}" \
         3>&1 1>&2 2>&3) || CHOSEN_THEME="${CHOSEN_THEME:-1}"
@@ -1556,7 +1556,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
 
 \ZbPrincipais Atalhos (24 Ferramentas Nativas em Rust):\Zn
  • \ZbSuper + Enter:\Zn     Terminal Kitty
- • \ZbSuper + D / V / C:\Zn Launcher (8 layouts) / Clipboard Visual / Calculadora
+ • \ZbSuper + D / V / C:\Zn Launcher (13 layouts) / Clipboard Visual / Calculadora
  • \ZbPrint / Super + P:\Zn Captura + Editor Vetorial / Conta-Gotas 11x11
  • \ZbSuper + Ctrl + B:\Zn  Studio (48 Temas · 26 Barras · Menu · Bloqueio · Loja)
  • \ZbSuper + W / M:\Zn     Galeria Wallpapers + Oficina Steam / Monitores & Hz

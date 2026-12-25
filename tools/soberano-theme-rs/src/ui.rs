@@ -1083,7 +1083,10 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     tab_themes.add_css_class("ts-tab-btn");
     let tab_presets = Button::with_label("Barras · 26");
     tab_presets.add_css_class("ts-tab-btn");
-    let tab_menu = Button::with_label("Menu · 8");
+    let tab_menu = Button::with_label(&format!(
+        "Menu · {}",
+        soberano_theme_style::LAUNCHER_LAYOUTS.len()
+    ));
     tab_menu.add_css_class("ts-tab-btn");
     let tab_lock = Button::with_label("Bloqueio · 23");
     tab_lock.add_css_class("ts-tab-btn");
@@ -1479,7 +1482,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     preset_scroll.set_child(Some(&preset_flow));
     stack.add_named(&preset_scroll, Some("presets"));
 
-    // --- Tab 3: Launcher Menu Layouts & Materials (8 Architectures + 7 Surface Materials) ---
+    // --- Tab 3: Launcher Menu Layouts & Materials (13 Architectures + Surface Materials) ---
     let menu_layout_state: Rc<RefCell<String>> = Rc::new(RefCell::new(
         soberano_theme_style::read_launcher_layout_setting(),
     ));
@@ -1546,7 +1549,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     menu_bar.append(&btn_menu_test);
     menu_page.append(&menu_bar);
 
-    // Independent Surface Material Selector Bar (morphs all 9 layout miniatures live!)
+    // Independent Surface Material Selector Bar (morphs all layout miniatures live!)
     let mat_bar = GtkBox::new(Orientation::Horizontal, 6);
     mat_bar.add_css_class("ts-store-bar");
     let mat_title = Label::new(Some("Material:"));

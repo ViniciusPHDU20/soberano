@@ -139,7 +139,7 @@ fn play_launcher_sound(event: &'static str, enabled: bool) {
 
 fn print_help() {
     println!(
-        "soberano-launcher-rs {VERSION} — Lançador nativo Soberano (8 Layouts + 7 Materiais + Apps/Clipboard/Calc/Janelas/dmenu)\n\
+        "soberano-launcher-rs {VERSION} — Lançador nativo Soberano (13 Layouts + 7 Materiais + Apps/Clipboard/Calc/Janelas/dmenu)\n\
          \n\
          Uso:\n\
            soberano-launcher-rs                  Abre lançador de aplicativos (padrão)\n\
@@ -151,7 +151,9 @@ fn print_help() {
          \n\
          Opções de aparência:\n\
            --layout <slug>        spotlight | gnome-grid | start-tray | android-drawer |\n\
-                                  split-inspector | dock-rail | command-bar | bento-deck\n\
+                                  split-inspector | dock-rail | command-bar | bento-deck |\n\
+                                  terminal-deck | corner-pad | right-sheet | halo-search |\n\
+                                  stage-hero\n\
            --material <slug>      glass | matte | brutalist | neon | paper | oled\n\
          \n\
          Opções --dmenu:\n\
@@ -423,6 +425,11 @@ fn layout_css_class(layout: LauncherLayout) -> &'static str {
         LauncherLayout::DockRail => "layout-dock-rail",
         LauncherLayout::CommandBar => "layout-command-bar",
         LauncherLayout::BentoDeck => "layout-bento-deck",
+        LauncherLayout::TerminalDeck => "layout-terminal-deck",
+        LauncherLayout::CornerPad => "layout-corner-pad",
+        LauncherLayout::RightSheet => "layout-right-sheet",
+        LauncherLayout::HaloSearch => "layout-halo-search",
+        LauncherLayout::StageHero => "layout-stage-hero",
     }
 }
 
@@ -436,7 +443,14 @@ fn grid_columns_for_layout(layout: LauncherLayout, mode: Mode) -> i32 {
         LauncherLayout::StartTray => 2,
         LauncherLayout::BentoDeck => 2,
         LauncherLayout::CommandBar => 6,
-        LauncherLayout::Spotlight | LauncherLayout::SplitInspector | LauncherLayout::DockRail => 0,
+        LauncherLayout::CornerPad => 2,
+        LauncherLayout::StageHero => 2,
+        LauncherLayout::Spotlight
+        | LauncherLayout::SplitInspector
+        | LauncherLayout::DockRail
+        | LauncherLayout::TerminalDeck
+        | LauncherLayout::RightSheet
+        | LauncherLayout::HaloSearch => 0,
     }
 }
 
@@ -448,6 +462,11 @@ fn max_apps_for_layout(layout: LauncherLayout) -> usize {
         LauncherLayout::BentoDeck => 24,
         LauncherLayout::CommandBar => 12,
         LauncherLayout::DockRail => 30,
+        LauncherLayout::TerminalDeck => 18,
+        LauncherLayout::CornerPad => 12,
+        LauncherLayout::RightSheet => 26,
+        LauncherLayout::HaloSearch => 12,
+        LauncherLayout::StageHero => 24,
         LauncherLayout::Spotlight | LauncherLayout::SplitInspector => 25,
     }
 }
@@ -516,6 +535,11 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
             LauncherLayout::DockRail => 820,
             LauncherLayout::CommandBar => 118,
             LauncherLayout::BentoDeck => 400,
+            LauncherLayout::TerminalDeck => 420,
+            LauncherLayout::CornerPad => 330,
+            LauncherLayout::RightSheet => 820,
+            LauncherLayout::HaloSearch => 460,
+            LauncherLayout::StageHero => 360,
             LauncherLayout::Spotlight => 440,
         }
     };
@@ -593,6 +617,39 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
             shell.set_halign(Align::Center);
             shell.set_valign(Align::Start);
             shell.set_margin_top(76);
+        }
+        LauncherLayout::TerminalDeck => {
+            shell.set_width_request(760);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::Start);
+            shell.set_margin_top(104);
+        }
+        LauncherLayout::CornerPad => {
+            shell.set_width_request(440);
+            shell.set_halign(Align::End);
+            shell.set_valign(Align::Start);
+            shell.set_margin_top(54);
+            shell.set_margin_end(18);
+        }
+        LauncherLayout::RightSheet => {
+            shell.set_width_request(410);
+            shell.set_vexpand(true);
+            shell.set_halign(Align::End);
+            shell.set_valign(Align::Fill);
+            shell.set_margin_top(48);
+            shell.set_margin_bottom(28);
+        }
+        LauncherLayout::HaloSearch => {
+            shell.set_width_request(860);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::Start);
+            shell.set_margin_top(116);
+        }
+        LauncherLayout::StageHero => {
+            shell.set_width_request(900);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::Start);
+            shell.set_margin_top(70);
         }
     }
 
@@ -705,6 +762,18 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
             grid_box.set_column_spacing(8);
             grid_box.set_row_spacing(6);
         }
+        LauncherLayout::CornerPad => {
+            grid_box.set_min_children_per_line(2);
+            grid_box.set_max_children_per_line(2);
+            grid_box.set_column_spacing(8);
+            grid_box.set_row_spacing(8);
+        }
+        LauncherLayout::StageHero => {
+            grid_box.set_min_children_per_line(2);
+            grid_box.set_max_children_per_line(2);
+            grid_box.set_column_spacing(10);
+            grid_box.set_row_spacing(10);
+        }
         _ => {}
     }
 
@@ -725,6 +794,7 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
         || layout == LauncherLayout::GnomeGrid
         || layout == LauncherLayout::StartTray
         || layout == LauncherLayout::SplitInspector
+        || layout == LauncherLayout::RightSheet
     {
         scroll.set_vexpand(true);
     }
@@ -775,15 +845,39 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
     inspector_pane.add_css_class("inspector-pane");
     inspector_pane.set_width_request(320);
     inspector_pane.set_vexpand(true);
-    inspector_pane.append(&inspector_icon_slot);
-    inspector_pane.append(&inspector_badge);
-    inspector_pane.append(&inspector_title);
-    inspector_pane.append(&inspector_desc);
-    inspector_pane.append(&inspector_meta);
-    let insp_spacer = GtkBox::new(Orientation::Vertical, 0);
-    insp_spacer.set_vexpand(true);
-    inspector_pane.append(&insp_spacer);
-    inspector_pane.append(&inspector_launch_btn);
+
+    let stage_hero_pane = GtkBox::new(Orientation::Horizontal, 14);
+    stage_hero_pane.add_css_class("stage-hero-pane");
+
+    if layout == LauncherLayout::StageHero {
+        inspector_icon_slot.set_halign(Align::Start);
+        inspector_badge.set_halign(Align::Start);
+        inspector_title.set_halign(Align::Start);
+        inspector_title.set_justify(gtk4::Justification::Left);
+        inspector_desc.set_halign(Align::Start);
+        inspector_desc.set_justify(gtk4::Justification::Left);
+        let hero_text = GtkBox::new(Orientation::Vertical, 3);
+        hero_text.set_hexpand(true);
+        hero_text.set_valign(Align::Center);
+        hero_text.append(&inspector_badge);
+        hero_text.append(&inspector_title);
+        hero_text.append(&inspector_desc);
+        hero_text.append(&inspector_meta);
+        inspector_launch_btn.set_valign(Align::Center);
+        stage_hero_pane.append(&inspector_icon_slot);
+        stage_hero_pane.append(&hero_text);
+        stage_hero_pane.append(&inspector_launch_btn);
+    } else {
+        inspector_pane.append(&inspector_icon_slot);
+        inspector_pane.append(&inspector_badge);
+        inspector_pane.append(&inspector_title);
+        inspector_pane.append(&inspector_desc);
+        inspector_pane.append(&inspector_meta);
+        let insp_spacer = GtkBox::new(Orientation::Vertical, 0);
+        insp_spacer.set_vexpand(true);
+        inspector_pane.append(&insp_spacer);
+        inspector_pane.append(&inspector_launch_btn);
+    }
 
     // Footer hints
     let footer = GtkBox::new(Orientation::Horizontal, 10);
@@ -957,6 +1051,72 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
             shell.append(&tabs_bar);
             shell.append(&calc_banner);
             shell.append(&bento_hero_wrap);
+            shell.append(&scroll);
+            shell.append(&footer);
+            click_target_container = shell.clone();
+        }
+        LauncherLayout::TerminalDeck => {
+            let titlebar = GtkBox::new(Orientation::Horizontal, 8);
+            titlebar.add_css_class("term-titlebar");
+            for active in [true, false, false] {
+                let dot = GtkBox::new(Orientation::Vertical, 0);
+                dot.add_css_class("term-dot");
+                if active {
+                    dot.add_css_class("term-dot-active");
+                }
+                titlebar.append(&dot);
+            }
+            let spacer_l = GtkBox::new(Orientation::Horizontal, 0);
+            spacer_l.set_hexpand(true);
+            let term_title = Label::new(Some("soberano@shell: ~/launcher"));
+            term_title.add_css_class("term-title");
+            let spacer_r = GtkBox::new(Orientation::Horizontal, 0);
+            spacer_r.set_hexpand(true);
+            titlebar.append(&spacer_l);
+            titlebar.append(&term_title);
+            titlebar.append(&spacer_r);
+            shell.append(&titlebar);
+            shell.append(&search_box);
+            shell.append(&tabs_bar);
+            shell.append(&calc_banner);
+            shell.append(&scroll);
+            shell.append(&footer);
+            click_target_container = shell.clone();
+        }
+        LauncherLayout::CornerPad => {
+            shell.append(&search_box);
+            shell.append(&tabs_bar);
+            shell.append(&calc_banner);
+            shell.append(&scroll);
+            shell.append(&footer);
+            click_target_container = shell.clone();
+        }
+        LauncherLayout::RightSheet => {
+            let brand = Label::new(Some("SOBERANO CENTER"));
+            brand.add_css_class("start-brand");
+            brand.set_halign(Align::Start);
+            shell.append(&brand);
+            shell.append(&search_box);
+            shell.append(&tabs_bar);
+            shell.append(&calc_banner);
+            shell.append(&scroll);
+            shell.append(&footer);
+            click_target_container = shell.clone();
+        }
+        LauncherLayout::HaloSearch => {
+            tabs_bar.set_halign(Align::Center);
+            shell.append(&search_box);
+            shell.append(&tabs_bar);
+            shell.append(&calc_banner);
+            shell.append(&scroll);
+            shell.append(&footer);
+            click_target_container = shell.clone();
+        }
+        LauncherLayout::StageHero => {
+            shell.append(&search_box);
+            shell.append(&tabs_bar);
+            shell.append(&stage_hero_pane);
+            shell.append(&calc_banner);
             shell.append(&scroll);
             shell.append(&footer);
             click_target_container = shell.clone();
@@ -1151,9 +1311,12 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
         })
     };
 
-    // SplitInspector live details updater
+    // SplitInspector / StageHero live details updater
     let update_inspector: Rc<dyn Fn(usize)> = {
-        let is_split = layout == LauncherLayout::SplitInspector;
+        let is_split = matches!(
+            layout,
+            LauncherLayout::SplitInspector | LauncherLayout::StageHero
+        );
         let current_actions = Rc::clone(&current_actions);
         let clip_thumbs = Rc::clone(&clip_thumbs);
         let resolve_icon = Rc::clone(&resolve_icon_widget);
@@ -1377,6 +1540,14 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
                         footer_left.set_text("↑↓ navegar  •  Enter selecionar  •  Esc cancelar");
                     }
                 }
+                if layout == LauncherLayout::TerminalDeck {
+                    prompt_lbl.set_text(match mode {
+                        Mode::Clipboard => "clip$",
+                        Mode::Calc => "calc$",
+                        Mode::Windows => "win$",
+                        _ => "$",
+                    });
+                }
             }
 
             // Clear previous items from both containers
@@ -1509,7 +1680,12 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
 
                     let total = scored.len();
                     let limit = max_apps_for_layout(layout);
-                    for (_, app_entry) in scored.into_iter().skip(bento_hero_skip).take(limit) {
+                    for (row_pos, (_, app_entry)) in scored
+                        .into_iter()
+                        .skip(bento_hero_skip)
+                        .take(limit)
+                        .enumerate()
+                    {
                         if use_grid {
                             let tile = match layout {
                                 LauncherLayout::GnomeGrid => {
@@ -1555,6 +1731,21 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
                                     bx.append(&lbl);
                                     bx
                                 }
+                                LauncherLayout::CornerPad => {
+                                    let bx = GtkBox::new(Orientation::Vertical, 4);
+                                    bx.add_css_class("grid-tile");
+                                    bx.add_css_class("compact-tile");
+                                    let ico = resolve_icon_widget(&app_entry.icon, 34);
+                                    ico.set_halign(Align::Center);
+                                    let lbl = Label::new(Some(&app_entry.name));
+                                    lbl.add_css_class("grid-tile-title");
+                                    lbl.set_halign(Align::Center);
+                                    lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                                    lbl.set_max_width_chars(13);
+                                    bx.append(&ico);
+                                    bx.append(&lbl);
+                                    bx
+                                }
                                 _ => {
                                     // StartTray & BentoDeck 2-column rich cards
                                     let bx = GtkBox::new(Orientation::Horizontal, 10);
@@ -1590,6 +1781,13 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
                         } else {
                             let row_box = GtkBox::new(Orientation::Horizontal, 10);
                             row_box.add_css_class("launcher-row");
+
+                            if layout == LauncherLayout::TerminalDeck {
+                                let idx_lbl = Label::new(Some(&format!("{:02}", row_pos + 1)));
+                                idx_lbl.add_css_class("term-index");
+                                idx_lbl.set_valign(Align::Center);
+                                row_box.append(&idx_lbl);
+                            }
 
                             let icon = resolve_icon_widget(&app_entry.icon, 28);
                             row_box.append(&icon);
@@ -2077,11 +2275,28 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
     {
         let invoke = Rc::clone(&invoke_action);
         let list_box = list_box.clone();
+        let grid_box = grid_box.clone();
+        let active_grid_cols = Rc::clone(&active_grid_cols);
         inspector_launch_btn.connect_clicked(move |_| {
-            let idx = list_box
-                .selected_row()
-                .map(|r| r.index().max(0) as usize);
+            let idx = if active_grid_cols.get() > 0 {
+                grid_box
+                    .selected_children()
+                    .first()
+                    .map(|c| c.index().max(0) as usize)
+            } else {
+                list_box
+                    .selected_row()
+                    .map(|r| r.index().max(0) as usize)
+            };
             invoke(idx);
+        });
+    }
+    {
+        let upd = Rc::clone(&update_inspector);
+        grid_box.connect_selected_children_changed(move |gb| {
+            if let Some(child) = gb.selected_children().first() {
+                upd(child.index().max(0) as usize);
+            }
         });
     }
 
@@ -2319,7 +2534,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_css_for_all_8_layouts_and_7_materials() {
+    fn builds_css_for_all_layouts_and_materials() {
         for lm in soberano_theme_style::LAUNCHER_LAYOUTS {
             let css = style::build_css(lm.layout, None);
             assert!(css.contains(layout_css_class(lm.layout)));

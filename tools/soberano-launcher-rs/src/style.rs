@@ -1,4 +1,4 @@
-//! Adaptive 48-theme + 8-layout + 7-material GTK4 CSS generator for soberano-launcher-rs.
+//! Adaptive 48-theme + 13-layout + surface-material GTK4 CSS generator for soberano-launcher-rs.
 //! Zero hardcoded theme hex colors: 100% driven by Matugen tokens + `soberano-theme-style`.
 
 use soberano_theme_style::{
@@ -36,8 +36,12 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
     let backdrop_alpha = match layout {
         LauncherLayout::GnomeGrid => "0.78",
         LauncherLayout::CommandBar => "0.18",
-        LauncherLayout::StartTray | LauncherLayout::DockRail => "0.26",
+        LauncherLayout::CornerPad => "0.20",
+        LauncherLayout::StartTray | LauncherLayout::DockRail | LauncherLayout::RightSheet => "0.26",
         LauncherLayout::AndroidDrawer => "0.34",
+        LauncherLayout::TerminalDeck => "0.46",
+        LauncherLayout::StageHero => "0.48",
+        LauncherLayout::HaloSearch => "0.72",
         _ => "0.42",
     };
 
@@ -91,6 +95,135 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
         }}\n\
         .launcher-shell.layout-bento-deck {{\n\
             padding: 16px;\n\
+        }}\n\
+        .launcher-shell.layout-terminal-deck {{\n\
+            border-radius: 8px;\n\
+            padding: 0px;\n\
+            font-family: 'JetBrainsMono Nerd Font', 'Symbols Nerd Font', monospace;\n\
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);\n\
+        }}\n\
+        .term-titlebar {{\n\
+            background-color: alpha(@window_fg_color, 0.09);\n\
+            border-bottom: 1px solid alpha(@window_fg_color, 0.14);\n\
+            padding: 8px 12px;\n\
+            border-radius: 8px 8px 0px 0px;\n\
+        }}\n\
+        .term-dot {{\n\
+            min-width: 9px;\n\
+            min-height: 9px;\n\
+            border-radius: 999px;\n\
+            background-color: alpha(@window_fg_color, 0.26);\n\
+        }}\n\
+        .term-dot-active {{ background-color: @accent_color; }}\n\
+        .term-title {{\n\
+            color: alpha(@window_fg_color, 0.66);\n\
+            font-size: 11px;\n\
+            letter-spacing: 0.4px;\n\
+        }}\n\
+        .term-index {{\n\
+            color: alpha(@accent_color, 0.85);\n\
+            font-size: 11px;\n\
+            font-weight: 700;\n\
+            min-width: 20px;\n\
+        }}\n\
+        .layout-terminal-deck .launcher-header {{ margin: 12px 14px 8px 14px; }}\n\
+        .layout-terminal-deck .launcher-tabs {{ margin: 0px 14px 8px 14px; }}\n\
+        .layout-terminal-deck .launcher-search-box {{\n\
+            background-color: transparent;\n\
+            border: none;\n\
+            border-bottom: 1px solid alpha(@accent_color, 0.38);\n\
+            border-radius: 0px;\n\
+            padding: 4px 2px;\n\
+        }}\n\
+        .layout-terminal-deck .launcher-search-box:focus-within {{\n\
+            border-bottom-color: @accent_color;\n\
+        }}\n\
+        .layout-terminal-deck entry.launcher-entry {{ font-size: 14px; }}\n\
+        .layout-terminal-deck .calc-banner {{ margin: 4px 14px; border-radius: 4px; }}\n\
+        .layout-terminal-deck listbox.launcher-list {{ margin: 0px 14px; }}\n\
+        .layout-terminal-deck .launcher-row {{\n\
+            background-color: transparent;\n\
+            border: none;\n\
+            border-left: 2px solid transparent;\n\
+            border-radius: 0px;\n\
+            padding: 7px 10px;\n\
+        }}\n\
+        .layout-terminal-deck listbox.launcher-list row:hover .launcher-row {{\n\
+            background-color: alpha(@accent_color, 0.10);\n\
+            border-left-color: alpha(@accent_color, 0.50);\n\
+        }}\n\
+        .layout-terminal-deck listbox.launcher-list row:selected .launcher-row {{\n\
+            background-color: alpha(@accent_color, 0.16);\n\
+            border-left-color: @accent_color;\n\
+        }}\n\
+        .layout-terminal-deck .launcher-footer {{\n\
+            margin: 8px 14px 10px 14px;\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+        }}\n\
+        .launcher-shell.layout-corner-pad {{\n\
+            padding: 12px;\n\
+            box-shadow: 0 18px 46px rgba(0, 0, 0, 0.44);\n\
+        }}\n\
+        .layout-corner-pad .launcher-header {{ margin-bottom: 6px; }}\n\
+        .layout-corner-pad .launcher-tabs {{ margin-top: 4px; margin-bottom: 6px; }}\n\
+        .layout-corner-pad button.mode-pill {{ padding: 3px 9px; font-size: 10px; }}\n\
+        .layout-corner-pad .launcher-footer {{ margin-top: 5px; padding-top: 4px; font-size: 10px; }}\n\
+        .layout-corner-pad .grid-tile {{ padding: 8px 6px; }}\n\
+        .launcher-shell.layout-right-sheet {{\n\
+            border-radius: 0px;\n\
+            border-right: none;\n\
+            border-top: none;\n\
+            border-bottom: none;\n\
+            border-left: 1px solid alpha(@window_fg_color, 0.18);\n\
+            padding: 18px 14px;\n\
+            box-shadow: -18px 0 48px rgba(0, 0, 0, 0.42);\n\
+        }}\n\
+        .layout-right-sheet .launcher-row {{ padding: 7px 11px; }}\n\
+        .launcher-shell.layout-halo-search {{\n\
+            background-color: transparent;\n\
+            border: none;\n\
+            border-radius: 0px;\n\
+            box-shadow: none;\n\
+            padding: 0px;\n\
+        }}\n\
+        .layout-halo-search .launcher-search-box {{\n\
+            background-color: alpha(@window_bg_color, 0.88);\n\
+            border: 2px solid alpha(@accent_color, 0.55);\n\
+            border-radius: 999px;\n\
+            padding: 14px 22px;\n\
+            box-shadow: 0 14px 44px rgba(0, 0, 0, 0.42);\n\
+        }}\n\
+        .layout-halo-search .launcher-search-box:focus-within {{ border-color: @accent_color; }}\n\
+        .layout-halo-search .launcher-prompt {{ font-size: 22px; margin-right: 12px; }}\n\
+        .layout-halo-search entry.launcher-entry {{ font-size: 22px; min-height: 34px; }}\n\
+        .layout-halo-search .launcher-tabs {{ margin-top: 14px; margin-bottom: 12px; }}\n\
+        .layout-halo-search .launcher-row {{\n\
+            background-color: alpha(@window_bg_color, 0.72);\n\
+            border: 1px solid alpha(@window_fg_color, 0.10);\n\
+            border-radius: 999px;\n\
+            padding: 10px 18px;\n\
+        }}\n\
+        .layout-halo-search listbox.launcher-list row:selected .launcher-row {{\n\
+            background-color: alpha(@accent_color, 0.28);\n\
+            border-color: @accent_color;\n\
+        }}\n\
+        .layout-halo-search .launcher-footer {{ border-top: none; }}\n\
+        .layout-halo-search .calc-banner {{ border-radius: 999px; }}\n\
+        .launcher-shell.layout-stage-hero {{ padding: 16px; }}\n\
+        .stage-hero-pane {{\n\
+            background-color: alpha(@card_bg_color, 0.62);\n\
+            border: 1px solid alpha(@accent_color, 0.34);\n\
+            border-radius: {card_r}px;\n\
+            padding: 14px 16px;\n\
+            margin-bottom: 10px;\n\
+        }}\n\
+        .stage-hero-pane .inspector-icon-box {{ padding: 12px; margin-bottom: 0px; min-width: 64px; }}\n\
+        .stage-hero-pane .inspector-title {{ font-size: 20px; }}\n\
+        .stage-hero-pane .inspector-desc {{ font-size: 12.5px; }}\n\
+        .stage-hero-pane .inspector-meta {{\n\
+            background-color: transparent;\n\
+            border: none;\n\
+            padding: 2px 0px;\n\
         }}\n\
         .drawer-handle {{\n\
             background-color: alpha(@window_fg_color, 0.28);\n\

@@ -73,7 +73,7 @@
 
 > [!TIP]
 > **23 套内置主题 + 官方 GitHub 商店（`ViniciusPHDU20/soberano-themes` · `v3.2.1`）25 套按需下载并经 SHA-256 校验的多边缘架构 —— 48 款不同的 Arch 官方字体、48 套专属矢量光标（`Hyprcursor` + `Xcursor`），零素材复用；所有截图均来自真实会话，无任何效果图。**
-> 按 **`Super + Ctrl + B`** 或在终端运行 **`soberano-theme`** 打开原生 GTK4 工作室（**主题**、**状态栏 · 26**、**菜单 · 8**［8 种启动器布局与 7 种材质］、**锁屏 · 23**［含**登录启用**］、**商店 · GitHub** 五大标签页），一键同步壁纸、26 种状态栏预设、字体、Matugen 配色、自适应 GLSL 300 es 着色器、动画曲线、双模式光标、SVG 徽章与 10 声道 Opus DSP 音效包，全程无常驻 Python。
+> 按 **`Super + Ctrl + B`** 或在终端运行 **`soberano-theme`** 打开原生 GTK4 工作室（**主题**、**状态栏 · 26**、**菜单 · 13**［13 种启动器布局与 7 种材质］、**锁屏 · 23**［含**登录启用**］、**商店 · GitHub** 五大标签页），一键同步壁纸、26 种状态栏预设、字体、Matugen 配色、自适应 GLSL 300 es 着色器、动画曲线、双模式光标、SVG 徽章与 10 声道 Opus DSP 音效包，全程无常驻 Python。
 
 ### 每套主题专属交互音效
 
@@ -134,7 +134,7 @@
 | :---: | :---: |
 | <img src="../../assets/screenshots/ferramenta-atalhos.webp" width="100%"> | <img src="../../assets/screenshots/soberano-overview.webp" width="100%"> |
 
-| 启动器 Start 托盘（`soberano-launcher-rs` · 8 布局） | 启动器分栏检视（`soberano-launcher-rs` · 7 材质） |
+| 启动器 Start 托盘（`soberano-launcher-rs` · 13 布局） | 启动器分栏检视（`soberano-launcher-rs` · 7 材质） |
 | :---: | :---: |
 | <img src="../../assets/screenshots/ecossistema-launcher-start.webp" width="100%"> | <img src="../../assets/screenshots/ecossistema-launcher-split.webp" width="100%"> |
 
@@ -146,8 +146,8 @@
 
 | 功能 | 打开方式 | 展示亮点 |
 | :--- | :--- | :--- |
-| **48 主题 + 26 栏 + 8 菜单 + 锁屏 + 商店** | `Super + Ctrl + B` | 5 大标签页；**`菜单 · 8`** 实时切换启动器布局与材质，**`锁屏 · 23`** 可独立选主题或启用 `soberano-greeter` 登录屏幕 |
-| **原生启动器（8 布局 + 7 材质）** | `Super + D` / `V` / `C` | 模糊搜索 + 频次排序、`>` 系统动作、**可视化剪贴板**、**科学计算器**（`DEC`/`HEX`/`BIN`）与 `--dmenu` — 取代 `fuzzel` + `gnome-calculator` |
+| **48 主题 + 26 栏 + 13 菜单 + 锁屏 + 商店** | `Super + Ctrl + B` | 5 大标签页；**`菜单 · 13`** 实时切换启动器布局与材质，**`锁屏 · 23`** 可独立选主题或启用 `soberano-greeter` 登录屏幕 |
+| **原生启动器（13 布局 + 7 材质）** | `Super + D` / `V` / `C` | 模糊搜索 + 频次排序、`>` 系统动作、**可视化剪贴板**、**科学计算器**（`DEC`/`HEX`/`BIN`）与 `--dmenu` — 取代 `fuzzel` + `gnome-calculator` |
 | **截图、Cairo 标注与 11×11 取色器** | `Print` / `Super + Shift + S` / `P` | `zwlr-screencopy` 冻结截屏、Cairo 矢量标注、悬浮贴图与 `11×11` 放大镜 — 取代 `grim`/`slurp`/`swappy`/`hyprpicker` |
 | **会话面板、Polkit 与 Alt+Tab** | `Super + X` / `Alt + Tab` | S4/电源浮层（`soberano-session-rs`）、可视化 Alt+Tab（`soberano-switcher`）与 `1.09 MB PSS` 无头 Polkit（`-95.7%` 内存） |
 | **PipeWire 音频管理器** | `Super + Alt + O` | 创建虚拟声道（游戏/音乐/语音）、按规则路由应用、创建混音虚拟麦克风与 TOML 场景 — 彻底取代 `pavucontrol` |
@@ -189,7 +189,7 @@
 | **桌面壳层 / 状态栏** | `wayle`（`wayle-bin` GTK4 · **173.8 MB PSS**、**23 GPU FD**） | `soberano-bar-rs`（纯 Rust `wl_shm` + Cairo · **13.8–22.4 MB PSS**、**0 GPU FD**） | **`-87.1%` 至 `-92.1%` PSS · `0` GPU** |
 | **常驻 Polkit 代理** | `hyprpolkitagent`（Qt6/QML · **25.1 MB** TotalPss） | `soberano-polkitd`（GIO 无头 · **0.4–1.09 MB PSS**，0 Qt/GTK） | **`-95.7%` 内存（`23×`）** |
 | **主题 HUD（3×）** | 常驻 GPU 上下文的 GTK4 Vulkan/GL | `theme-hud` · `cockpit-bar` · `draft-ruler`（纯 Cairo 2D） | **`-73%` PSS · `0` GPU** |
-| **启动器 + 计算器 + 剪贴板** | `fuzzel` + `gnome-calculator`（**11.67 MiB** + libadwaita） | `soberano-launcher-rs`（**836 KB** · 8 布局 + 7 材质） | **`-93%` 磁盘 · `0 MB` 空闲** |
+| **启动器 + 计算器 + 剪贴板** | `fuzzel` + `gnome-calculator`（**11.67 MiB** + libadwaita） | `soberano-launcher-rs`（**836 KB** · 13 布局 + 7 材质） | **`-93%` 磁盘 · `0 MB` 空闲** |
 | **截图 + 标注 + 取色** | `grim` + `slurp` + `swappy`（GTK3）+ `hyprpicker` | `soberano-shot-rs`（**752 KB** · 11×11 放大镜 + Cairo） | **`4→1` 文件 · `0 MB` 空闲** |
 | **PipeWire 音频** | `pavucontrol`（GTK4/gtkmm-4.0 + libpulse） | `soberano-audiod`（**2.1–2.6 MB PSS**，0 GTK）+ 按需 GUI | **`0` GTK · `0 MB` GUI** |
 | **总览与 Alt+Tab** | `quickshell`（**6.20 MiB** + 常驻 Qt6/QML） | `soberano-overview-rs` + `soberano-switcher`（**848 KB**） | **`0` Qt6 · `0 MB` 空闲** |
@@ -205,7 +205,7 @@
 | **桌面栏** | `soberano-bar-rs` | 纯 Rust Wayland 状态栏（`0 GTK4 / 0 GPU FD`、`13.8–22.4 MB PSS`）、通知中心、SNI+DBusMenu 托盘、弹窗、OSD 与 Matugen（取代 `wayle-bin`） |
 | **总览** | `soberano-overview-rs` | 实时缩略图工作区网格与拖拽（GTK4 + layer-shell） |
 | **配色引擎** | `matugen` (`matugen-bin`) | Material Design 3 同步 soberano-bar-rs、Hyprland、Kitty、Fuzzel、Btop 与 GTK3/4 |
-| **启动器 / 计算器 / 剪贴板** | `soberano-launcher-rs` | 8 布局 + 7 材质、可视化剪贴板、科学计算器与 `--dmenu`（取代 `fuzzel` + `gnome-calculator`） |
+| **启动器 / 计算器 / 剪贴板** | `soberano-launcher-rs` | 13 布局 + 7 材质、可视化剪贴板、科学计算器与 `--dmenu`（取代 `fuzzel` + `gnome-calculator`） |
 | **截图 / Polkit / 会话** | `soberano-shot-rs` · `soberano-polkitd` · `soberano-session-rs` | Cairo 标注 + 11×11 放大镜、`1.09 MB PSS` Polkit（`-95.7%`）、S4 会话浮层 |
 | **登录与锁屏** | `soberano-lock-rs` / `soberano-greeter` | 60 FPS WGSL 单引擎驱动 `ext-session-lock-v1` 与 `greetd`（取代 `hyprlock` + `sddm`） |
 | **壁纸引擎** | `awww` (`awww-daemon`) | 144 FPS 顺滑切换（~2.7 MB 内存） |
@@ -228,9 +228,9 @@ flowchart LR
     Hypr --> Polkit["soberano-polkitd (GIO D-Bus · 0.4-1.09 MB PSS)"]
   end
 
-  subgraph T["02 - Themes, 8-Layout Menu, Live Wallpaper & Shaders"]
+  subgraph T["02 - Themes, 13-Layout Menu, Live Wallpaper & Shaders"]
     Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["soberano-bar-rs, Launcher, Kitty, Btop, GTK, Cursors"]
-    Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 8 Menus, 23 Locks, 25 Store)"] --> Matugen
+    Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 13 Menus, 23 Locks, 25 Store)"] --> Matugen
     Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (adaptive Matugen Cairo -73% PSS)"]
     WP["wallpaper-picker-rs (awww + Steam Workshop QR + LWE 165 fps)"] --> Overlay["v3-hardlink Overlay + PKGV + 125 Hz Shim + EGL(0)"]
     WP --> Matugen
@@ -321,7 +321,7 @@ cd ~/dotfiles
 | :--- | :--- |
 | `Super + Enter` | 打开 Kitty 终端 |
 | `Super + Q` / `Super + Shift + Q` | 关闭聚焦窗口 / 强制结束进程 |
-| `Super + D` | 统一原生启动器（`soberano-launcher-rs` — 8 布局、7 材质） |
+| `Super + D` | 统一原生启动器（`soberano-launcher-rs` — 13 布局、7 材质） |
 | `Super + Space` | 切换浮动 / 平铺窗口 |
 | `Super + Shift + S` / `Print` / `Super + P` | 冻结截屏 + Cairo 标注 / `11×11` 取色器（`soberano-shot-rs`） |
 | `Alt + Tab` / `Super + X` | 可视化 `soberano-switcher` / 会话与 S4 浮层（`soberano-session-rs`） |
