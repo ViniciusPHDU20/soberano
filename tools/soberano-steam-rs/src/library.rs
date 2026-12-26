@@ -315,7 +315,7 @@ impl SteamAppearanceConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PerGameConfig {
     pub favorite: bool,
@@ -325,8 +325,27 @@ pub struct PerGameConfig {
     pub proton_wayland: bool,
     pub gamescope: bool,
     pub gamemode: bool,
+    #[serde(default = "default_true")]
+    pub low_latency: bool,
     pub custom_args: String,
     pub custom_env: String,
+}
+
+impl Default for PerGameConfig {
+    fn default() -> Self {
+        Self {
+            favorite: false,
+            launch_mode: LaunchModePref::Auto,
+            proton_id: String::new(),
+            mangohud: false,
+            proton_wayland: false,
+            gamescope: false,
+            gamemode: false,
+            low_latency: true,
+            custom_args: String::new(),
+            custom_env: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

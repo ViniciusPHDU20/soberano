@@ -620,12 +620,19 @@ fn build_ui(
     row_sel.append(&proton_box);
     cfg_card.append(&row_sel);
 
-    let checks_row = GtkBox::new(Orientation::Horizontal, 14);
-    let chk_mangohud = CheckButton::with_label("MangoHud FPS");
-    let chk_wayland = CheckButton::with_label("Proton Wayland Nativo");
+    let checks_row = GtkBox::new(Orientation::Horizontal, 10);
+    let chk_low_latency = CheckButton::with_label("Baixa Latência (NTSYNC/Reflex)");
+    let chk_mangohud = CheckButton::with_label("MangoHud");
+    let chk_wayland = CheckButton::with_label("Proton Wayland");
     let chk_gamescope = CheckButton::with_label("Gamescope");
     let chk_gamemode = CheckButton::with_label("GameMode Soberano");
-    for c in [&chk_mangohud, &chk_wayland, &chk_gamescope, &chk_gamemode] {
+    for c in [
+        &chk_low_latency,
+        &chk_mangohud,
+        &chk_wayland,
+        &chk_gamescope,
+        &chk_gamemode,
+    ] {
         checks_row.append(c);
     }
     cfg_card.append(&checks_row);
@@ -1387,6 +1394,7 @@ fn build_ui(
         let btn_folder = btn_folder.clone();
         let dd_mode = dd_mode.clone();
         let dd_proton = dd_proton.clone();
+        let chk_low_latency = chk_low_latency.clone();
         let chk_mangohud = chk_mangohud.clone();
         let chk_wayland = chk_wayland.clone();
         let chk_gamescope = chk_gamescope.clone();
@@ -1556,6 +1564,7 @@ fn build_ui(
                     .unwrap_or(0)
             };
             dd_proton.set_selected(p_idx);
+            chk_low_latency.set_active(gcfg.low_latency);
             chk_mangohud.set_active(gcfg.mangohud);
             chk_wayland.set_active(gcfg.proton_wayland);
             chk_gamescope.set_active(gcfg.gamescope);
@@ -2375,6 +2384,7 @@ fn build_ui(
         let env_r = Rc::clone(&env_state);
         let dd_m = dd_mode.clone();
         let dd_p = dd_proton.clone();
+        let c_ll = chk_low_latency.clone();
         let c_mh = chk_mangohud.clone();
         let c_wl = chk_wayland.clone();
         let c_gs = chk_gamescope.clone();
@@ -2407,6 +2417,7 @@ fn build_ui(
                 let mut g = cfg.game_cfg(aid);
                 g.launch_mode = mode;
                 g.proton_id = proton_id;
+                g.low_latency = c_ll.is_active();
                 g.mangohud = c_mh.is_active();
                 g.proton_wayland = c_wl.is_active();
                 g.gamescope = c_gs.is_active();

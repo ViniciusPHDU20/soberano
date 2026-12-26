@@ -556,6 +556,46 @@ fn apply_custom_env(cmd: &mut Command, raw: &str) {
     }
 }
 
+/// Pure builder for safe, hardware-guarded low-latency environment variables:
+/// - `PROTON_USE_NTSYNC=1` only when `/dev/ntsync` exists on the host kernel.
+/// - `PROTON_ENABLE_NVAPI=1` + `DXVK_ENABLE_NVAPI=1` (NVIDIA Reflex) only when an NVIDIA GPU is present.
+/// - `DXVK_CONFIG` 1-frame latency queue on Proton (all GPU vendors) and `__GL_MaxFramesAllowed=1` on OpenGL.
+pub fn build_low_latency_env(
+    is_proton: bool,
+    has_ntsync: bool,
+    has_nvidia: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let mut envs = vec![("__GL_MaxFramesAllowed", "1")];
+    if is_proton {
+        envs.push((
+            "DXVK_CONFIG",
+            "dxgi.maxFrameLatency = 1; d3d9.maxFrameLatency = 1",
+        ));
+        if has_ntsync {
+            envs.push(("PROTON_USE_NTSYNC", "1"));
+        }
+        if has_nvidia {
+            envs.push(("PROTON_ENABLE_NVAPI", "1"));
+            envs.push(("DXVK_ENABLE_NVAPI", "1"));
+        }
+    }
+    envs
+}
+
+/// Activates Soberano GameMode idempotently (`--game`, never toggling off if already active).
+fn activate_soberano_gamemode() {
+    let bin = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("dotfiles/scripts/soberano-power-rs"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("soberano-power"));
+    let _ = Command::new(bin)
+        .arg("--game")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 /// Launches an installed game using the resolved hybrid strategy (0% CEF for Direct modes,
 /// on-demand silent Steam bridge with auto-shutdown for Steamworks/EAC/BattlEye/DRM titles).
 pub fn launch_game(
@@ -566,6 +606,9 @@ pub fn launch_game(
     auto_shutdown_steam: bool,
 ) -> Result<RunningGame, String> {
     let mode = game.effective_mode(game_cfg);
+    if game_cfg.gamemode {
+        activate_soberano_gamemode();
+    }
     let exe_basename = game
         .detected_exe
         .as_ref()
@@ -702,22 +745,19 @@ pub fn launch_game(
         }
     }
 
-    apply_custom_env(&mut cmd, &game_cfg.custom_env);
-
-    // Optional Soberano GameMode profile notification when toggled
-    if game_cfg.gamemode {
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let gm_script = home.join("dotfiles/scripts/GameMode.sh");
-            if gm_script.is_file() {
-                let _ = Command::new(&gm_script)
-                    .arg("--on")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-            }
+    if game_cfg.low_latency {
+        let has_ntsync = Path::new("/dev/ntsync").exists();
+        let has_nvidia = Path::new("/dev/nvidiactl").exists();
+        for (k, v) in build_low_latency_env(
+            mode == LaunchModePref::ProtonDirect,
+            has_ntsync,
+            has_nvidia,
+        ) {
+            cmd.env(k, v);
         }
     }
+
+    apply_custom_env(&mut cmd, &game_cfg.custom_env);
 
     let child = cmd
         .spawn()
@@ -789,5 +829,25 @@ mod tests {
             b"SteamAppId=632360\0",
             b"/home/u/.local/share/Steam/ubuntu12_32/steam\0"
         ));
+    }
+
+    #[test]
+    fn low_latency_env_guards_ntsync_and_nvidia_cleanly() {
+        // AMD + older kernel without /dev/ntsync -> zero NVIDIA/NTSYNC vars leaked
+        let amd_old = build_low_latency_env(true, false, false);
+        assert!(amd_old.iter().any(|(k, _)| *k == "DXVK_CONFIG"));
+        assert!(amd_old.iter().any(|(k, v)| *k == "__GL_MaxFramesAllowed" && *v == "1"));
+        assert!(!amd_old.iter().any(|(k, _)| *k == "PROTON_USE_NTSYNC"));
+        assert!(!amd_old.iter().any(|(k, _)| *k == "PROTON_ENABLE_NVAPI"));
+
+        // NVIDIA + kernel with /dev/ntsync -> enables NTSYNC + NVAPI/Reflex + 1-frame queue
+        let nv_new = build_low_latency_env(true, true, true);
+        assert!(nv_new.iter().any(|(k, v)| *k == "PROTON_USE_NTSYNC" && *v == "1"));
+        assert!(nv_new.iter().any(|(k, v)| *k == "PROTON_ENABLE_NVAPI" && *v == "1"));
+        assert!(nv_new.iter().any(|(k, v)| *k == "DXVK_ENABLE_NVAPI" && *v == "1"));
+
+        // Native Linux ELF -> no DXVK/Proton vars
+        let native = build_low_latency_env(false, true, true);
+        assert_eq!(native, vec![("__GL_MaxFramesAllowed", "1")]);
     }
 }

@@ -468,6 +468,7 @@ fn toggle_gamemode(dry_run: bool) {
                 "hl.config({\
                     animations = { enabled = false },\
                     decoration = {\
+                        screen_shader = '',\
                         shadow = { enabled = false },\
                         blur = { enabled = false },\
                         rounding = 0,\
@@ -505,7 +506,7 @@ fn toggle_gamemode(dry_run: bool) {
         set_user_powerprofilesctl("performance", false);
         set_user_nvidia_powermizer(1, false);
 
-        let mut body = format!("{cpu} Performance • Clocks GPU Travados • Soberano Bar OFF • Tearing ON");
+        let mut body = format!("{cpu} Performance • Clocks GPU Travados • Direct Scanout + Tearing ON");
         if !hw_ok {
             body.push_str(HELPER_HINT);
         }
@@ -831,6 +832,13 @@ mod tests {
             pick_governor_from(GovMode::Compute, "amd-pstate-epp", &govs).as_deref(),
             Some("performance")
         );
+    }
+
+    #[test]
+    fn dma_latency_pid_guard_rejects_init_and_invalid_pids() {
+        assert!(!hw::pid_is_soberano_power(0));
+        assert!(!hw::pid_is_soberano_power(1));
+        assert!(!hw::pid_is_soberano_power(-42));
     }
 
     #[test]

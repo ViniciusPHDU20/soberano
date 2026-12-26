@@ -17,7 +17,7 @@ hl.config({
         middle_click_paste = false,
         enable_swallow = false,
         swallow_regex = "(kitty|ghostty|[Kk]onsole|Alacritty|gnome-terminal|xfce[0-9]?-terminal)",
-        vrr = 0,
+        vrr = 2,
     },
     render = {
         direct_scanout = 2,

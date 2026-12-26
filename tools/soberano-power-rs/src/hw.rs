@@ -1,10 +1,21 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+const DMA_LATENCY_DEV: &str = "/dev/cpu_dma_latency";
+const DMA_LATENCY_PID_FILE: &str = "/run/soberano-dma-latency.pid";
 
 extern "C" {
     fn geteuid() -> u32;
-    fn sync();
+    fn fork() -> i32;
+    fn setsid() -> i32;
+    fn dup2(oldfd: i32, newfd: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+    fn _exit(status: i32) -> !;
 }
 
 fn is_root() -> bool {
@@ -464,11 +475,148 @@ fn run_hw_cmd(prog: &str, args: &[&str], dry_run: bool) {
         .status();
 }
 
+/// Returns true when any laptop battery is actively discharging (protects battery life).
+pub fn is_battery_discharging() -> bool {
+    let Ok(rd) = fs::read_dir("/sys/class/power_supply") else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        if !name.to_string_lossy().starts_with("BAT") {
+            continue;
+        }
+        let st = read_trimmed(&ent.path().join("status"));
+        if st.eq_ignore_ascii_case("Discharging") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Verifies that `pid` belongs to our own `soberano-power` executable before signaling.
+pub fn pid_is_soberano_power(pid: i32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let s = String::from_utf8_lossy(&raw);
+    s.contains("soberano-power")
+}
+
+fn any_gamemode_state_active() -> bool {
+    let Ok(rd) = fs::read_dir("/run/user") else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        if ent.path().join("hypr_gamemode.state").is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Releases any active `/dev/cpu_dma_latency` PM QoS holder safely (verifying PID cmdline).
+pub fn release_cpu_dma_latency(dry_run: bool) {
+    if dry_run {
+        eprintln!("  [dry] release /dev/cpu_dma_latency holder ({DMA_LATENCY_PID_FILE})");
+        return;
+    }
+    if let Ok(raw) = fs::read_to_string(DMA_LATENCY_PID_FILE) {
+        if let Ok(pid) = raw.trim().parse::<i32>() {
+            if pid_is_soberano_power(pid) {
+                // SAFETY: PID verified via /proc/<pid>/cmdline; SIGTERM requests graceful exit.
+                unsafe {
+                    kill(pid, 15);
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(DMA_LATENCY_PID_FILE);
+}
+
+/// Holds `/dev/cpu_dma_latency = 0` (blocks deep C-state wakeup jitter) strictly while
+/// GameMode is active on AC/desktop. Silently no-ops on VMs, discharging laptops, or kernels
+/// without `/dev/cpu_dma_latency`, and exits automatically when GameMode ends or battery discharges.
+pub fn acquire_cpu_dma_latency(dry_run: bool) {
+    if dry_run {
+        eprintln!("  [dry] hold /dev/cpu_dma_latency = 0 us while GameMode active (AC only)");
+        return;
+    }
+    if !Path::new(DMA_LATENCY_DEV).exists() || is_battery_discharging() {
+        return;
+    }
+    // Avoid spawning duplicate holder if one is already live
+    if let Ok(raw) = fs::read_to_string(DMA_LATENCY_PID_FILE) {
+        if let Ok(pid) = raw.trim().parse::<i32>() {
+            if pid_is_soberano_power(pid) {
+                return;
+            }
+        }
+    }
+    let Ok(mut dev) = OpenOptions::new().write(true).open(DMA_LATENCY_DEV) else {
+        return;
+    };
+    if dev.write_all(&0i32.to_ne_bytes()).is_err() {
+        return;
+    }
+
+    // SAFETY: `soberano-power-rs --apply-hw` is strictly single-threaded; child detaches stdio
+    // to /dev/null immediately so parent/sudo never blocks waiting on open pipe FDs.
+    let pid = unsafe { fork() };
+    if pid < 0 {
+        return;
+    }
+    if pid > 0 {
+        // Parent drops its copy of `dev` (child retains open FD keeping PM QoS active).
+        let _ = fs::write(DMA_LATENCY_PID_FILE, format!("{pid}\n"));
+        return;
+    }
+
+    // Detached child process: keeps `dev` open until GameMode ends, battery discharges, or SIGTERM.
+    unsafe {
+        setsid();
+    }
+    if let Ok(null_f) = OpenOptions::new().read(true).write(true).open("/dev/null") {
+        let fd = null_f.as_raw_fd();
+        unsafe {
+            dup2(fd, 0);
+            dup2(fd, 1);
+            dup2(fd, 2);
+        }
+    }
+    let my_pid = std::process::id().to_string();
+    let _ = fs::write(DMA_LATENCY_PID_FILE, format!("{my_pid}\n"));
+
+    // Grace period on startup for caller state file, then watch until GameMode ends or unplugged.
+    let mut checks = 0u32;
+    loop {
+        thread::sleep(Duration::from_secs(5));
+        checks = checks.saturating_add(1);
+        let pid_ok = fs::read_to_string(DMA_LATENCY_PID_FILE)
+            .map(|s| s.trim() == my_pid)
+            .unwrap_or(false);
+        if !pid_ok || is_battery_discharging() {
+            break;
+        }
+        if checks >= 2 && !any_gamemode_state_active() {
+            break;
+        }
+    }
+    drop(dev);
+    let _ = fs::remove_file(DMA_LATENCY_PID_FILE);
+    unsafe {
+        _exit(0);
+    }
+}
+
 /// Runs inside root helper (`--apply-hw <action>`) or dry-run preview.
 /// Never executes any shell or reads untrusted user paths.
 pub fn apply_hw_action(action: HwAction, dry_run: bool) {
     match action {
         HwAction::Eco => {
+            release_cpu_dma_latency(dry_run);
             set_boost(false, dry_run);
             set_cpu_tuning(GovMode::Eco, true, "power", dry_run);
             set_acpi_platform_profile("power-saver", dry_run);
@@ -476,6 +624,7 @@ pub fn apply_hw_action(action: HwAction, dry_run: bool) {
             set_amd_gpu("low", dry_run);
         }
         HwAction::Balanced => {
+            release_cpu_dma_latency(dry_run);
             set_boost(true, dry_run);
             set_cpu_tuning(GovMode::Balanced, false, "balance_performance", dry_run);
             set_acpi_platform_profile("balanced", dry_run);
@@ -486,6 +635,7 @@ pub fn apply_hw_action(action: HwAction, dry_run: bool) {
             set_sysctl("/proc/sys/vm/stat_interval", "1", dry_run);
         }
         HwAction::Compute => {
+            release_cpu_dma_latency(dry_run);
             set_boost(true, dry_run);
             set_cpu_tuning(GovMode::Compute, false, "performance", dry_run);
             set_acpi_platform_profile("performance", dry_run);
@@ -494,13 +644,7 @@ pub fn apply_hw_action(action: HwAction, dry_run: bool) {
             set_sysctl("/proc/sys/vm/swappiness", "10", dry_run);
         }
         HwAction::GameOn => {
-            if dry_run {
-                eprintln!("  [dry] sync() && echo 3 > /proc/sys/vm/drop_caches");
-            } else {
-                // SAFETY: POSIX sync() takes no arguments and cannot fail.
-                unsafe { sync() };
-                let _ = fs::write("/proc/sys/vm/drop_caches", "3\n");
-            }
+            // Preserve warm pagecache/shaders (never drop_caches=3 which causes frame-time stutter).
             set_sysctl("/proc/sys/vm/swappiness", "10", dry_run);
             set_sysctl("/proc/sys/vm/compaction_proactiveness", "0", dry_run);
             set_sysctl("/proc/sys/vm/stat_interval", "10", dry_run);
@@ -510,8 +654,10 @@ pub fn apply_hw_action(action: HwAction, dry_run: bool) {
             set_acpi_platform_profile("performance", dry_run);
             set_nvidia_gpu(action, dry_run);
             set_amd_gpu("high", dry_run);
+            acquire_cpu_dma_latency(dry_run);
         }
         HwAction::GameOffEco => {
+            release_cpu_dma_latency(dry_run);
             set_boost(false, dry_run);
             set_cpu_tuning(GovMode::Eco, true, "power", dry_run);
             set_acpi_platform_profile("power-saver", dry_run);
@@ -522,6 +668,7 @@ pub fn apply_hw_action(action: HwAction, dry_run: bool) {
             set_sysctl("/proc/sys/vm/stat_interval", "1", dry_run);
         }
         HwAction::GameOffBalanced => {
+            release_cpu_dma_latency(dry_run);
             set_boost(true, dry_run);
             set_cpu_tuning(GovMode::Balanced, false, "balance_performance", dry_run);
             set_acpi_platform_profile("balanced", dry_run);
@@ -550,7 +697,8 @@ pub fn set_user_powerprofilesctl(target: &str, dry_run: bool) -> bool {
 }
 
 pub fn set_user_nvidia_powermizer(mode: u8, dry_run: bool) {
-    if !nv_ok() {
+    // nvidia-settings NV-CONTROL only exists under X11; skip wasted fork under pure Wayland.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() || !nv_ok() {
         return;
     }
     let arg = format!("[gpu:0]/GPUPowerMizerMode={mode}");

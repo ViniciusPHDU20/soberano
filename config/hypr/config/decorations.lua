@@ -55,6 +55,7 @@ hl.config({
         border_size = d_border,
         extend_border_grab_area = 10,
         resize_on_border = true,
+        allow_tearing = true,
         col = {
             active_border = {
                 colors = { active1, active2 },
