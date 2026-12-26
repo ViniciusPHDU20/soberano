@@ -647,6 +647,7 @@ if [ ${#MISSING_LINKS[@]} -eq 0 ] && [ ${#DANGLING_LINKS[@]} -eq 0 ] && [ ${#CFG
     && [ -L "$HOME/.local/bin/soberano-shot" ] \
     && [ -L "$HOME/.local/bin/soberano-polkit" ] \
     && [ -L "$HOME/.local/bin/soberano-session" ] \
+    && [ -L "$HOME/.local/bin/soberano-steam-feature" ] \
     && [ -L "$HOME/.local/bin/soberano-cleanup-legacy" ]; then
     rec_ok "Symlinks bin & ~/.config" "Todos os links de binários, atalhos e configs centrais (hypr/wayle/matugen) válidos"
 else

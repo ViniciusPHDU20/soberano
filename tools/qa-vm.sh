@@ -1565,6 +1565,33 @@ else
     fail "Falha na validação S4 ponta-a-ponta na VM [${DISTRO_TARGET^^}]"
 fi
 
+# Verify Soberano Steam opt-in persistence (Option A) and Nehalem portability (`--scan` / `--help`)
+STEAM_QA_OUT=""
+if STEAM_QA_OUT=$(vm_bash '
+set -euo pipefail
+rm -f ~/.config/soberano/features.conf ~/.local/share/applications/soberano-steam.desktop ~/.local/bin/soberano-steam ~/.local/bin/soberano-steam-rs
+SOBERANO_NONINTERACTIVE=1 bash ~/dotfiles/scripts/soberano-steam-feature.sh prompt-once
+st_off="$(bash ~/dotfiles/scripts/soberano-steam-feature.sh status || true)"
+[ "$st_off" = "disabled" ]
+[ ! -e ~/.local/share/applications/soberano-steam.desktop ]
+SOBERANO_NONINTERACTIVE=1 bash ~/dotfiles/scripts/soberano-steam-feature.sh prompt-once
+st_off2="$(bash ~/dotfiles/scripts/soberano-steam-feature.sh status || true)"
+[ "$st_off2" = "disabled" ]
+bash ~/dotfiles/scripts/soberano-steam-feature.sh enable
+[ -f ~/.local/share/applications/soberano-steam.desktop ]
+[ -L ~/.local/bin/soberano-steam ]
+~/dotfiles/scripts/soberano-steam-rs --scan >/dev/null
+bash ~/dotfiles/scripts/soberano-steam-feature.sh disable
+[ ! -e ~/.local/share/applications/soberano-steam.desktop ]
+echo "STEAM_OPTIN_AND_SCAN_OK (off=$st_off repeat=$st_off2)"
+' 2>&1); then
+    printf "%s\n" "$STEAM_QA_OUT"
+    pass "Soberano Steam opt-in persistente (Opção A) e binário portável (--scan) validados na VM"
+else
+    printf "%s\n" "$STEAM_QA_OUT" >&2
+    fail "Falha na validação do Soberano Steam / opt-in na VM"
+fi
+
 step "Resumo Final do QA"
 printf "PASS: %d | FAIL: %d\n" "$PASS_CNT" "$FAIL_CNT"
 [ "$FAIL_CNT" -eq 0 ]

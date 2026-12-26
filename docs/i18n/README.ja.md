@@ -73,7 +73,7 @@
 
 > [!TIP]
 > **23 種類の内蔵バンドル ＋ 公式 GitHub ストア（`ViniciusPHDU20/soberano-themes` · `v3.2.1`）による SHA-256 検証済み 25 種のマルチエッジ設計 — Arch 公式フォント 48 種、専用ベクターカーソル 48 種（`Hyprcursor` + `Xcursor`）、使い回しゼロ。すべて実セッションのスクリーンショットです。**
-> **`Super + Ctrl + B`** または **`soberano-theme`** でネイティブ GTK4 スタジオ（**テーマ**、**バー · 26**、**メニュー · 8**［20 レイアウト＋11 質感］、**ロック · 23**［ログイン画面有効化対応］、**ストア · GitHub** の 5 タブ）を開き、壁紙・26 種のバーレイアウト・フォント・Matugen 配色・GLSL 300 es シェーダー・アニメーション・デュアルカーソル・SVG エンブレム・10 種の Opus DSP サウンドを Python 常駐なしで一括適用できます。
+> **`Super + Ctrl + B`** または **`soberano-theme`** でネイティブ GTK4 スタジオ（**テーマ**、**バー · 26**、**メニュー · 8**［20 レイアウト＋11 質感］、**ロック · 23**［ログイン画面有効化対応］、**ストア · GitHub** の 6 タブ）を開き、壁紙・26 種のバーレイアウト・フォント・Matugen 配色・GLSL 300 es シェーダー・アニメーション・デュアルカーソル・SVG エンブレム・10 種の Opus DSP サウンドを Python 常駐なしで一括適用できます。
 
 ### テーマ別インタラクティブサウンド
 
@@ -146,7 +146,7 @@
 
 | 機能 | 開き方 | 見どころ |
 | :--- | :--- | :--- |
-| **48 テーマ + 26 バー + 20 メニュー + ロック + ストア** | `Super + Ctrl + B` | 5 タブ Studio。**`Menu · 20`** でランチャー構造と質感を即時変更、**`Lock · 23`** で独立テーマ選択や `soberano-greeter` 有効化が可能 |
+| **48 テーマ + 26 バー + 20 メニュー + ロック + ストア** | `Super + Ctrl + B` | 6 タブ Studio。**`Menu · 20`** でランチャー構造と質感を即時変更、**`Lock · 23`** で独立テーマ選択や `soberano-greeter` 有効化が可能 |
 | **統合ランチャー（20 レイアウト＋11 質感）** | `Super + D` / `V` / `C` | Fuzzy 検索＋頻度順、`>` アクション、**視覚クリップボード**、**関数電卓**（`DEC`/`HEX`/`BIN`）、`--dmenu` — `fuzzel` + `gnome-calculator` を置換 |
 | **スクショ・Cairo 編集・11×11 スポイト** | `Print` / `Super + Shift + S` / `P` | 静止キャプチャ `zwlr-screencopy`、Cairo 編集、フローティングピン、`11×11` ルーペ — `grim`/`slurp`/`swappy`/`hyprpicker` を置換 |
 | **セッション・Polkit・Alt+Tab** | `Super + X` / `Alt + Tab` | S4/電源オーバーレイ（`soberano-session-rs`）、視覚 Alt+Tab（`soberano-switcher`）、`1.09 MB PSS` Polkit（`-95.7%` 削減） |
@@ -251,7 +251,9 @@ flowchart LR
   BootInstall --> Boot
 ```
 
-### バージョン履歴ハイライト（`v2.5.0` → `v2.1.4`）
+### バージョン履歴ハイライト（`v2.9.0` / `v2.9.1` → `v2.1.4`）
+- **`v2.9.0` / `v2.9.1` — Soberano Steam（`soberano-steam-rs`、0% CEF、129–159 MB PSS）：** Rust + GTK4製ネイティブLinux Steamクライアント。完全ストア（199k+タイトル、`mpv` HDトレーラー、ProtonDB、DLC）、`appinfo.vdf`即時オフライン読み込み＋CM WebSocket/Protobuf同期、16ワーカー並列CDN（`AES-256` + `pwrite64` + `SHA-1`）、Studio新タブ**`Steam · 8`**（6タブ構成）とライブ同期する**4レイアウト＋8種100% Matugen素材**、`steam_api`検出＋ヘッドレス監視（`--watch-bridge`）による自動`steam -shutdown`（待機0 MB）、`~/.config/soberano/features.conf`永続Opt-inを搭載。
+
 - **`v2.5.0`**: 純 Rust Wayland シェル **`soberano-bar-rs`**（`wl_shm` + Cairo + GIO D-Bus、**`0 GTK4`**・**`0 GPU FD`**・**`13.8–22.4 MB PSS`**）が `wayle-bin`（`173.8 MB PSS`・`23 GPU FD`）を置換。48 テーマ＆26 バープリセット完全互換、D-Bus 通知、サブメニュー付き SNI+DBusMenu トレイ、外側クリックでポップアップを閉じる 4 バイト `wp_viewporter` バックドロップ、テーマ切替 **`~328 ms`** を実現。`migrations/0009-wayle-to-soberano-bar.sh` で安全移行し、4 デーモンすべて `0 GPU FD`（ベースセッション **`149.8 MB PSS`**・**`-49.4%`**）。
 - **`v2.3.2`**：`soberano-lock-rs` に **60 FPS GPU ライブ設計 23 種**（12 層 WGSL・3D パララックス＋`wl_pointer` スポットライト・32-tap Vogel ブラー・**Wallpaper Engine** 自動動画/フレーム連動）、**23 テーマ専用 `.opus` DSP サウンド**（`lock`/`key`/`error`/`open`、`pw-play -P` 再生）、Studio の **`Lock · 23`** タブ（1:1 Cairo サムネイル＆`Sound: ON/OFF`）を搭載。
 - **`v2.3.1`**：オプトイン **Headless 自律モード**（`soberano-sysup-helper` ＋ワイルドカードなし `visudo` ＋ゲーム/バッテリー保護）、全 GTK4 パネルの inotify ライブ再読込、クリーン KVM VM での **Arch Linux（`24/24 PASS`）**・**CachyOS（`26/26 PASS`）** E2E 検証。

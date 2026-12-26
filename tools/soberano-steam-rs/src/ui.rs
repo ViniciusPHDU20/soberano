@@ -29,6 +29,7 @@ use gtk4::{
 use qrcode::QrCode;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,15 +81,52 @@ pub enum StartPage {
     Customize,
 }
 
+fn acquire_single_instance_lock() -> Option<std::fs::File> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = dir.join("soberano-steam.lock");
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .ok()?;
+    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        Some(f)
+    } else {
+        None
+    }
+}
+
 pub fn run_gui(
     start_page: StartPage,
     start_layout: Option<SteamLayoutMode>,
     start_material: Option<String>,
 ) -> glib::ExitCode {
+    let _instance_lock = match acquire_single_instance_lock() {
+        Some(f) => f,
+        None => {
+            let _ = std::process::Command::new("hyprctl")
+                .args(["dispatch", "focuswindow", "class:org.soberano.Steam"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            return glib::ExitCode::SUCCESS;
+        }
+    };
     let app = Application::builder()
         .application_id("org.soberano.Steam")
         .build();
-    app.connect_activate(move |a| build_ui(a, start_page, start_layout, start_material.clone()));
+    app.connect_activate(move |a| {
+        if let Some(existing) = a.active_window().or_else(|| a.windows().into_iter().next()) {
+            existing.present();
+            return;
+        }
+        build_ui(a, start_page, start_layout, start_material.clone());
+    });
     app.run_with_args(&["soberano-steam-rs"])
 }
 
@@ -3492,6 +3530,28 @@ fn build_ui(
                 }
             }
             glib::ControlFlow::Continue
+        });
+    }
+
+    // Hand off Steam bridge auto-shutdown to a tiny (~1.5 MB, 0 GTK) detached watcher if the
+    // user closes Soberano Steam while a SteamSilentBridge game is still running.
+    {
+        let run_close = Rc::clone(&running_game);
+        win.connect_close_request(move |_| {
+            if let Some(ref rg) = *run_close.borrow() {
+                if rg.mode == LaunchModePref::SteamSilentBridge
+                    && rg.started_steam_ourselves
+                    && rg.auto_shutdown_steam
+                    && !rg.steam_shutdown_triggered
+                {
+                    let _ = runner::spawn_detached_bridge_watcher(
+                        rg.app_id,
+                        rg.exe_basename.as_deref(),
+                        rg.bridge_game_seen,
+                    );
+                }
+            }
+            glib::Propagation::Proceed
         });
     }
 

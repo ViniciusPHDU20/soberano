@@ -15,7 +15,7 @@
   <img src="../../assets/screenshots/soberano-desktop.webp" alt="Soberano 桌面：Hyprland、soberano-bar-rs 状态栏与 Matugen" width="100%">
 </p>
 
-专为 **Arch Linux** 与 **CachyOS** 打造的**独立自研 Rust Wayland 桌面生态**，基于 **Hyprland（原生 Lua）**、**Soberano Native Shell（`soberano-bar-rs` — 零 GTK4、零 GPU FD）**、**Matugen（Material Design 3）**、**awww** 以及 **25 个原生 Soberano Rust 二进制 + 1 个 `.so` 垫片**（25 个 crates，0% Python，运行时零 `jq`）。如今 Soberano 已为几乎每一层桌面组件提供自研工具 —— 取代 **12+ 第三方软件包**（`wayle-bin`、`fuzzel`、`gnome-calculator`、`grim`、`slurp`、`swappy`、`hyprpicker`、`hyprpolkitagent`、`hyprlock`、`pavucontrol`、`sddm`、`quickshell`）并带来经实测验证的资源下降（Polkit 内存 **`-95.7%`**、HUD PSS **`-73%`**、18 个按需工具空闲 **`0 MB`**）。
+专为 **Arch Linux** 与 **CachyOS** 打造的**独立自研 Rust Wayland 桌面生态**，基于 **Hyprland（原生 Lua）**、**Soberano Native Shell（`soberano-bar-rs` — 零 GTK4、零 GPU FD）**、**Matugen（Material Design 3）**、**awww** 以及 **26 个原生 Soberano Rust 二进制 + 1 个 `.so` 垫片**（26 个 crates，0% Python，运行时零 `jq`）。如今 Soberano 已为几乎每一层桌面组件提供自研工具 —— 取代 **12+ 第三方软件包**（`wayle-bin`、`fuzzel`、`gnome-calculator`、`grim`、`slurp`、`swappy`、`hyprpicker`、`hyprpolkitagent`、`hyprlock`、`pavucontrol`、`sddm`、`quickshell`）并带来经实测验证的资源下降（Polkit 内存 **`-95.7%`**、HUD PSS **`-73%`**、18 个按需工具空闲 **`0 MB`**）。
 
 ---
 
@@ -172,7 +172,7 @@
 
 ## 为何选择 Rust 而非 Electron 或 JavaScript
 
-基于 JS/GJS/Electron、Qt/QML 或重型 GTK4 GPU 状态栏的桌面外壳需要全天候运行完整运行时。在 Soberano 中，整个状态栏/壳层（`soberano-bar-rs`）及本仓库全部 **25 个 Rust crates**（**25 个原生二进制** + `soberano-theme-style` 库 + `libsoberano_lwe_mouse.so` 125 Hz / `eglSwapInterval(0)` 垫片，详见 [`tools/README.md`](../../tools/README.md)）均直接与 Wayland、Hyprland、PipeWire、D-Bus、`/sys` 和 `/proc` 通信，将 6 进程基础会话内存从 **`296.3 MB` 降至 `149.8 MB PSS`（`-49.4%`）**（4 个 Soberano 守护进程合计 `25.4 MB PSS`、`0 GPU FD`），**18 个按需工具空闲保持 `0.0 MB`**。
+基于 JS/GJS/Electron、Qt/QML 或重型 GTK4 GPU 状态栏的桌面外壳需要全天候运行完整运行时。在 Soberano 中，整个状态栏/壳层（`soberano-bar-rs`）及本仓库全部 **26 个 Rust crates**（**26 个原生二进制** + `soberano-theme-style` 库 + `libsoberano_lwe_mouse.so` 125 Hz / `eglSwapInterval(0)` 垫片，详见 [`tools/README.md`](../../tools/README.md)）均直接与 Wayland、Hyprland、PipeWire、D-Bus、`/sys` 和 `/proc` 通信，将 6 进程基础会话内存从 **`296.3 MB` 降至 `149.8 MB PSS`（`-49.4%`）**（4 个 Soberano 守护进程合计 `25.4 MB PSS`、`0 GPU FD`），**18 个按需工具空闲保持 `0.0 MB`**。
 
 上游 `wayle-bin`（Rust/GTK4，`173.8 MB PSS`、`23 GPU FD`）已由自研纯 Rust Wayland 壳层（`tools/soberano-bar-rs`）取代，基于 `smithay-client-toolkit` + `wl_shm` + Cairo + PangoCairo + `librsvg-2` + `gio` D-Bus：
 - **零 GTK4、零 GPU FD**：彻底消除常驻 Vulkan/EGL/GL 上下文（`23 → 0 GPU FD`），将状态栏内存降低 **`-87.1%`（活跃）/ `-92.1%`（空闲）**（`173.8 MB → 13.8–22.4 MB PSS`），并具备 `SlotPool` 自动收缩与 `malloc_trim(0)`。
@@ -251,7 +251,9 @@ flowchart LR
   BootInstall --> Boot
 ```
 
-### 版本演进亮点（`v2.5.0` → `v2.1.4`）
+### 版本演进亮点（`v2.9.0` / `v2.9.1` → `v2.1.4`）
+- **`v2.9.0` / `v2.9.1` — Soberano Steam（`soberano-steam-rs`，0% CEF，129–159 MB PSS）：** Rust + GTK4 原生 Linux Steam 客户端，内置完整商店（199k+ 游戏、`mpv` 硬解高清预告片、ProtonDB、DLC）、`appinfo.vdf` 瞬时离线库与 CM WebSocket/Protobuf 同步、16 线程并行 CDN 下载器（`AES-256` + `pwrite64` + `SHA-1`）、与 Studio 新增 **`Steam · 8`** 标签（6 标签）实时热重载的 **4 种布局 + 8 种 100% Matugen 材质**、带 `steam_api` 检测与无头守护（`--watch-bridge`）的按需 Steam 自动关闭（空闲 0 MB）以及 `~/.config/soberano/features.conf` 一次性持久化开关。
+
 - **`v2.5.0`**: 自研纯 Rust Wayland 壳层 **`soberano-bar-rs`**（`wl_shm` + Cairo + GIO D-Bus，**`0 GTK4`**、**`0 GPU FD`**、**`13.8–22.4 MB PSS`**）取代 `wayle-bin`（`173.8 MB PSS`、`23 GPU FD`），完整兼容 48 套主题与 26 种状态栏预设，内置 D-Bus 通知、带子菜单的 SNI+DBusMenu 托盘、4 字节 `wp_viewporter` 点击外部关闭弹窗背景层，主题切换 **`~328 ms`**；`migrations/0009-wayle-to-soberano-bar.sh` 实现安全迁移，4 个 Soberano 守护进程均 `0 GPU FD`（基础会话 **`149.8 MB PSS`**、**`-49.4%`**）。
 - **`v2.3.2`**：`soberano-lock-rs` 升级为 **23 套 60 FPS GPU 实时锁屏架构**（12 层 WGSL、3D 视差 + `wl_pointer` 光标光效、32-tap Vogel 模糊、自动播放 **Wallpaper Engine** 视频或 3D/Web 帧）、**23 套专属 `.opus` DSP 音效**（`lock`/`key`/`error`/`open`，经 `pw-play -P` 播放）以及 Studio 新增 **`锁屏 · 23`** 标签页（23 个 1:1 Cairo 缩略图与独立 `Sound: ON/OFF` 开关）。
 - **`v2.3.1`**：可选 **Headless 自主模式**（`soberano-sysup-helper` + 无通配符 `visudo` + 游戏/电池保护）、全套 GTK4 面板 inotify 实时热更新，并通过纯净 **Arch Linux（`24/24 PASS`）** 与 **CachyOS（`26/26 PASS`）** KVM 虚拟机端到端验证。
@@ -371,7 +373,7 @@ soberano-doctor --json               # 结构化 JSON 输出（零外部依赖�
 soberano-doctor --quiet              # 精简模式：仅显示 WARN/FAIL 与待执行的 sudo 操作
 ```
 
-- **二进制与滚动 ABI (`ldd`)**：在本地 CPU 探测全部 25 个 Rust 二进制，捕获滚动更新后缺失的 `.so`，校验 `libsoberano_lwe_mouse.so`、`soberano-lock-rs --check` 与 `soberano-bar-rs --check`。
+- **二进制与滚动 ABI (`ldd`)**：在本地 CPU 探测全部 26 个 Rust 二进制，捕获滚动更新后缺失的 `.so`，校验 `libsoberano_lwe_mouse.so`、`soberano-lock-rs --check` 与 `soberano-bar-rs --check`。
 - **实时 Wayland 会话**：检查 `hyprctl configerrors`、`#version 300 es` 着色器、`soberano-bar-rs`（`0 GPU FD`）、`awww-daemon`（`<defunct>` 僵尸检测）、`soberano-soundd-rs`、`soberano-audiod` IPC 与降级保护、`soberano-polkit.service`、录屏门户、失效的 systemd 符号链接及 Cairo HUD `0 GPU FDs`。
 - **系统卫生、预检与 root 助手**：按 MiB 检查 `/`、`$HOME` 与独立 `/boot`/`/efi` 空间，检查残留 `pacman`/Git 锁、密钥环（`pubring.kbx`）、`pacman -Dk`、缓存体积、关键 `.pacnew`、运行内核与模块/initramfs 一致性、`cmp -s` 过期 root 副本、自主更新 `error`/`deferred_*` 状态、S4 休眠就绪状态与 12 个可安全移除的旧包。
 
@@ -385,8 +387,8 @@ soberano/
 ├── bench/run.sh            # 本地可复现基准测试（PSS/RSS/Private + IPC 延迟）
 ├── config/                 # hypr (Lua)、wayle、matugen、fuzzel、kitty、btop、systemd、fish
 ├── docs/i18n/              # 8 种语言 README 本地化文档
-├── scripts/                # 25 个原生 Rust 二进制、125 Hz LWE 垫片、soberano-setup-greeter.sh 与脚本
-├── tools/                  # 25 个 Rust crates（25 二进制 + lib + cdylib，0% Python）+ tools/README.md
+├── scripts/                # 26 个原生 Rust 二进制、125 Hz LWE 垫片、soberano-setup-greeter.sh 与脚本
+├── tools/                  # 26 个 Rust crates（25 二进制 + lib + cdylib，0% Python）+ tools/README.md
 ├── migrations/             # 版本化幂等迁移脚本（0001–0010）
 ├── sounds/themes/          # 23 套主题 × 10+ 音效（.opus 48 kHz 单声道 loudnorm）
 ├── wallpapers/             # 精选动态配色壁纸库（.webp）

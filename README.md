@@ -15,7 +15,7 @@
   <img src="assets/screenshots/soberano-desktop.webp" alt="Soberano Desktop: Hyprland, soberano-bar-rs bar, and Matugen" width="100%">
 </p>
 
-A lean, self-contained **Wayland desktop ecosystem in Rust** for **Arch Linux** and **CachyOS**, built on **Hyprland (Native Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FDs)**, **Matugen (Material Design 3)**, **awww**, and **25 native Soberano Rust binaries + 1 `.so` shim** (25 crates, 0% Python, 0 runtime `jq`). Today Soberano provides its own native Rust binary for every desktop layer — retiring **12+ third-party packages** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) with proven consumption reductions (`-87%` to `-92%` Shell PSS with `0 GPU FDs`, `-49.4%` total session RAM, `-95.7%` Polkit RAM, `-73%` HUD PSS, `0 MB` idle across 18 on-demand tools).
+A lean, self-contained **Wayland desktop ecosystem in Rust** for **Arch Linux** and **CachyOS**, built on **Hyprland (Native Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FDs)**, **Matugen (Material Design 3)**, **awww**, and **26 native Soberano Rust binaries (25 core + optional Soberano Steam) + 1 `.so` shim** (0% Python, 0 runtime `jq`). Today Soberano provides its own native Rust binary for every desktop layer — retiring **12+ third-party packages** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) with proven consumption reductions (`-87%` to `-92%` Shell PSS with `0 GPU FDs`, `-49.4%` total session RAM, `-95.7%` Polkit RAM, `-73%` HUD PSS, `0 MB` idle across 19 on-demand tools).
 
 ---
 
@@ -71,9 +71,13 @@ A lean, self-contained **Wayland desktop ecosystem in Rust** for **Arch Linux** 
 | :---: | :---: |
 | <img src="assets/screenshots/tema-biolum-reef.webp" width="100%"> | <img src="assets/screenshots/ferramenta-temas.webp" width="100%"> |
 
+| Soberano Steam (`0% CEF` · Cyber HUD) | Soberano Steam (Showcase · Deck OLED) |
+| :---: | :---: |
+| <img src="assets/screenshots/ferramenta-steam.webp" width="100%"> | <img src="assets/screenshots/steam-deck-oled.webp" width="100%"> |
+
 > [!TIP]
 > **23 built-in bundles + official GitHub Store (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) with 25 on-demand multi-edge architectures verified by SHA-256 — 48 distinct official Arch fonts, 48 exclusive vector cursor packs (`Hyprcursor` + `Xcursor`), and zero recycled assets; every screenshot comes from a live session with no mockups.**
-> Switch with **`Super + Ctrl + B`** or **`soberano-theme`** in the terminal (native GTK4 studio `soberano-theme-rs`, **5 tabs**: **Themes**, **Bars · 26**, **Menu · 20** for the 20 launcher layouts & 11 materials, **Lock · 23** with **Enable at Login**, and **Store · GitHub**). Each theme applies its wallpaper, bar geometry (26 presets + custom borders), dedicated typography synced across bar/GTK4/Launcher/HUD/Kitty, dashboard and Matugen scheme, adaptive GLSL 300 es shaders, animation curve, vector cursor (`Hyprcursor` + `Xcursor`), SVG emblem, and a 10-sound DSP Opus pack — all at once, with zero resident Python.
+> Switch with **`Super + Ctrl + B`** or **`soberano-theme`** in the terminal (native GTK4 studio `soberano-theme-rs`, **6 tabs**: **Themes**, **Bars · 26**, **Menu · 20** for the 20 launcher layouts & 11 materials, **Lock · 23** with **Enable at Login**, **Steam · 8** with 1-click menu opt-in, and **Store · GitHub**). Each theme applies its wallpaper, bar geometry (26 presets + custom borders), dedicated typography synced across bar/GTK4/Launcher/HUD/Kitty, dashboard and Matugen scheme, adaptive GLSL 300 es shaders, animation curve, vector cursor (`Hyprcursor` + `Xcursor`), SVG emblem, and a 10-sound DSP Opus pack — all at once, with zero resident Python.
 
 ### Interactive Sound per Theme
 
@@ -244,12 +248,13 @@ Measured live via `/proc/<pid>/smaps_rollup` on `AMD Ryzen 9 9950X`, `RTX 3060 T
 | **PipeWire Audio** | `soberano-audiod` + `soberano-audiod-rs` | `2.6 MB PSS` headless control plane + themed virtual channels/mics GUI (retires `pavucontrol`) |
 | **Color & Wallpapers** | `matugen` + `awww` + `wallpaper-picker-rs` | Real-time Material Design 3 palette + static/Steam Workshop QR/LWE `165 fps` engine |
 | **Updates & Migration** | `soberano-sysup-rs` + `soberano-setup-greeter.sh` | Unified update/autonomous hub + safe DM/lockscreen migration with automatic rollback |
+| **Native Steam Client** | `soberano-steam-rs` *(optional opt-in)* | Native Rust + GTK4 Steam client (`0% CEF`, `129–159 MB PSS` vs `~800 MB`), full Store, 16-worker parallel CDN, 4 layouts + 8 Matugen materials, on-demand Steam bridge auto-shutdown |
 
 ---
 
 ## Project Flow (Self-Contained Rust Ecosystem)
 
-Only **6 base processes** stay resident throughout the session (`Hyprland`, `soberano-bar-rs`, `awww-daemon`, `soberano-soundd-rs`, `soberano-audiod`, and `soberano-polkitd` — **`149.8 MB PSS` total**, down **`-49.4%`** from `v2.4.5`, with all 4 Soberano daemons running at **`0 GPU FDs`**). All **18 interactive tools** launch on demand as native Rust binaries and return 100% of their RAM (`0.0 MB` idle) on exit:
+Only **6 base processes** stay resident throughout the session (`Hyprland`, `soberano-bar-rs`, `awww-daemon`, `soberano-soundd-rs`, `soberano-audiod`, and `soberano-polkitd` — **`149.8 MB PSS` total**, down **`-49.4%`** from `v2.4.5`, with all 4 Soberano daemons running at **`0 GPU FDs`**). All **19 interactive tools** launch on demand as native Rust binaries and return 100% of their RAM (`0.0 MB` idle) on exit:
 
 ```mermaid
 flowchart LR
@@ -261,16 +266,16 @@ flowchart LR
     Hypr --> Polkit["soberano-polkitd (GIO D-Bus · 0.4-1.09 MB PSS)"]
   end
 
-  subgraph T["02 - Themes, 13-Layout Menu, Live Wallpaper & Shaders"]
-    Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["soberano-bar-rs, Launcher, Kitty, Btop, GTK, Cursors"]
-    Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 20 Menus, 23 Locks, 25 Store)"] --> Matugen
+  subgraph T["02 - Themes, 20-Layout Menu, Steam · 8, Live Wallpaper & Shaders"]
+    Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["soberano-bar-rs, Launcher, Steam, Kitty, Btop, GTK, Cursors"]
+    Theme["soberano-theme-rs (6 Tabs: 23 Themes, 26 Bars, 20 Menus, 23 Locks, 8 Steam, 25 Store)"] --> Matugen
     Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (adaptive Matugen Cairo -73% PSS)"]
     WP["wallpaper-picker-rs (awww + Steam Workshop QR + LWE 165 fps)"] --> Overlay["v3-hardlink Overlay + PKGV + 125 Hz Shim + EGL(0)"]
     WP --> Matugen
   end
 
-  subgraph O["03 - 18 On-Demand Rust Tools (0.0 MB Idle)"]
-    Ondemand["launcher-rs, shot-rs, session-rs, polkit-rs, lock-rs, audiod-rs, sysup-rs, overview/switcher, keybinds, hardware, dashboard, display"] --> Release["Live inotify theme hot-reload & 0 MB on close"]
+  subgraph O["03 - 19 On-Demand Rust Tools (0.0 MB Idle)"]
+    Ondemand["launcher-rs, shot-rs, session-rs, polkit-rs, lock-rs, audiod-rs, sysup-rs, steam-rs, overview/switcher, keybinds, hardware, dashboard, display"] --> Release["Live inotify theme hot-reload & 0 MB on close"]
     Power["soberano-power-rs (--gamemode, --eco, --hibernate, --kill-active)"] --> Root["soberano-power-helper (root:root, 6 literal actions)"]
   end
 
@@ -283,6 +288,12 @@ flowchart LR
   Hypr -->|Super + D / P / X / A / K / G / L / Alt+O / Alt+U| O
   BootInstall --> Boot
 ```
+
+- **`v2.9.0` / `v2.9.1` Highlights — Soberano Steam (`soberano-steam-rs`, 0% CEF), Full Native Store, 16-Worker CDN, 8 Matugen Materials & Zero-Annoyance Opt-In**:
+  - **Native Rust + GTK4 Steam Client (`0% Chromium/CEF`, `129–159 MB PSS` vs `~800 MB` official Steam)**: full Steam Store explorer (`199k+` games, BRL pricing, filters, 430 tags, 20-screenshot lightbox, hardware-accelerated HD trailers via `mpv`/`gst-play-1.0`, Steam Reviews, live ProtonDB, live player counts, editions, clickable DLCs, requirements, news and global achievements).
+  - **Instant Offline Library + Live Steam CM + 16-Worker Parallel CDN**: reads binary `appinfo.vdf` / `packageinfo.vdf` / `localconfig.vdf` / `librarycache/*.json` in `~36 ms` CPU for all installed & owned games, syncs via Steam CM WebSocket/Protobuf (QR Code auth, Steam Family Sharing, live friends/chat, Steam Cloud), and downloads depots across 16 parallel workers (`AES-256`, `Zstd`/`LZMA`, `pwrite64`, `SHA-1` resume).
+  - **4 Layouts + 8 100%-Matugen Materials + Studio `Steam · 8` Tab**: live hot-reload across `Classic`, `Showcase`, `Compact`, `Shelf` and 8 zero-hex materials (`auto`, `deck-oled`, `prism-glass`, `cyber-hud`, `carbon-forge`, `editorial-paper`, `phosphor-crt`, `matte-studio`), single-window focus guard, custom collections & custom hero/cover art.
+  - **On-Demand Silent Steam Bridge Auto-Shutdown (`--watch-bridge`) & Smart Opt-In (`features.conf`)**: automatically detects `steam_api64.dll`/`libsteam_api.so`, launches silent Steam only when required, monitors `/proc` (even if you close the Soberano Steam window mid-game via a `~1.5 MB` zero-GTK watcher) and runs `steam -shutdown` cleanly when your game exits (`0 MB` idle). Managed by `soberano-steam-feature.sh` (`SOBERANO_STEAM=enabled|disabled` in `~/.config/soberano/features.conf`): asks/decides **once** and never bothers users who opt out, with 1-click toggle anytime in Soberano Studio (`Steam · 8`).
 
 - **`v2.5.0` Highlights — Native Rust Wayland Shell (`soberano-bar-rs`) Retiring `wayle-bin` (`-49.4%` Total Session RAM, `0 GPU FDs`, `328 ms` Theme Switch)**:
   - **Zero-GTK4 Pure-Rust Shell (`tools/soberano-bar-rs`)**: replaces `wayle-bin` (`173.8 MB PSS`, `23 GPU FDs`) with a native `smithay-client-toolkit` + `wl_shm` + Cairo + PangoCairo + `librsvg-2` + GIO D-Bus shell running at **`13.8 MB` idle / `22.4 MB` active PSS (`-87.1%` to `-92.1%` RAM)** and **`0 GPU FDs`**, cutting total 6-process base session RAM from `296.3 MB` down to **`149.8 MB PSS` (`-49.4%`)**.

@@ -288,6 +288,68 @@ pub fn find_running_game_pid(app_id: u32, exe_basename: Option<&str>) -> Option<
     None
 }
 
+/// Pure helper checking whether a process's `/proc/<pid>/environ` indicates ANY running Steam game.
+pub fn has_any_steam_game_env(environ: &[u8], cmdline: &[u8]) -> bool {
+    if cmdline.is_empty() {
+        return false;
+    }
+    let cmd_lossy = String::from_utf8_lossy(cmdline).to_ascii_lowercase();
+    if cmd_lossy.contains("soberano-steam")
+        || cmd_lossy.contains("steam://")
+        || cmd_lossy.contains("/ubuntu12_32/steam")
+        || cmd_lossy.contains("steamwebhelper")
+        || cmd_lossy.contains("crashhandler")
+    {
+        return false;
+    }
+    for kv in environ.split(|&b| b == 0) {
+        if let Some(val) = kv
+            .strip_prefix(b"SteamAppId=")
+            .or_else(|| kv.strip_prefix(b"SteamGameId="))
+        {
+            if let Ok(s) = std::str::from_utf8(val) {
+                if s.trim().parse::<u64>().map(|n| n > 0).unwrap_or(false) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if any Steam game process is currently active on the machine.
+pub fn is_any_steam_game_running() -> bool {
+    let my_pid = std::process::id();
+    let Ok(rd) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        let Ok(pid) = ent.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid == my_pid {
+            continue;
+        }
+        let pdir = ent.path();
+        let Ok(cmdline) = fs::read(pdir.join("cmdline")) else {
+            continue;
+        };
+        if cmdline.is_empty() {
+            continue;
+        }
+        if let Ok(st) = fs::read_to_string(pdir.join("status")) {
+            if st.lines().any(|l| l.starts_with("State:") && l.contains("\tZ")) {
+                continue;
+            }
+        }
+        let environ = fs::read(pdir.join("environ")).unwrap_or_default();
+        if has_any_steam_game_env(&environ, &cmdline) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Cleanly asks Valve's background Steam client to exit (`steam -shutdown`) so RAM returns to 0 MB.
 pub fn shutdown_silent_steam() -> bool {
     if !is_official_steam_running() {
@@ -300,6 +362,66 @@ pub fn shutdown_silent_steam() -> bool {
         .stderr(Stdio::null())
         .spawn()
         .is_ok()
+}
+
+/// Spawns a tiny detached zero-GTK supervisor (`soberano-steam-rs --watch-bridge ...`) that
+/// stays alive (~1.5 MB PSS) even if the user closes the Soberano Steam GUI mid-game, and
+/// calls `steam -shutdown` once the game exits (unless another Steam game is still active).
+pub fn spawn_detached_bridge_watcher(
+    app_id: u32,
+    exe_basename: Option<&str>,
+    already_seen: bool,
+) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let mut cmd = Command::new(exe);
+    cmd.arg("--watch-bridge").arg(app_id.to_string());
+    if already_seen {
+        cmd.arg("--seen");
+    }
+    if let Some(name) = exe_basename {
+        if !name.is_empty() {
+            cmd.arg("--exe").arg(name);
+        }
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn().is_ok()
+}
+
+/// Headless `/proc` monitor loop invoked by `soberano-steam-rs --watch-bridge <appid>`.
+/// Never initializes GTK4/Wayland/Tokio (~1.5 MB PSS) and exits automatically after cleanup.
+pub fn run_headless_bridge_watcher(
+    app_id: u32,
+    exe_basename: Option<&str>,
+    initially_seen: bool,
+) {
+    let started = Instant::now();
+    let mut seen = initially_seen;
+    let mut missed: u8 = 0;
+
+    loop {
+        if find_running_game_pid(app_id, exe_basename).is_some() {
+            seen = true;
+            missed = 0;
+        } else if seen {
+            missed = missed.saturating_add(1);
+            if missed >= 2 {
+                if !is_any_steam_game_running() {
+                    let _ = shutdown_silent_steam();
+                }
+                return;
+            }
+        } else {
+            let elapsed = started.elapsed().as_secs();
+            if (elapsed >= 10 && !is_official_steam_running()) || elapsed >= 90 {
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
 }
 
 #[allow(dead_code)]
@@ -329,6 +451,9 @@ impl RunningGame {
             && !self.steam_shutdown_triggered
         {
             self.steam_shutdown_triggered = true;
+            if is_any_steam_game_running() {
+                return false;
+            }
             return shutdown_silent_steam();
         }
         false
@@ -648,5 +773,21 @@ mod tests {
         // Never match the transient `steam steam://rungameid/...` launcher invocation
         let cmd_steam = b"/usr/bin/steam\0-silent\0steam://rungameid/3241660\0";
         assert!(!matches_game_process(3241660, Some("repo.exe"), env, cmd_steam));
+    }
+
+    #[test]
+    fn detects_any_active_steam_game_env_and_ignores_client_or_zero() {
+        assert!(has_any_steam_game_env(
+            b"HOME=/home/u\0SteamAppId=632360\0",
+            b"Z:\\games\\Risk of Rain 2.exe\0"
+        ));
+        assert!(!has_any_steam_game_env(
+            b"SteamAppId=0\0",
+            b"/usr/bin/game\0"
+        ));
+        assert!(!has_any_steam_game_env(
+            b"SteamAppId=632360\0",
+            b"/home/u/.local/share/Steam/ubuntu12_32/steam\0"
+        ));
     }
 }

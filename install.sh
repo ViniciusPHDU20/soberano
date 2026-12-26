@@ -7,7 +7,7 @@
 # ==============================================================================
 set -euo pipefail
 
-BACKTITLE="Soberano v2.4 — Ecossistema Desktop Wayland em Rust (Arch Linux & CachyOS)"
+BACKTITLE="Soberano v2.9 — Ecossistema Desktop Wayland em Rust (Arch Linux & CachyOS)"
 
 # Colors for CLI fallback
 C_RESET="\033[0m"
@@ -66,11 +66,11 @@ for arg in "$@"; do
             cat <<EOF
 Soberano — Desktop Wayland em Rust (Installer)
 Usage: ./install.sh [OPTIONS]
-  --minimal                 Perfil enxuto (núcleo Hyprland + Wayle + 24 ferramentas Rust)
+  --minimal                 Perfil enxuto (núcleo Hyprland + soberano-bar-rs + 25 ferramentas Rust)
   --full                    Perfil completo (padrão)
-  --binary                  Pré-compilado rápido (pacotes repo/AUR + 24 tools Rust portáteis)
-  --partial, --hybrid       Parcial / Híbrido (pacotes binários + compila as 24 tools Rust na CPU)
-  --source                  Compilação máxima (núcleo ABS/PKGBUILD, AUR e 24 tools Rust na CPU)
+  --binary                  Pré-compilado rápido (pacotes repo/AUR + suíte Rust portátil)
+  --partial, --hybrid       Parcial / Híbrido (pacotes binários + compila suíte Rust na CPU)
+  --source                  Compilação máxima (núcleo ABS/PKGBUILD, AUR e suíte Rust na CPU)
   --live / --no-live        Ativar ou desativar Wallpaper Engine
   --with-soberano-steam     Ativar cliente nativo Soberano Steam (opcional, 0% CEF)
   --no-soberano-steam       Não ativar Soberano Steam no menu (salvo em features.conf)
@@ -125,14 +125,14 @@ done
 
 build_mode_label() {
     case "${1:-binary}" in
-        source)  echo "Compilação Máxima (ABS/Source + AUR + 24 tools Rust na CPU)" ;;
-        partial) echo "Parcial / Híbrido (pacotes binários + 24 tools Rust na CPU)" ;;
-        *)       echo "Pré-compilado (pacotes repo/AUR + 24 tools Rust portáteis)" ;;
+        source)  echo "Compilação Máxima (ABS/Source + AUR + suíte Rust na CPU)" ;;
+        partial) echo "Parcial / Híbrido (pacotes binários + suíte Rust na CPU)" ;;
+        *)       echo "Pré-compilado (pacotes repo/AUR + suíte Rust portátil)" ;;
     esac
 }
 
 if [ "$DRY_RUN" = true ]; then
-    BACKTITLE="Soberano v2.4 — Modo de Simulação / Teste (Dry-Run)"
+    BACKTITLE="Soberano v2.9 — Modo de Simulação / Teste (Dry-Run)"
     info "${C_YELLOW}MODO DE SIMULAÇÃO ATIVO (--dry-run): Nenhum pacote ou arquivo será alterado.${C_RESET}"
 else
     # Ensure sudo credentials
@@ -471,10 +471,10 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
             --radiolist \
 "Escolha o perfil e como instalar/atualizar a suíte Rust para $CPU_ARCH (-j$SAFE_JOBS):\n(Define o padrão das futuras atualizações — alterável depois em Super + Alt + U)" \
             18 82 5 \
-            "FULL_BIN"     "Completo + Pré-compilado  (Rápido • repo/AUR + 24 tools Rust portáteis)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
-            "FULL_PARTIAL" "Completo + Híbrido Rust   (Repo rápido + compila 24 tools Rust na CPU)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "partial" ] && echo "on" || echo "off")" \
-            "FULL_SRC"     "Completo + Compilação Máx (Compila núcleo Arch/AUR + 24 tools Rust na CPU)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "source" ] && echo "on" || echo "off")" \
-            "MINIMAL_BIN"  "Minimal + Pré-compilado   (~500MB menor • Hyprland + Wayle + 24 tools Rust)" "$([ "$INSTALL_PROFILE" = "minimal" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
+            "FULL_BIN"     "Completo + Pré-compilado  (Rápido • repo/AUR + suíte Rust portátil)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
+            "FULL_PARTIAL" "Completo + Híbrido Rust   (Repo rápido + compila suíte Rust na CPU)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "partial" ] && echo "on" || echo "off")" \
+            "FULL_SRC"     "Completo + Compilação Máx (Compila núcleo Arch/AUR + suíte Rust na CPU)" "$([ "$INSTALL_PROFILE" = "full" ] && [ "$BUILD_MODE" = "source" ] && echo "on" || echo "off")" \
+            "MINIMAL_BIN"  "Minimal + Pré-compilado   (~500MB menor • Hyprland + Bar + suíte Rust)" "$([ "$INSTALL_PROFILE" = "minimal" ] && [ "$BUILD_MODE" = "binary" ] && echo "on" || echo "off")" \
             "MINIMAL_SRC"  "Minimal + Compilado       (Enxuto ao extremo e compilado nativamente)" "$([ "$INSTALL_PROFILE" = "minimal" ] && [ "$BUILD_MODE" = "source" ] && echo "on" || echo "off")" \
             3>&1 1>&2 2>&3) || SYS_MODE="FULL_BIN"
 
@@ -1196,10 +1196,10 @@ fi
 # 10. Native Tool Suite Compilation (Rust + GTK4 Layer-Shell)
 if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
     if [ "$BUILD_MODE" = "source" ] || [ "$BUILD_MODE" = "partial" ]; then
-        info "Compilando as 24 ferramentas Rust otimizadas para o processador do cliente ($CPU_ARCH)..."
+        info "Compilando a suíte nativa Rust otimizada para o processador do cliente ($CPU_ARCH)..."
         bash "$DOTFILES_DIR/tools/build.sh" --force --clean || warn "Compilação de ferramentas retornou aviso, utilizando binários existentes."
     else
-        info "Verificando as 24 ferramentas Rust portáteis (recompilando apenas se incompatível com esta CPU/arquitetura)..."
+        info "Verificando a suíte nativa Rust portátil (recompilando apenas se incompatível com esta CPU/arquitetura)..."
         bash "$DOTFILES_DIR/tools/build.sh" --if-broken --clean || warn "Verificação de ferramentas retornou aviso, utilizando binários existentes."
     fi
 fi

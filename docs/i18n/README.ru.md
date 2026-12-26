@@ -15,7 +15,7 @@
   <img src="../../assets/screenshots/soberano-desktop.webp" alt="Рабочий стол Soberano: Hyprland, панель soberano-bar-rs и Matugen" width="100%">
 </p>
 
-Самостоятельная **Wayland-экосистема на Rust** для **Arch Linux** и **CachyOS**, построенная на **Hyprland (нативный Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FD)**, **Matugen (Material Design 3)**, **awww** и **25 нативных Rust-бинарников Soberano + 1 `.so`-шим** (25 крейтов, 0% Python, 0 `jq` в рантайме). Сегодня у Soberano есть собственный инструмент почти для каждого слоя рабочего стола — заменено **12+ сторонних пакетов** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) с подтверждённым снижением потребления (`-87%`…`-92%` PSS шелла при `0 GPU FD`, `-49,4%` ОЗУ всей сессии, `-95,7%` ОЗУ у Polkit, `-73%` PSS у HUD, `0 МБ` в простое для 18 утилит по запросу).
+Самостоятельная **Wayland-экосистема на Rust** для **Arch Linux** и **CachyOS**, построенная на **Hyprland (нативный Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FD)**, **Matugen (Material Design 3)**, **awww** и **26 нативных Rust-бинарников Soberano + 1 `.so`-шим** (25 крейтов, 0% Python, 0 `jq` в рантайме). Сегодня у Soberano есть собственный инструмент почти для каждого слоя рабочего стола — заменено **12+ сторонних пакетов** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) с подтверждённым снижением потребления (`-87%`…`-92%` PSS шелла при `0 GPU FD`, `-49,4%` ОЗУ всей сессии, `-95,7%` ОЗУ у Polkit, `-73%` PSS у HUD, `0 МБ` в простое для 18 утилит по запросу).
 
 ---
 
@@ -73,7 +73,7 @@
 
 > [!TIP]
 > **23 встроенных набора + официальный магазин GitHub (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) с 25 уникальными архитектурами по запросу и проверкой SHA-256 — 48 официальных шрифтов Arch, 48 эксклюзивных векторных курсоров (`Hyprcursor` + `Xcursor`) и ноль повторно использованных ассетов; все скриншоты сняты с реальной сессии без макетов.**
-> Переключение через **`Super + Ctrl + B`** или **`soberano-theme`** в терминале (нативная GTK4-студия `soberano-theme-rs`, 5 вкладок: **Themes**, **Bars · 26**, **Menu · 20** (20 макетов и 11 материалов лаунчера), **Lock · 23** (с кнопкой **Включить при входе**) и **Store · GitHub**). Тема одновременно применяет обои, геометрию панели (26 пресетов), синхронизированную типографику, схему Matugen, адаптивные шейдеры GLSL 300 es, кривые анимации, двойной курсор, SVG-эмблему и набор из 10 DSP-звуков Opus — без резидентного Python.
+> Переключение через **`Super + Ctrl + B`** или **`soberano-theme`** в терминале (нативная GTK4-студия `soberano-theme-rs`, 6 вкладок: **Themes**, **Bars · 26**, **Menu · 20** (20 макетов и 11 материалов лаунчера), **Lock · 23** (с кнопкой **Включить при входе**) и **Store · GitHub**). Тема одновременно применяет обои, геометрию панели (26 пресетов), синхронизированную типографику, схему Matugen, адаптивные шейдеры GLSL 300 es, кривые анимации, двойной курсор, SVG-эмблему и набор из 10 DSP-звуков Opus — без резидентного Python.
 
 ### Интерактивные звуки для каждой темы
 
@@ -149,7 +149,7 @@
 
 | Функция | Как открыть | Что показать |
 | :--- | :--- | :--- |
-| **48 тем + 26 панелей + 20 меню + Блокировка + Магазин** | `Super + Ctrl + B` | 5 вкладок Studio; **`Menu · 20`** меняет макет и материал лаунчера в реальном времени, а **`Lock · 23`** выбирает тему блокировки или включает `soberano-greeter` при входе |
+| **48 тем + 26 панелей + 20 меню + Блокировка + Магазин** | `Super + Ctrl + B` | 6 вкладок Studio; **`Menu · 20`** меняет макет и материал лаунчера в реальном времени, а **`Lock · 23`** выбирает тему блокировки или включает `soberano-greeter` при входе |
 | **Нативный лаунчер (20 макетов + 11 материалов)** | `Super + D` / `V` / `C` | Fuzzy-поиск + frecency, действия `>`, **визуальный буфер обмена**, **инженерный калькулятор** (`DEC`/`HEX`/`BIN`) и `--dmenu` — заменяет `fuzzel` + `gnome-calculator` |
 | **Скриншоты, редактор Cairo и пипетка 11×11** | `Print` / `Super + Shift + S` / `P` | Замороженный захват `zwlr-screencopy`, редактор Cairo, закрепление на экране и лупа `11×11` — заменяет `grim`, `slurp`, `swappy` и `hyprpicker` |
 | **Оверлей сессии, Polkit и Alt+Tab** | `Super + X` / `Alt + Tab` | Оверлей S4/питания (`soberano-session-rs`), визуальный Alt+Tab (`soberano-switcher`) и headless Polkit `1,09 МБ PSS` (`-95,7%` против `hyprpolkitagent`) |
@@ -259,7 +259,9 @@ flowchart LR
   BootInstall --> Boot
 ```
 
-### Главные изменения `v2.5.0` → `v2.1.4`
+### Главные изменения `v2.9.0` / `v2.9.1` → `v2.1.4`
+- **`v2.9.0` / `v2.9.1` — Soberano Steam (`soberano-steam-rs`, `0% CEF`, `129–159 МБ PSS`):** Нативный Linux-клиент Steam на Rust + GTK4 с полным магазином (`199k+` игр, HD-трейлеры через `mpv`, ProtonDB, DLC), мгновенной офлайн-библиотекой (`appinfo.vdf` + CM WebSocket/Protobuf), 16-поточным CDN-загрузчиком (`AES-256` + `pwrite64` + `SHA-1`), **4 раскладками + 8 материалами 100% Matugen** в новой вкладке **`Steam · 8`** Studio (6 вкладок), мостом Steam по требованию с детектором `steam_api` и headless авто-выходом (`--watch-bridge`, `0 МБ` в простое), а также однократным opt-in в `~/.config/soberano/features.conf`.
+
 - **`v2.5.0`**: собственная Wayland-панель **`soberano-bar-rs`** на чистом Rust (`wl_shm` + Cairo + GIO D-Bus, **`0 GTK4`**, **`0 GPU FD`**, **`13,8–22,4 МБ PSS`**) заменяет `wayle-bin` (`173,8 МБ PSS`, `23 GPU FD`) с полной совместимостью 48 тем и 26 пресетов, D-Bus-уведомлениями, треем SNI+DBusMenu с подменю, 4-байтовым `wp_viewporter`-бэкдропом для закрытия попапов по клику снаружи и сменой темы за **`~328 мс`**; `migrations/0009-wayle-to-soberano-bar.sh` безопасно мигрирует существующие системы, а все 4 демона Soberano работают с `0 GPU FD` (базовая сессия **`149,8 МБ PSS`**, **`-49,4%`**).
 - **`v2.3.2`**: `soberano-lock-rs` получил **23 живые архитектуры GPU на 60 FPS** (12 слоёв WGSL, 3D-параллакс + прожектор за курсором `wl_pointer`, 32-tap Vogel blur, автовоспроизведение видео/кадра из **Wallpaper Engine**), **23 уникальных набора DSP `.opus`** (`lock`/`key`/`error`/`open` через `pw-play -P`) и отдельную вкладку **`Lock · 23`** в Soberano Studio с 23 миниатюрами Cairo 1:1 и переключателем `Sound: ON/OFF`.
 - **`v2.3.1`**: Опциональный **Автономный режим** (`soberano-sysup-helper` + `visudo` без wildcard + защита игр/батареи), горячая перезагрузка тем через inotify во всех открытых GTK4-панелях и QA на чистых KVM VM **Arch Linux (`24/24 PASS`)** и **CachyOS (`26/26 PASS`)**.
@@ -393,7 +395,7 @@ soberano/
 ├── bench/run.sh            # Воспроизводимый локальный бенчмарк (PSS/RSS/Private + IPC)
 ├── config/                 # hypr (Lua), wayle, matugen, fuzzel, kitty, btop, systemd, fish
 ├── docs/i18n/              # Локализации README (8 языков)
-├── scripts/                # 25 нативных Rust-бинарников, шим LWE 125 Hz, soberano-setup-greeter.sh и обёртки
+├── scripts/                # 26 нативных Rust-бинарников, шим LWE 125 Hz, soberano-setup-greeter.sh и обёртки
 ├── tools/                  # 25 крейтов Rust (25 бинарников + lib + cdylib, 0% Python) + tools/README.md
 ├── migrations/             # Версионируемые идемпотентные миграции (0001–0010)
 ├── sounds/themes/          # 23 набора × 10+ событий (.opus 48 кГц mono, loudnorm)

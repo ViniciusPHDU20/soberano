@@ -15,7 +15,7 @@
   <img src="../../assets/screenshots/soberano-desktop.webp" alt="Desktop Soberano: Hyprland, barra soberano-bar-rs e Matugen" width="100%">
 </p>
 
-Um **ecossistema Wayland próprio em Rust** enxuto, modular e de altíssimo desempenho para **Arch Linux** e **CachyOS**, construído sobre **Hyprland (Lua Nativo)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 FDs GPU)**, **Matugen (Material Design 3)**, **awww** e **25 binários nativos Soberano em Rust + 1 shim `.so`** (25 crates, 0% Python, 0 `jq` em runtime). Hoje o Soberano entrega binário próprio em Rust para cada camada do desktop — aposentando **12+ pacotes de terceiros** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) com redução de consumo comprovada (`-87,1%` a `-92,1%` de PSS na barra com `0 GPU FDs`, `-49,4%` na RAM total da sessão, `-95,7%` no Polkit, `-73%` nos HUDs, `0 MB` parados em 18 ferramentas sob demanda).
+Um **ecossistema Wayland próprio em Rust** enxuto, modular e de altíssimo desempenho para **Arch Linux** e **CachyOS**, construído sobre **Hyprland (Lua Nativo)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 FDs GPU)**, **Matugen (Material Design 3)**, **awww** e **25 binários nativos Soberano em Rust + 1 shim `.so`** (25 crates, 0% Python, 0 `jq` em runtime). Hoje o Soberano entrega binário próprio em Rust para cada camada do desktop — aposentando **12+ pacotes de terceiros** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) com redução de consumo comprovada (`-87,1%` a `-92,1%` de PSS na barra com `0 GPU FDs`, `-49,4%` na RAM total da sessão, `-95,7%` no Polkit, `-73%` nos HUDs, `0 MB` parados em 19 ferramentas sob demanda).
 
 ---
 
@@ -71,9 +71,13 @@ O **Soberano** foi desenvolvido com um motor de temas responsivo integrado ao Ma
 | :---: | :---: |
 | <img src="../../assets/screenshots/tema-biolum-reef.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-temas.webp" width="100%"> |
 
+| Soberano Steam (`0% CEF` · Cyber HUD) | Soberano Steam (Vitrine · Deck OLED) |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-steam.webp" width="100%"> | <img src="../../assets/screenshots/steam-deck-oled.webp" width="100%"> |
+
 > [!TIP]
 > **São 23 bundles nativos + Loja GitHub oficial (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) com 25 arquiteturas multi-edge sob demanda verificadas por SHA-256 — 48 fontes oficiais distintas do Arch, 48 pacotes de cursor vetorial exclusivos (`Hyprcursor` + `Xcursor`) e zero asset reaproveitado; todas as capturas são da sessão real, sem mockup.**
-> Alterne com **`Super + Ctrl + B`** ou **`soberano-theme`** no terminal (estúdio GTK4 nativo `soberano-theme-rs`, **5 abas**: **Temas**, **Barras · 26**, **Menu · 20** com 20 layouts e 11 materiais do lançador, **Bloqueio · 23** com **Ativar no Login** e **Loja · GitHub**). Cada tema aplica wallpaper, geometria da barra (26 presets + bordas customizadas), tipografia própria sincronizada em barra/GTK4/Launcher/HUD/Kitty, dashboard e esquema Matugen, shaders GLSL 300 es adaptativos, curva de animação, cursor vetorial (`Hyprcursor` + `Xcursor`), emblema SVG e pack de 10 sons DSP em Opus — de uma vez, sem Python residente.
+> Alterne com **`Super + Ctrl + B`** ou **`soberano-theme`** no terminal (estúdio GTK4 nativo `soberano-theme-rs`, **6 abas**: **Temas**, **Barras · 26**, **Menu · 20** com 20 layouts e 11 materiais do lançador, **Bloqueio · 23**, **Steam · 8** com **Ativar no Login** e **Loja · GitHub**). Cada tema aplica wallpaper, geometria da barra (26 presets + bordas customizadas), tipografia própria sincronizada em barra/GTK4/Launcher/HUD/Kitty, dashboard e esquema Matugen, shaders GLSL 300 es adaptativos, curva de animação, cursor vetorial (`Hyprcursor` + `Xcursor`), emblema SVG e pack de 10 sons DSP em Opus — de uma vez, sem Python residente.
 
 ### Som interativo por tema
 
@@ -152,7 +156,7 @@ Todas as telas abaixo são binários nativos em Rust (GTK4 + `gtk4-layer-shell` 
 
 | Recurso | Como abrir | O que mostrar |
 | :--- | :--- | :--- |
-| **48 Temas + 26 Barras + 20 Menus + Bloqueio + Loja** | `Super + Ctrl + B` | Troque entre temas escuros, claros (`Yamanote Shinjuku`, `E-Ink Broadsheet`) e de jogos nas **5 abas do Studio**; **`Menu · 20`** muda geometria e material do lançador ao vivo e **`Bloqueio · 23`** escolhe tema próprio ou ativa o `soberano-greeter` no login |
+| **48 Temas + 26 Barras + 20 Menus + Bloqueio + Loja** | `Super + Ctrl + B` | Troque entre temas escuros, claros (`Yamanote Shinjuku`, `E-Ink Broadsheet`) e de jogos nas **6 abas do Studio**; **`Menu · 20`** muda geometria e material do lançador ao vivo e **`Bloqueio · 23`** escolhe tema próprio ou ativa o `soberano-greeter` no login |
 | **Lançador Nativo (20 Layouts + 11 Materiais)** | `Super + D` / `Super + V` / `Super + C` | Busca fuzzy + frecency, ações `>`, **Clipboard visual** (miniaturas e swatches de cor), **Calculadora científica** (`DEC`/`HEX`/`BIN`), janelas abertas e `--dmenu` — aposenta `fuzzel` + `gnome-calculator` |
 | **Captura, Editor Vetorial & Lupa 11×11** | `Print` / `Super + Shift + S` / `Super + P` | Captura congelada `zwlr-screencopy-manager-v1`, editor Cairo (setas, caixas, blur mosaico, passos, texto), pin flutuante e Conta-Gotas `11×11` — aposenta `grim`, `slurp`, `swappy` e `hyprpicker` |
 | **Gestor de Áudio PipeWire** | `Super + Alt + O` | Crie canais virtuais (`Jogos`, `Música`, `Voz`), roteie apps por regra/override, crie microfones virtuais com mix e salve cenas TOML (daemon `2,6 MB PSS`) — aposenta o `pavucontrol` |
@@ -176,7 +180,7 @@ Todas as telas abaixo são binários nativos em Rust (GTK4 + `gtk4-layer-shell` 
 
 ## Por que Rust em vez de Electron ou JavaScript
 
-Shells baseados em JavaScript, GJS, Electron, Qt/QML ou até barras GTK4 pesadas com GPU mantêm runtimes pesados rodando na sessão o tempo todo. No Soberano, toda a barra/shell (`soberano-bar-rs`) e todas as **25 ferramentas próprias** (além de 1 shim `cdylib`) são binários nativos em Rust falando direto com Wayland, Hyprland, PipeWire, D-Bus, `greetd`, `/sys` e `/proc` — cortando a memória total da sessão base residente de 6 processos de **`296,3 MB` para `149,8 MB PSS` (`-49,4%`)** (`25,4 MB PSS` somando os 4 daemons Soberano com `0 GPU FDs`), enquanto **18 ferramentas sob demanda consomem `0,0 MB` paradas**.
+Shells baseados em JavaScript, GJS, Electron, Qt/QML ou até barras GTK4 pesadas com GPU mantêm runtimes pesados rodando na sessão o tempo todo. No Soberano, toda a barra/shell (`soberano-bar-rs`) e todas as **25 ferramentas próprias** (além de 1 shim `cdylib`) são binários nativos em Rust falando direto com Wayland, Hyprland, PipeWire, D-Bus, `greetd`, `/sys` e `/proc` — cortando a memória total da sessão base residente de 6 processos de **`296,3 MB` para `149,8 MB PSS` (`-49,4%`)** (`25,4 MB PSS` somando os 4 daemons Soberano com `0 GPU FDs`), enquanto **19 ferramentas sob demanda consomem `0,0 MB` paradas**.
 
 ### 1. Soberano Native Shell (`soberano-bar-rs` em Rust puro)
 
@@ -192,7 +196,7 @@ Substituiu o upstream `wayle-bin` (Rust/GTK4, `173,8 MB PSS`, `23 GPU FDs`) pela
 - **`display-picker-rs` (Super + M)**: Gerenciador gráfico de monitores, resoluções, taxas de atualização (Hz) e escala HiDPI. Utiliza `gtk4::WindowHandle` integrado à GPU do Hyprland, eliminando qualquer atraso de arrasto do cursor (movimentação 1:1 com latência zero).
 - **`soberano-cockpit-bar-rs` (Preset 18)**: Barra inferior GTK4 `layer-shell` do bundle Cockpit Split Dual-Surface — relógio com calendário, notificações, volume e rede em ilhas. Sobe e desce junto com o preset 18 e herda a paleta do Matugen via `~/.config/gtk-4.0/gtk.css`, sem extração de cor própria.
 - **`soberano-draft-ruler-rs` (Preset 19 — Blueprint Cyanotype)**: Régua vetorial em GTK4 `layer-shell` + Cairo no topo da tela (com pass-through de ponteiro e stream `--watch-geo`) que desenha escala calibrada em pixels e cotas CAD vivas para a janela em foco via `.socket.sock`/`.socket2.sock`.
-- **`soberano-theme-rs` (Super + Ctrl + B — Motor de Temas, Matugen, Animações, Menu, Bloqueio & Soberano Studio)**: Motor nativo em Rust + GTK4 para aplicar os 23 temas oficiais, pacotes externos da Loja (`.tar.zst` com verificação SHA-256), 26 presets de barra, 20 layouts + 11 materiais do lançador (`menu`), esquemas Matugen (`scheme`), perfis de animação Hyprland (`animations`), configuração cirúrgica do lockscreen/greeter (`lock`) e shaders GLSL ES 300 adaptativos — zero `jq` em runtime; inclui o estúdio visual `Soberano Studio` com **5 abas** (`Temas`, `Barras · 26`, **`Menu · 20`** com 20 miniaturas Cairo ao vivo, `Bloqueio · 23` com `Testar agora` e **`Ativar no Login`**, e `Loja`).
+- **`soberano-theme-rs` (Super + Ctrl + B — Motor de Temas, Matugen, Animações, Menu, Bloqueio & Soberano Studio)**: Motor nativo em Rust + GTK4 para aplicar os 23 temas oficiais, pacotes externos da Loja (`.tar.zst` com verificação SHA-256), 26 presets de barra, 20 layouts + 11 materiais do lançador (`menu`), esquemas Matugen (`scheme`), perfis de animação Hyprland (`animations`), configuração cirúrgica do lockscreen/greeter (`lock`) e shaders GLSL ES 300 adaptativos — zero `jq` em runtime; inclui o estúdio visual `Soberano Studio` com **6 abas** (`Temas`, `Barras · 26`, **`Menu · 20`** com 20 miniaturas Cairo ao vivo, `Bloqueio · 23` com `Testar agora` e **`Ativar no Login`**, e `Loja`).
 - **`soberano-theme-hud-rs` (Motor Cairo por Tema)**: Binário unificado `--hud <modo>` / `--watch <modo>` para os decks vetoriais, selo *Hanko* flutuante, linha TTY mainframe, cabeçalho editorial suíço, asas corona e os HUDs horológico, sonar, origami, VU PipeWire e bioluminescente.
 - **`soberano-soundd-rs` (Daemon + CLI de Som)**: Daemon residente em Rust puro (`0,6 MB` privados / `2,6 MB` RSS, `0` wakeups em idle via `.socket2.sock` + D-Bus) e utilitário integrado (`--play`, `--boot`, `--ctl`, `--menu`) sem dependência de Bash pesado ou `which`, com fallback para temas da Loja GitHub.
 - **`soberano-power-rs` (Super + G / F2 / Shift + Q — Energia, GameMode & Kill Ativo)**: Motor zero-deps para perfis (`eco`/`balanced`/`compute`), GameMode Extreme com trava `flock`, helper root endurecido (`/usr/local/libexec/soberano-power-helper`) e encerramento seguro da janela ativa (`--kill-active` lendo `.socket.sock` em Rust puro, sem `jq`).
@@ -215,7 +219,7 @@ Substituiu o upstream `wayle-bin` (Rust/GTK4, `173,8 MB PSS`, `23 GPU FDs`) pela
 ### Prova Real de Redução de Consumo (Medido em `2026-12-22`)
 
 Medido ao vivo via `/proc/<pid>/smaps_rollup` em `AMD Ryzen 9 9950X`, `RTX 3060 Ti (620.85.02)`, `Kernel 7.3.9-2-cachyos`, `Hyprland 0.57.2`, latência IPC mediana do Hyprland de **`0,01 ms`** (`0,01–0,06 ms`):
-- **Sessão base residente completa (6 processos):** **`149,8 MB PSS`** (`134,4 MB` Privado, `210,7 MB` RSS — **`-49,4%` vs `296,3 MB PSS` da `v2.4.5`**) — `Hyprland` `124,2 MB`, `soberano-bar-rs` `22,4 MB` ativo (`13,8 MB` idle, `0 GPU FDs`), `awww-daemon` `0,3 MB`, `soberano-soundd-rs` `0,5 MB`, `soberano-audiod` `2,1 MB` e `soberano-polkitd` `0,4 MB` (`1,09 MB` pico). As **18 ferramentas sob demanda continuam em `0,0 MB` paradas**.
+- **Sessão base residente completa (6 processos):** **`149,8 MB PSS`** (`134,4 MB` Privado, `210,7 MB` RSS — **`-49,4%` vs `296,3 MB PSS` da `v2.4.5`**) — `Hyprland` `124,2 MB`, `soberano-bar-rs` `22,4 MB` ativo (`13,8 MB` idle, `0 GPU FDs`), `awww-daemon` `0,3 MB`, `soberano-soundd-rs` `0,5 MB`, `soberano-audiod` `2,1 MB` e `soberano-polkitd` `0,4 MB` (`1,09 MB` pico). As **19 ferramentas sob demanda continuam em `0,0 MB` paradas**.
 
 | Função no Desktop | Antes (Stack Legada de Terceiros) | Hoje (Ecossistema Rust Soberano) | Ganho Medido |
 | :--- | :--- | :--- | ---: |
@@ -249,7 +253,7 @@ Medido ao vivo via `/proc/<pid>/smaps_rollup` em `AMD Ryzen 9 9950X`, `RTX 3060 
 
 ## Fluxo do Projeto (Ecossistema Rust Próprio)
 
-Apenas **6 processos base** permanecem residentes durante toda a sessão (`Hyprland`, `soberano-bar-rs`, `awww-daemon`, `soberano-soundd-rs`, `soberano-audiod` e `soberano-polkitd` — **`149,8 MB PSS` no total**, queda de **`-49,4%`** vs `v2.4.5`, com os 4 daemons Soberano em **`0 GPU FDs`**). Todas as **18 ferramentas interativas** sobem em binários nativos Rust sob demanda e devolvem 100% da RAM (`0,0 MB` paradas) ao fechar:
+Apenas **6 processos base** permanecem residentes durante toda a sessão (`Hyprland`, `soberano-bar-rs`, `awww-daemon`, `soberano-soundd-rs`, `soberano-audiod` e `soberano-polkitd` — **`149,8 MB PSS` no total**, queda de **`-49,4%`** vs `v2.4.5`, com os 4 daemons Soberano em **`0 GPU FDs`**). Todas as **19 ferramentas interativas** sobem em binários nativos Rust sob demanda e devolvem 100% da RAM (`0,0 MB` paradas) ao fechar:
 
 ```mermaid
 flowchart LR
@@ -283,6 +287,12 @@ flowchart LR
   Hypr -->|Super + D / P / X / A / K / G / L / Alt+O / Alt+U| O
   BootInstall --> Boot
 ```
+
+- **Destaques da `v2.9.0` / `v2.9.1` — Soberano Steam (`soberano-steam-rs`, 0% CEF), Loja Completa, CDN 16x, 8 Materiais Matugen & Opt-In Inteligente**:
+  - **Cliente Steam Nativo em Rust + GTK4 (`0% Chromium/CEF`, `129–159 MB PSS` vs `~800 MB` da Steam oficial)**: Loja Steam completa (`199k+` jogos, preços BRL, filtros, 430 tags, lightbox de 20 screenshots, trailers HD via `mpv`, reviews, ProtonDB ao vivo, jogadores online, edições, DLCs clicáveis, requisitos, notícias e conquistas globais).
+  - **Biblioteca Offline Instantânea + Steam CM + CDN Paralelo 16-Workers**: lê `appinfo.vdf`/`packageinfo.vdf`/`localconfig.vdf`/`librarycache/*.json` em `~36 ms` CPU, sincroniza via WebSocket/Protobuf CM (QR Code, Family Sharing, amigos/chat e Steam Cloud) e baixa depots em paralelo (`AES-256`, `Zstd`/`LZMA`, `pwrite64`, retomada `SHA-1`).
+  - **4 Layouts + 8 Materiais 100% Matugen + Aba `Steam · 8` no Studio**: hot-reload ao vivo (`Clássico`, `Vitrine`, `Compacto`, `Estante` e 8 materiais sem hex fixo), guarda de janela única, coleções e artes customizadas.
+  - **Ponte Steam Sob Demanda com Auto-Shutdown (`--watch-bridge`) & Opt-In Persistente (`features.conf`)**: detecta `steam_api64.dll`/`libsteam_api.so`, sobe a Steam silenciosa apenas quando preciso, monitora `/proc` (inclusive após fechar a janela via supervisor headless de `~1,5 MB` sem GTK) e executa `steam -shutdown` ao encerrar o jogo (`0 MB` em repouso). Gerenciado por `soberano-steam-feature.sh` (pergunta/decide 1 única vez; alternável em 1 clique no Studio).
 
 - **Destaques da `v2.5.0` — Soberano Native Shell (`soberano-bar-rs`) em Rust puro aposentando `wayle-bin` (`-49,4%` de RAM total, `0 GPU FDs`, troca de tema em `328 ms`)**:
   - **Shell Wayland em Rust puro (`tools/soberano-bar-rs`)**: substitui `wayle-bin` (`173,8 MB PSS`, `23 GPU FDs`) por uma shell nativa baseada em `smithay-client-toolkit` + `wl_shm` + Cairo + PangoCairo + `librsvg-2` + GIO D-Bus rodando a **`13,8 MB` idle / `22,4 MB` ativo PSS (`-87,1%` a `-92,1%` de RAM)** e **`0 GPU FDs`**, derrubando a sessão base de 6 processos de `296,3 MB` para **`149,8 MB PSS` (`-49,4%`)**.
@@ -439,7 +449,7 @@ O **Soberano Update** (`Super + Alt + U`, clique esquerdo no botão de updates d
 | `Super + W` | Galeria de Wallpapers GTK4 & Oficina Steam Integrada (Login QR + LWE `165 fps`) |
 | `Super + Shift + W` | Seletor de Wallpapers Animados (Steam Wallpaper Engine + Matugen) |
 | `Super + Alt + W` | Wallpaper Aleatório com Transição + Matugen |
-| `Super + Ctrl + B` | Soberano Studio (`soberano-theme-rs` — 5 abas: Temas, 26 Barras, 20 Menus, 23 Locks, Loja) |
+| `Super + Ctrl + B` | Soberano Studio (`soberano-theme-rs` — 6 abas: Temas, 26 Barras, 20 Menus, 23 Locks, Loja) |
 | `Super + Alt + M` | Controle dos Sons do Sistema (volume, mudo, desligar, testar) |
 | `Super + Alt + O` | Gestor de Áudio Soberano (`soberano-audio` — canais, microfones virtuais, apps e cenas PipeWire) |
 | `Super + Alt + U` | Central de Atualizações Soberano (`soberano-sysup-rs` — sistema, projeto, perfis e modo autônomo) |
@@ -561,7 +571,7 @@ soberano/
 │   ├── soberano-audiod           # Daemon/CLI headless PipeWire (2,1–2,6 MB PSS, 0 libs GTK)
 │   ├── soberano-audiod-rs        # GUI GTK4 + CLI do Gestor de Áudio Soberano
 │   ├── soberano-sysup-rs         # Central unificada de atualização, agendamento e compilação nativa
-│   ├── soberano-theme-rs         # Motor nativo + Studio GTK4 5 abas (Temas, Barras, Menu, Bloqueio, Loja)
+│   ├── soberano-theme-rs         # Motor nativo + Studio GTK4 6 abas (Temas, Barras, Menu, Bloqueio, Loja)
 │   ├── libsoberano_lwe_mouse.so  # Shim Rust LD_PRELOAD (125 Hz + eglSwapInterval(0))
 │   └── ...                       # 25 binários nativos Rust no total + shims de compatibilidade
 ├── tools/                  # 25 crates Rust (25 binários + lib + cdylib, 0% Python) + tools/README.md

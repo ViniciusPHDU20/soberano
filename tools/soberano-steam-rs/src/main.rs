@@ -27,6 +27,7 @@ fn print_help() {
            soberano-steam-rs --scan                 Exibe diagnóstico das bibliotecas, Protons, Runtimes e ABI\n\
            soberano-steam-rs --launch <appid>       Inicia um jogo instalado usando a estratégia híbrida\n\
            soberano-steam-rs --verify <appid>       Verifica integridade SHA-1 local dos arquivos do jogo\n\
+           soberano-steam-rs --watch-bridge <id>    Monitor headless (/proc, 0 GTK) para auto-shutdown da Steam\n\
            soberano-steam-rs -h, --help             Exibe esta ajuda\n\
            soberano-steam-rs -V, --version          Exibe a versão",
         env!("CARGO_PKG_VERSION")
@@ -161,6 +162,16 @@ fn cmd_launch(app_id: u32) {
         cfg.auto_shutdown_steam_bridge,
     ) {
         Ok(rg) => {
+            if rg.mode == library::LaunchModePref::SteamSilentBridge
+                && rg.started_steam_ourselves
+                && rg.auto_shutdown_steam
+            {
+                let _ = runner::spawn_detached_bridge_watcher(
+                    rg.app_id,
+                    rg.exe_basename.as_deref(),
+                    false,
+                );
+            }
             println!(
                 "▶ {} ({}) iniciado (PID {} · modo {:?})",
                 rg.name,
@@ -216,6 +227,33 @@ fn main() {
                         process::exit(2);
                     });
                 cmd_launch(id);
+                return;
+            }
+            "--watch-bridge" => {
+                let id = args
+                    .get(idx + 1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or_else(|| {
+                        eprintln!("Uso: soberano-steam-rs --watch-bridge <appid> [--seen] [--exe <nome>]");
+                        process::exit(2);
+                    });
+                let mut seen = false;
+                let mut exe: Option<String> = None;
+                let mut j = idx + 2;
+                while j < args.len() {
+                    match args[j].as_str() {
+                        "--seen" => {
+                            seen = true;
+                            j += 1;
+                        }
+                        "--exe" => {
+                            exe = args.get(j + 1).cloned();
+                            j += 2;
+                        }
+                        _ => j += 1,
+                    }
+                }
+                runner::run_headless_bridge_watcher(id, exe.as_deref(), seen);
                 return;
             }
             "--store" => {

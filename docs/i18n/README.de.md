@@ -15,7 +15,7 @@
   <img src="../../assets/screenshots/soberano-desktop.webp" alt="Soberano Desktop: Hyprland, soberano-bar-rs-Leiste und Matugen" width="100%">
 </p>
 
-Ein eigenständiges, schlankes **Wayland-Desktop-Ökosystem in Rust** für **Arch Linux** und **CachyOS**, aufgebaut auf **Hyprland (Natives Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU-FDs)**, **Matugen (Material Design 3)**, **awww** sowie **25 nativen Soberano-Rust-Binaries + 1 `.so`-Shim** (25 Crates, 0 % Python, 0 `jq` zur Laufzeit). Heute liefert Soberano für fast jede Desktop-Schicht ein eigenes Tool — und ersetzt **12+ Drittanbieter-Pakete** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) mit nachgewiesener Verbrauchsreduktion (`-95,7 %` Polkit-RAM, `-73 %` HUD-PSS, `0 MB` im Leerlauf bei 18 On-Demand-Tools).
+Ein eigenständiges, schlankes **Wayland-Desktop-Ökosystem in Rust** für **Arch Linux** und **CachyOS**, aufgebaut auf **Hyprland (Natives Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU-FDs)**, **Matugen (Material Design 3)**, **awww** sowie **26 nativen Soberano-Rust-Binaries + 1 `.so`-Shim** (25 Crates, 0 % Python, 0 `jq` zur Laufzeit). Heute liefert Soberano für fast jede Desktop-Schicht ein eigenes Tool — und ersetzt **12+ Drittanbieter-Pakete** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) mit nachgewiesener Verbrauchsreduktion (`-95,7 %` Polkit-RAM, `-73 %` HUD-PSS, `0 MB` im Leerlauf bei 18 On-Demand-Tools).
 
 ---
 
@@ -73,7 +73,7 @@ Ein eigenständiges, schlankes **Wayland-Desktop-Ökosystem in Rust** für **Arc
 
 > [!TIP]
 > **23 integrierte Bundles + offizieller GitHub Store (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) mit 25 SHA-256-verifizierten Multi-Edge-Architekturen — 48 verschiedene offizielle Arch-Schriften, 48 exklusive Vektor-Cursor-Pakete (`Hyprcursor` + `Xcursor`) und null recycelte Assets; alle Screenshots stammen aus echten Sitzungen ohne Mockups.**
-> Wechsel über **`Super + Ctrl + B`** oder **`soberano-theme`** im Terminal (natives GTK4-Studio `soberano-theme-rs`, 5 Tabs: **Themes**, **Bars · 26**, **Menu · 20** (20 Launcher-Layouts & 11 Materialien), **Lock · 23** (mit **Beim Login aktivieren**) und **Store · GitHub**). Jedes Theme setzt Wallpaper, Leisten-Geometrie (26 Presets), synchronisierte Typografie, Matugen-Schema, adaptive GLSL-300-es-Shader, Animationskurven, Dual-Cursor, SVG-Emblem und 10 Opus-DSP-Sounds auf einmal — ganz ohne residentes Python.
+> Wechsel über **`Super + Ctrl + B`** oder **`soberano-theme`** im Terminal (natives GTK4-Studio `soberano-theme-rs`, 6 Tabs: **Themes**, **Bars · 26**, **Menu · 20** (20 Launcher-Layouts & 11 Materialien), **Lock · 23** (mit **Beim Login aktivieren**) und **Store · GitHub**). Jedes Theme setzt Wallpaper, Leisten-Geometrie (26 Presets), synchronisierte Typografie, Matugen-Schema, adaptive GLSL-300-es-Shader, Animationskurven, Dual-Cursor, SVG-Emblem und 10 Opus-DSP-Sounds auf einmal — ganz ohne residentes Python.
 
 ### Interaktiver Sound pro Theme
 
@@ -230,7 +230,7 @@ flowchart LR
 
   subgraph T["02 - Themes, 13-Layout Menu, Live Wallpaper & Shaders"]
     Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["soberano-bar-rs, Launcher, Kitty, Btop, GTK, Cursors"]
-    Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 20 Menus, 23 Locks, 25 Store)"] --> Matugen
+    Theme["soberano-theme-rs (6 Tabs: 23 Themes, 26 Bars, 20 Menus, 23 Locks, 25 Store)"] --> Matugen
     Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (adaptive Matugen Cairo -73% PSS)"]
     WP["wallpaper-picker-rs (awww + Steam Workshop QR + LWE 165 fps)"] --> Overlay["v3-hardlink Overlay + PKGV + 125 Hz Shim + EGL(0)"]
     WP --> Matugen
@@ -251,7 +251,9 @@ flowchart LR
   BootInstall --> Boot
 ```
 
-### Versions-Highlights (`v2.5.0` → `v2.1.4`)
+### Versions-Highlights (`v2.9.0` / `v2.9.1` → `v2.1.4`)
+- **`v2.9.0` / `v2.9.1` — Soberano Steam (`soberano-steam-rs`, `0% CEF`, `129–159 MB PSS`):** Nativer Linux-Steam-Client in Rust + GTK4 mit komplettem Steam Store (`199k+` Titel, HD-Trailer über `mpv`, ProtonDB, DLCs), sofortiger Offline-Bibliothek (`appinfo.vdf` + CM WebSocket/Protobuf), 16-Worker-CDN-Downloader (`AES-256` + `pwrite64` + `SHA-1`), **4 Layouts + 8 100%-Matugen-Materialien** im neuen Studio-Tab **`Steam · 8`** (6 Tabs), On-Demand-Steam-Bridge mit `steam_api`-Erkennung + Headless-Auto-Shutdown (`--watch-bridge`, `0 MB` Leerlauf) und einmaligem Opt-in in `~/.config/soberano/features.conf`.
+
 - **`v2.5.0`**: Eigene Wayland-Shell **`soberano-bar-rs`** in reinem Rust (`wl_shm` + Cairo + GIO D-Bus, **`0 GTK4`**, **`0 GPU-FDs`**, **`13,8–22,4 MB PSS`**) ersetzt `wayle-bin` (`173,8 MB PSS`, `23 GPU-FDs`) mit voller 48-Theme- und 26-Bar-Preset-Parität, D-Bus-Benachrichtigungen, SNI+DBusMenu-Tray mit Untermenüs, 4-Byte-`wp_viewporter`-Backdrop für Außenklick-Popups und Theme-Wechsel in **`~328 ms`**; `migrations/0009-wayle-to-soberano-bar.sh` migriert bestehende Installationen sicher, und alle 4 Soberano-Daemons laufen mit `0 GPU-FDs` (Basis-Sitzung **`149,8 MB PSS`**, **`-49,4%`**).
 - **`v2.3.2`**: `soberano-lock-rs` mit **23 lebendigen 60-FPS-GPU-Architekturen** (12 WGSL-Ebenen, 3D-Parallaxe + `wl_pointer`-Spotlight, 32-Tap-Vogel-Blur, automatische **Wallpaper-Engine**-Integration), **23 exklusiven DSP-`.opus`-Sets** (`lock`/`key`/`error`/`open` via `pw-play -P`) und eigenem Studio-Tab **`Lock · 23`** (23 1:1-Cairo-Vorschauen + `Sound: ON/OFF`).
 - **`v2.3.1`**: Optionaler **Headless-Autonom-Modus** (`soberano-sysup-helper` + wildcard-freie `visudo`-Regel + Spiel/Akku-Schutz), echtes Live-Hot-Reload über inotify in allen GTK4-Panels sowie E2E-QA in sauberen KVM-VMs für **Arch Linux (`24/24 PASS`)** und **CachyOS (`26/26 PASS`)**.
@@ -385,7 +387,7 @@ soberano/
 ├── bench/run.sh            # Reproduzierbarer lokaler Benchmark (PSS/RSS/Privat + IPC)
 ├── config/                 # hypr (Lua), wayle, matugen, fuzzel, kitty, btop, systemd, fish
 ├── docs/i18n/              # Übersetzte READMEs (8 Sprachen)
-├── scripts/                # 25 native Rust-Binaries, 125-Hz-LWE-Shim, soberano-setup-greeter.sh & Wrapper
+├── scripts/                # 26 native Rust-Binaries, 125-Hz-LWE-Shim, soberano-setup-greeter.sh & Wrapper
 ├── tools/                  # 25 Rust-Crates (25 Binaries + lib + cdylib, 0 % Python) + tools/README.md
 ├── migrations/             # Versionierte, idempotente Migrationen (0001–0010)
 ├── sounds/themes/          # 23 Packs × 10+ Ereignisse (.opus 48 kHz mono, loudnorm)
