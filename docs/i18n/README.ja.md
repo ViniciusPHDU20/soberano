@@ -73,7 +73,7 @@
 
 > [!TIP]
 > **23 種類の内蔵バンドル ＋ 公式 GitHub ストア（`ViniciusPHDU20/soberano-themes` · `v3.2.1`）による SHA-256 検証済み 25 種のマルチエッジ設計 — Arch 公式フォント 48 種、専用ベクターカーソル 48 種（`Hyprcursor` + `Xcursor`）、使い回しゼロ。すべて実セッションのスクリーンショットです。**
-> **`Super + Ctrl + B`** または **`soberano-theme`** でネイティブ GTK4 スタジオ（**テーマ**、**バー · 26**、**メニュー · 8**［13 レイアウト＋7 質感］、**ロック · 23**［ログイン画面有効化対応］、**ストア · GitHub** の 5 タブ）を開き、壁紙・26 種のバーレイアウト・フォント・Matugen 配色・GLSL 300 es シェーダー・アニメーション・デュアルカーソル・SVG エンブレム・10 種の Opus DSP サウンドを Python 常駐なしで一括適用できます。
+> **`Super + Ctrl + B`** または **`soberano-theme`** でネイティブ GTK4 スタジオ（**テーマ**、**バー · 26**、**メニュー · 8**［20 レイアウト＋11 質感］、**ロック · 23**［ログイン画面有効化対応］、**ストア · GitHub** の 5 タブ）を開き、壁紙・26 種のバーレイアウト・フォント・Matugen 配色・GLSL 300 es シェーダー・アニメーション・デュアルカーソル・SVG エンブレム・10 種の Opus DSP サウンドを Python 常駐なしで一括適用できます。
 
 ### テーマ別インタラクティブサウンド
 
@@ -134,7 +134,7 @@
 | :---: | :---: |
 | <img src="../../assets/screenshots/ferramenta-atalhos.webp" width="100%"> | <img src="../../assets/screenshots/soberano-overview.webp" width="100%"> |
 
-| ランチャー Start トレイ（`soberano-launcher-rs` · 13 設計） | ランチャー Split-Inspector（`soberano-launcher-rs` · 7 質感） |
+| ランチャー Start トレイ（`soberano-launcher-rs` · 20 設計） | ランチャー Split-Inspector（`soberano-launcher-rs` · 11 質感） |
 | :---: | :---: |
 | <img src="../../assets/screenshots/ecossistema-launcher-start.webp" width="100%"> | <img src="../../assets/screenshots/ecossistema-launcher-split.webp" width="100%"> |
 
@@ -146,8 +146,8 @@
 
 | 機能 | 開き方 | 見どころ |
 | :--- | :--- | :--- |
-| **48 テーマ + 26 バー + 13 メニュー + ロック + ストア** | `Super + Ctrl + B` | 5 タブ Studio。**`Menu · 13`** でランチャー構造と質感を即時変更、**`Lock · 23`** で独立テーマ選択や `soberano-greeter` 有効化が可能 |
-| **統合ランチャー（13 レイアウト＋7 質感）** | `Super + D` / `V` / `C` | Fuzzy 検索＋頻度順、`>` アクション、**視覚クリップボード**、**関数電卓**（`DEC`/`HEX`/`BIN`）、`--dmenu` — `fuzzel` + `gnome-calculator` を置換 |
+| **48 テーマ + 26 バー + 20 メニュー + ロック + ストア** | `Super + Ctrl + B` | 5 タブ Studio。**`Menu · 20`** でランチャー構造と質感を即時変更、**`Lock · 23`** で独立テーマ選択や `soberano-greeter` 有効化が可能 |
+| **統合ランチャー（20 レイアウト＋11 質感）** | `Super + D` / `V` / `C` | Fuzzy 検索＋頻度順、`>` アクション、**視覚クリップボード**、**関数電卓**（`DEC`/`HEX`/`BIN`）、`--dmenu` — `fuzzel` + `gnome-calculator` を置換 |
 | **スクショ・Cairo 編集・11×11 スポイト** | `Print` / `Super + Shift + S` / `P` | 静止キャプチャ `zwlr-screencopy`、Cairo 編集、フローティングピン、`11×11` ルーペ — `grim`/`slurp`/`swappy`/`hyprpicker` を置換 |
 | **セッション・Polkit・Alt+Tab** | `Super + X` / `Alt + Tab` | S4/電源オーバーレイ（`soberano-session-rs`）、視覚 Alt+Tab（`soberano-switcher`）、`1.09 MB PSS` Polkit（`-95.7%` 削減） |
 | **PipeWire オーディオ管理** | `Super + Alt + O` | 仮想チャンネル（ゲーム・音楽・通話）、アプリ別ルーティング、ミックス対応仮想マイク、TOML シーン — `pavucontrol` を完全置換 |
@@ -189,7 +189,7 @@ JS/GJS/Electron・Qt/QML・重い GTK4 GPU バーは常にランタイムを常�
 | **デスクトップシェル / バー** | `wayle`（`wayle-bin` GTK4 · **173.8 MB PSS**・**23 GPU FD**） | `soberano-bar-rs`（純 Rust `wl_shm` + Cairo · **13.8–22.4 MB PSS**・**0 GPU FD**） | **`-87.1%`〜`-92.1%` PSS · GPU `0`** |
 | **常駐 Polkit エージェント** | `hyprpolkitagent`（Qt6/QML · **25.1 MB** TotalPss） | `soberano-polkitd`（GIO ヘッドレス · **0.4–1.09 MB PSS**、Qt/GTK 0） | **`-95.7%` RAM（`23×`）** |
 | **テーマ HUD（3 種）** | GPU コンテキスト常駐 GTK4 Vulkan/GL | `theme-hud` · `cockpit-bar` · `draft-ruler`（純 Cairo 2D） | **`-73%` PSS · GPU `0`** |
-| **ランチャー＋電卓＋履歴** | `fuzzel` + `gnome-calculator`（**11.67 MiB** + libadwaita） | `soberano-launcher-rs`（**850 KB** · 13 レイアウト＋7 質感） | **`-93%` 容量 · 待機 `0 MB`** |
+| **ランチャー＋電卓＋履歴** | `fuzzel` + `gnome-calculator`（**11.67 MiB** + libadwaita） | `soberano-launcher-rs`（**884 KB** · 20 レイアウト＋11 質感） | **`-93%` 容量 · 待機 `0 MB`** |
 | **スクショ＋編集＋スポイト** | `grim` + `slurp` + `swappy`（GTK3）+ `hyprpicker` | `soberano-shot-rs`（**752 KB** · 11×11 ルーペ＋Cairo） | **`4→1` 本 · 待機 `0 MB`** |
 | **PipeWire オーディオ** | `pavucontrol`（GTK4/gtkmm-4.0 + libpulse） | `soberano-audiod`（**2.1–2.6 MB PSS**、GTK 0）＋オンデマンド GUI | **GTK `0` · GUI 待機 `0 MB`** |
 | **オーバービュー＆Alt+Tab** | `quickshell`（**6.20 MiB** + 常駐 Qt6/QML） | `soberano-overview-rs` + `soberano-switcher`（**848 KB**） | **Qt6 `0` · 待機 `0 MB`** |
@@ -205,7 +205,7 @@ JS/GJS/Electron・Qt/QML・重い GTK4 GPU バーは常にランタイムを常�
 | **デスクトップシェル** | `soberano-bar-rs` | 純 Rust Wayland バー（`0 GTK4 / 0 GPU FD`・`13.8–22.4 MB PSS`）、通知、SNI+DBusMenu トレイ、ポップアップ、OSD、Matugen 統合（`wayle-bin` を置換） |
 | **オーバービュー** | `soberano-overview-rs` | ライブサムネイル付きワークスペースグリッド（GTK4 + layer-shell） |
 | **カラーエンジン** | `matugen` (`matugen-bin`) | Material Design 3 配色を soberano-bar-rs・Hyprland・Kitty・Fuzzel・Btop・GTK へ同期 |
-| **ランチャー/電卓/履歴** | `soberano-launcher-rs` | 13 レイアウト＋7 質感、視覚クリップボード、関数電卓、`--dmenu`（`fuzzel` + `gnome-calculator` 置換） |
+| **ランチャー/電卓/履歴** | `soberano-launcher-rs` | 20 レイアウト＋11 質感、視覚クリップボード、関数電卓、`--dmenu`（`fuzzel` + `gnome-calculator` 置換） |
 | **スクショ/Polkit/電源** | `soberano-shot-rs` · `soberano-polkitd` · `soberano-session-rs` | Cairo 編集＋11×11 ルーペ、`1.09 MB PSS` Polkit（`-95.7%`）、S4 オーバーレイ |
 | **ログイン＆ロック** | `soberano-lock-rs` / `soberano-greeter` | 60 FPS WGSL 単一エンジン（`hyprlock` + `sddm` 置換） |
 | **壁紙エンジン** | `awww` (`awww-daemon`) | 144 FPS の滑らかな壁紙切替（~2.7 MB RAM） |
@@ -230,7 +230,7 @@ flowchart LR
 
   subgraph T["02 - Themes, 13-Layout Menu, Live Wallpaper & Shaders"]
     Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["soberano-bar-rs, Launcher, Kitty, Btop, GTK, Cursors"]
-    Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 13 Menus, 23 Locks, 25 Store)"] --> Matugen
+    Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 20 Menus, 23 Locks, 25 Store)"] --> Matugen
     Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (adaptive Matugen Cairo -73% PSS)"]
     WP["wallpaper-picker-rs (awww + Steam Workshop QR + LWE 165 fps)"] --> Overlay["v3-hardlink Overlay + PKGV + 125 Hz Shim + EGL(0)"]
     WP --> Matugen
@@ -321,7 +321,7 @@ cd ~/dotfiles
 | :--- | :--- |
 | `Super + Enter` | Kitty ターミナルを起動 |
 | `Super + Q` / `Super + Shift + Q` | ウィンドウを閉じる / アクティブプロセス強制終了 |
-| `Super + D` | 統合ネイティブランチャー（`soberano-launcher-rs` — 13 レイアウト・7 質感） |
+| `Super + D` | 統合ネイティブランチャー（`soberano-launcher-rs` — 20 レイアウト・11 質感） |
 | `Super + Space` | フローティング / タイリング切替 |
 | `Super + Shift + S` / `Print` / `Super + P` | 静止スクショ＋Cairo 編集 / `11×11` スポイト（`soberano-shot-rs`） |
 | `Alt + Tab` / `Super + X` | 視覚 `soberano-switcher` / セッション＆S4 オーバーレイ（`soberano-session-rs`） |

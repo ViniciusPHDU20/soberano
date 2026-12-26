@@ -1,4 +1,4 @@
-//! Adaptive 48-theme + 13-layout + surface-material GTK4 CSS generator for soberano-launcher-rs.
+//! Adaptive 48-theme + 20-layout + 11-material GTK4 CSS generator for soberano-launcher-rs.
 //! Zero hardcoded theme hex colors: 100% driven by Matugen tokens + `soberano-theme-style`.
 
 use soberano_theme_style::{
@@ -35,12 +35,15 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
 
     let backdrop_alpha = match layout {
         LauncherLayout::GnomeGrid => "0.78",
-        LauncherLayout::CommandBar => "0.18",
-        LauncherLayout::CornerPad => "0.20",
+        LauncherLayout::CommandBar | LauncherLayout::BottomStrip => "0.18",
+        LauncherLayout::CornerPad | LauncherLayout::DynamicIsland => "0.22",
         LauncherLayout::StartTray | LauncherLayout::DockRail | LauncherLayout::RightSheet => "0.26",
-        LauncherLayout::AndroidDrawer => "0.34",
+        LauncherLayout::AndroidDrawer | LauncherLayout::DualShelf => "0.34",
+        LauncherLayout::CategoryHub | LauncherLayout::TacticalHud => "0.44",
         LauncherLayout::TerminalDeck => "0.46",
         LauncherLayout::StageHero => "0.48",
+        LauncherLayout::RadialOrbit => "0.60",
+        LauncherLayout::ArcadeStrip => "0.68",
         LauncherLayout::HaloSearch => "0.72",
         _ => "0.42",
     };
@@ -225,6 +228,173 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
             border: none;\n\
             padding: 2px 0px;\n\
         }}\n\
+        /* Category Hub (KDE/Pop!_OS category rail + 4-col grid) */\n\
+        .launcher-shell.layout-category-hub {{\n\
+            padding: 0px;\n\
+        }}\n\
+        .cat-sidebar {{\n\
+            background-color: alpha(@card_bg_color, 0.50);\n\
+            border-right: 1px solid alpha(@window_fg_color, 0.12);\n\
+            padding: 14px 10px;\n\
+        }}\n\
+        button.cat-nav-btn {{\n\
+            background-color: transparent;\n\
+            border: 1px solid transparent;\n\
+            border-radius: {ctrl_r}px;\n\
+            color: alpha(@window_fg_color, 0.78);\n\
+            padding: 7px 10px;\n\
+            font-size: 12px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        button.cat-nav-btn:hover {{\n\
+            background-color: alpha(@accent_color, 0.14);\n\
+            color: @window_fg_color;\n\
+        }}\n\
+        button.cat-nav-btn.active {{\n\
+            background-color: alpha(@accent_color, 0.24);\n\
+            border-color: alpha(@accent_color, 0.76);\n\
+            color: @accent_color;\n\
+        }}\n\
+        /* Dual Shelf (Win11/SteamOS bottom-center 3-tier shelf) */\n\
+        .launcher-shell.layout-dual-shelf {{\n\
+            padding: 16px 18px 12px 18px;\n\
+            border-radius: 20px;\n\
+        }}\n\
+        .shelf-bottom-bar {{\n\
+            margin-top: 8px;\n\
+            padding-top: 8px;\n\
+            border-top: 1px solid alpha(@window_fg_color, 0.12);\n\
+        }}\n\
+        .shelf-user-chip {{\n\
+            background-color: alpha(@card_bg_color, 0.60);\n\
+            border: 1px solid alpha(@accent_color, 0.28);\n\
+            border-radius: 999px;\n\
+            padding: 4px 12px;\n\
+            font-size: 11.5px;\n\
+            font-weight: 700;\n\
+            color: @window_fg_color;\n\
+        }}\n\
+        button.shelf-icon-btn {{\n\
+            background-color: alpha(@card_bg_color, 0.56);\n\
+            border: 1px solid alpha(@window_fg_color, 0.14);\n\
+            border-radius: 999px;\n\
+            color: alpha(@window_fg_color, 0.85);\n\
+            padding: 4px 11px;\n\
+            font-size: 12px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        button.shelf-icon-btn:hover {{\n\
+            background-color: alpha(@accent_color, 0.24);\n\
+            border-color: @accent_color;\n\
+            color: @accent_color;\n\
+        }}\n\
+        button.shelf-pin-card {{\n\
+            background-color: alpha(@card_bg_color, 0.52);\n\
+            border: 1px solid alpha(@window_fg_color, 0.10);\n\
+            border-radius: {card_r}px;\n\
+            padding: 10px 8px;\n\
+        }}\n\
+        button.shelf-pin-card:hover {{\n\
+            background-color: alpha(@accent_color, 0.20);\n\
+            border-color: @accent_color;\n\
+        }}\n\
+        /* Dynamic Island (top-center capsule expanding into 5-col icon ribbon) */\n\
+        .launcher-shell.layout-dynamic-island {{\n\
+            border-radius: 28px;\n\
+            padding: 12px 18px 14px 18px;\n\
+            box-shadow: 0 22px 58px rgba(0, 0, 0, 0.58);\n\
+        }}\n\
+        .island-pulse-dot {{\n\
+            min-width: 10px;\n\
+            min-height: 10px;\n\
+            border-radius: 999px;\n\
+            background-color: @accent_color;\n\
+            margin-right: 4px;\n\
+        }}\n\
+        .layout-dynamic-island .launcher-search-box {{\n\
+            border-radius: 999px;\n\
+            padding: 5px 16px;\n\
+        }}\n\
+        .layout-dynamic-island .grid-tile {{\n\
+            border-radius: 18px;\n\
+            padding: 10px 8px;\n\
+        }}\n\
+        /* Arcade Strip (panoramic console letterbox band) */\n\
+        .launcher-shell.layout-arcade-strip {{\n\
+            border-radius: 0px;\n\
+            border-left: none;\n\
+            border-right: none;\n\
+            border-top: 2px solid alpha(@accent_color, 0.65);\n\
+            border-bottom: 2px solid alpha(@accent_color, 0.65);\n\
+            padding: 22px 54px 18px 54px;\n\
+        }}\n\
+        .layout-arcade-strip .stage-hero-pane {{\n\
+            background-color: alpha(@accent_color, 0.14);\n\
+            border: 1px solid alpha(@accent_color, 0.52);\n\
+            padding: 14px 20px;\n\
+            margin-bottom: 14px;\n\
+        }}\n\
+        .grid-tile.arcade-tile {{\n\
+            padding: 16px 12px;\n\
+            min-height: 112px;\n\
+        }}\n\
+        /* Radial Orbit (concentric Cairo orbital rings + circular medallions) */\n\
+        .launcher-shell.layout-radial-orbit {{\n\
+            border-radius: 36px;\n\
+            padding: 20px 24px 16px 24px;\n\
+        }}\n\
+        .layout-radial-orbit .launcher-search-box {{\n\
+            border-radius: 999px;\n\
+            border: 2px solid alpha(@accent_color, 0.68);\n\
+            padding: 8px 20px;\n\
+        }}\n\
+        .grid-tile.radial-tile {{\n\
+            border-radius: 26px;\n\
+            padding: 12px 10px;\n\
+        }}\n\
+        .radial-icon-ring {{\n\
+            background-color: alpha(@accent_color, 0.14);\n\
+            border: 1px solid alpha(@accent_color, 0.42);\n\
+            border-radius: 999px;\n\
+            padding: 10px;\n\
+        }}\n\
+        /* Tactical HUD (live /proc telemetry header + numbered command grid) */\n\
+        .launcher-shell.layout-tactical-hud {{\n\
+            border-radius: 4px;\n\
+            padding: 0px;\n\
+            font-family: 'JetBrainsMono Nerd Font', 'Symbols Nerd Font', monospace;\n\
+        }}\n\
+        .tac-header {{\n\
+            background-color: alpha(@accent_color, 0.14);\n\
+            border-bottom: 1px solid alpha(@accent_color, 0.48);\n\
+            padding: 8px 14px;\n\
+        }}\n\
+        .tac-brand {{\n\
+            color: @accent_color;\n\
+            font-size: 11px;\n\
+            font-weight: 800;\n\
+            letter-spacing: 1.4px;\n\
+        }}\n\
+        .tac-chip {{\n\
+            background-color: alpha(@window_bg_color, 0.62);\n\
+            border: 1px solid alpha(@accent_color, 0.34);\n\
+            border-radius: 2px;\n\
+            color: alpha(@window_fg_color, 0.88);\n\
+            padding: 2px 8px;\n\
+            font-size: 10.5px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        .tac-body {{\n\
+            padding: 12px 14px 10px 14px;\n\
+        }}\n\
+        /* Bottom Strip (compact horizontal strip anchored to bottom edge) */\n\
+        .launcher-shell.layout-bottom-strip {{\n\
+            border-radius: 0px;\n\
+            border-left: none;\n\
+            border-right: none;\n\
+            border-bottom: none;\n\
+            padding: 10px 24px 12px 24px;\n\
+        }}\n\
         .drawer-handle {{\n\
             background-color: alpha(@window_fg_color, 0.28);\n\
             border-radius: 999px;\n\
@@ -390,6 +560,7 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
             font-size: 11px;\n\
         }}\n\
         button.inspector-launch-btn {{\n\
+            background-image: none;\n\
             background-color: @accent_color;\n\
             color: @accent_fg_color;\n\
             border: none;\n\
@@ -397,8 +568,10 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
             padding: 8px 14px;\n\
             font-size: 12px;\n\
             font-weight: 800;\n\
+            box-shadow: none;\n\
         }}\n\
         button.inspector-launch-btn:hover {{\n\
+            background-image: none;\n\
             background-color: alpha(@accent_color, 0.86);\n\
         }}\n\
         /* Bento Deck frecency top strip */\n\

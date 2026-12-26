@@ -1053,6 +1053,13 @@ pub enum LauncherLayout {
     RightSheet,
     HaloSearch,
     StageHero,
+    CategoryHub,
+    DualShelf,
+    DynamicIsland,
+    ArcadeStrip,
+    RadialOrbit,
+    TacticalHud,
+    BottomStrip,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1156,6 +1163,55 @@ pub const LAUNCHER_LAYOUTS: &[LauncherLayoutMeta] = &[
         summary: "Cartão largo com palco de preview do item selecionado e grade 2× rica",
         chips: ["Palco", "Preview", "Grade 2×"],
     },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::CategoryHub,
+        slug: "category-hub",
+        title: "Catálogo Categorias",
+        summary: "Menu com barra lateral de categorias reais (.desktop) e grade 4× à direita",
+        chips: ["Categorias", "Sidebar", "Grade 4×"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::DualShelf,
+        slug: "dual-shelf",
+        title: "Estante Dupla",
+        summary: "Menu na base central com fixados no topo, lista 2× e barra de sessão/energia",
+        chips: ["Base Centro", "Fixados", "Energia"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::DynamicIsland,
+        slug: "dynamic-island",
+        title: "Ilha Dinâmica",
+        summary: "Cápsula central no topo que expande em faixa horizontal 5× de ícones",
+        chips: ["Topo Centro", "Cápsula", "Faixa 5×"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::ArcadeStrip,
+        slug: "arcade-strip",
+        title: "Vitrine Arcade",
+        summary: "Faixa panorâmica de console com destaque central ampliado e barras cinema",
+        chips: ["Panorâmico", "Console", "Destaque"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::RadialOrbit,
+        slug: "radial-orbit",
+        title: "Anel Radial",
+        summary: "Núcleo orbital em Cairo cercado por medalhões circulares em grade 4×",
+        chips: ["Orbital", "Radial", "Medalhões"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::TacticalHud,
+        slug: "tactical-hud",
+        title: "Visor Tático",
+        summary: "Painel técnico com telemetria ao vivo (/proc CPU/RAM/hora) e grade 2× numerada",
+        chips: ["Telemetria", "Tático", "Grade 2×"],
+    },
+    LauncherLayoutMeta {
+        layout: LauncherLayout::BottomStrip,
+        slug: "bottom-strip",
+        title: "Barra Inferior",
+        summary: "Tira horizontal enxuta ancorada na base da tela com chips e busca rápida",
+        chips: ["Base", "Compacto", "Chips"],
+    },
 ];
 
 impl LauncherLayout {
@@ -1174,6 +1230,13 @@ impl LauncherLayout {
             "right-sheet" | "right" | "sheet" | "control-center" | "painel" => Some(Self::RightSheet),
             "halo-search" | "halo" | "big-search" | "veil" => Some(Self::HaloSearch),
             "stage-hero" | "stage" | "hero" | "palco" => Some(Self::StageHero),
+            "category-hub" | "categories" | "catalogo" | "cat" | "kde-hub" => Some(Self::CategoryHub),
+            "dual-shelf" | "shelf" | "win11" | "estante" | "steamos" => Some(Self::DualShelf),
+            "dynamic-island" | "island" | "ilha" | "notch" => Some(Self::DynamicIsland),
+            "arcade-strip" | "arcade" | "vitrine" | "console-strip" | "coverflow" => Some(Self::ArcadeStrip),
+            "radial-orbit" | "radial" | "orbit" | "anel" | "wheel" => Some(Self::RadialOrbit),
+            "tactical-hud" | "tactical" | "hud" | "visor" | "telemetry" => Some(Self::TacticalHud),
+            "bottom-strip" | "bottom-bar" | "footer-bar" | "barra-base" => Some(Self::BottomStrip),
             _ => None,
         }
     }
@@ -1216,6 +1279,10 @@ pub enum LauncherMaterial {
     Neon,
     Paper,
     Oled,
+    Acrylic,
+    Wireframe,
+    Clay,
+    Phosphor,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1270,6 +1337,34 @@ pub const LAUNCHER_MATERIALS: &[LauncherMaterialMeta] = &[
         summary: "Superfície preta pura com acento fino de alto contraste",
         badge: "OLED",
     },
+    LauncherMaterialMeta {
+        material: LauncherMaterial::Acrylic,
+        slug: "acrylic",
+        title: "Acrílico",
+        summary: "Camadas translúcidas estilo Mica com brilho especular fino na borda superior",
+        badge: "ACRYLIC",
+    },
+    LauncherMaterialMeta {
+        material: LauncherMaterial::Wireframe,
+        slug: "wireframe",
+        title: "Wireframe",
+        summary: "Moldura arquitetônica minimalista de alta transparência com linhas finas técnicas",
+        badge: "WIRE",
+    },
+    LauncherMaterialMeta {
+        material: LauncherMaterial::Clay,
+        slug: "clay",
+        title: "Cerâmica / Clay",
+        summary: "Cartões táteis suaves com relevo interno duplo e profundidade quente",
+        badge: "CLAY",
+    },
+    LauncherMaterialMeta {
+        material: LauncherMaterial::Phosphor,
+        slug: "phosphor",
+        title: "Fósforo / CRT",
+        summary: "Painel recuado com scanlines sutis, tipografia mono e brilho de fósforo no acento",
+        badge: "CRT",
+    },
 ];
 
 impl LauncherMaterial {
@@ -1281,6 +1376,10 @@ impl LauncherMaterial {
             "neon" | "cyber" | "glow" => Some(Self::Neon),
             "paper" | "editorial" | "origami" => Some(Self::Paper),
             "oled" | "pitch" | "amoled" => Some(Self::Oled),
+            "acrylic" | "acrilico" | "mica" => Some(Self::Acrylic),
+            "wireframe" | "wire" | "fio" | "outline" => Some(Self::Wireframe),
+            "clay" | "ceramica" | "tactile" | "soft" => Some(Self::Clay),
+            "phosphor" | "crt" | "fosforo" | "scanline" => Some(Self::Phosphor),
             _ => None,
         }
     }
@@ -1466,6 +1565,111 @@ impl LauncherMaterial {
                         }}"
                     )
                 };
+                (st, css)
+            }
+            Self::Acrylic => {
+                st.shell_bg_alpha = if is_light { 0.84 } else { 0.74 };
+                st.shell_border_alpha = 0.42;
+                st.neutral_shell_border = true;
+                st.shell_bw = 1;
+                st.shell_radius = st.shell_radius.max(20);
+                st.card_radius = st.card_radius.max(14);
+                st.control_radius = st.control_radius.max(12);
+                st.pill_radius = 999;
+                let shadow = if is_light {
+                    "0 22px 58px rgba(0, 0, 0, 0.18)"
+                } else {
+                    "0 28px 72px rgba(0, 0, 0, 0.58)"
+                };
+                let css = format!(
+                    "{shell_sel} {{ \
+                        background-image: linear-gradient(168deg, alpha(@window_fg_color, 0.13) 0%, alpha(@accent_color, 0.08) 38%, transparent 72%, alpha(@window_fg_color, 0.05) 100%); \
+                        box-shadow: {shadow}, inset 0 1px 0 alpha(@window_fg_color, 0.36), inset 0 -1px 0 alpha(@accent_color, 0.16); \
+                    }}\n\
+                    {card_sel} {{ \
+                        background-color: alpha(@card_bg_color, 0.44); \
+                        background-image: linear-gradient(180deg, alpha(@window_fg_color, 0.06) 0%, transparent 60%); \
+                        border-color: alpha(@window_fg_color, 0.18); \
+                        box-shadow: inset 0 1px 0 alpha(@window_fg_color, 0.18); \
+                    }}"
+                );
+                (st, css)
+            }
+            Self::Wireframe => {
+                st.shell_bg_alpha = if is_light { 0.76 } else { 0.62 };
+                st.shell_border_alpha = 0.86;
+                st.neutral_shell_border = false;
+                st.shell_bw = 1;
+                st.shell_radius = 2;
+                st.card_radius = 2;
+                st.control_radius = 2;
+                st.pill_radius = 2;
+                st.thumb_radius = 2;
+                st.font_family = "'JetBrainsMono Nerd Font', 'Fira Mono', monospace";
+                st.letter_spacing = "0.55px";
+                let css = format!(
+                    "{shell_sel} {{ \
+                        background-image: linear-gradient(90deg, alpha(@accent_color, 0.08) 0%, transparent 10%, transparent 90%, alpha(@accent_color, 0.08) 100%); \
+                        box-shadow: 0 0 0 1px alpha(@accent_color, 0.24), inset 0 0 0 4px alpha(@window_bg_color, 0.32); \
+                    }}\n\
+                    {card_sel} {{ \
+                        background-color: alpha(@card_bg_color, 0.16); \
+                        border: 1px solid alpha(@accent_color, 0.32); \
+                    }}"
+                );
+                (st, css)
+            }
+            Self::Clay => {
+                st.shell_bg_alpha = 0.96;
+                st.shell_border_alpha = 0.20;
+                st.neutral_shell_border = true;
+                st.shell_bw = 1;
+                st.shell_radius = st.shell_radius.max(24);
+                st.card_radius = st.card_radius.max(16);
+                st.control_radius = st.control_radius.max(16);
+                st.pill_radius = 999;
+                let outer_shadow = if is_light {
+                    "0 20px 44px rgba(0, 0, 0, 0.16)"
+                } else {
+                    "0 24px 56px rgba(0, 0, 0, 0.62)"
+                };
+                let css = format!(
+                    "{shell_sel} {{ \
+                        background-image: linear-gradient(160deg, alpha(@window_fg_color, 0.07) 0%, transparent 46%, rgba(0, 0, 0, 0.10) 100%); \
+                        box-shadow: {outer_shadow}, inset 0 2px 4px alpha(@window_fg_color, 0.16), inset 0 -3px 6px rgba(0, 0, 0, 0.22); \
+                    }}\n\
+                    {card_sel} {{ \
+                        background-color: alpha(@card_bg_color, 0.84); \
+                        border-color: alpha(@window_fg_color, 0.12); \
+                        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.16), inset 0 1px 0 alpha(@window_fg_color, 0.18), inset 0 -2px 3px rgba(0, 0, 0, 0.14); \
+                    }}"
+                );
+                (st, css)
+            }
+            Self::Phosphor => {
+                st.shell_bg_alpha = if is_light { 0.97 } else { 0.95 };
+                st.shell_border_alpha = 0.88;
+                st.neutral_shell_border = false;
+                st.shell_bw = 2;
+                st.shell_radius = 4;
+                st.card_radius = 3;
+                st.control_radius = 3;
+                st.pill_radius = 3;
+                st.thumb_radius = 2;
+                st.font_family = "'JetBrainsMono Nerd Font', 'Fira Mono', monospace";
+                st.letter_spacing = "0.60px";
+                let scan_alpha = if is_light { "0.045" } else { "0.065" };
+                let css = format!(
+                    "{shell_sel} {{ \
+                        background-image: repeating-linear-gradient(0deg, alpha(@accent_color, {scan_alpha}) 0px, alpha(@accent_color, {scan_alpha}) 1px, transparent 1px, transparent 3px); \
+                        box-shadow: 0 22px 60px rgba(0, 0, 0, 0.64), 0 0 24px alpha(@accent_color, 0.26), inset 0 0 22px alpha(@accent_color, 0.10); \
+                    }}\n\
+                    {card_sel} {{ \
+                        background-color: alpha(@card_bg_color, 0.50); \
+                        border: 1px solid alpha(@accent_color, 0.30); \
+                        box-shadow: inset 2px 0 0 alpha(@accent_color, 0.72); \
+                    }}"
+                );
                 (st, css)
             }
         }
@@ -1738,8 +1942,8 @@ mod tests {
 
     #[test]
     fn launcher_layouts_and_materials_cover_all_themes_without_hex() {
-        assert_eq!(LAUNCHER_LAYOUTS.len(), 13);
-        assert_eq!(LAUNCHER_MATERIALS.len(), 6);
+        assert_eq!(LAUNCHER_LAYOUTS.len(), 20);
+        assert_eq!(LAUNCHER_MATERIALS.len(), 10);
         let mut l_slugs = HashSet::new();
         for m in LAUNCHER_LAYOUTS {
             assert!(l_slugs.insert(m.slug));

@@ -602,6 +602,17 @@ fn build_css(theme_id: u8) -> String {
             border-color: @accent_color;
             color: @accent_fg_color;
         }}
+        button.ts-tab-btn.ts-mat-btn {{
+            padding: 4px 10px;
+            font-size: 11px;
+        }}
+        .ts-mat-flow flowboxchild {{
+            padding: 0;
+            margin: 0;
+            background: transparent;
+            border: none;
+            outline: none;
+        }}
         button.ts-close {{
             background-image: linear-gradient(180deg, alpha(@window_fg_color, 0.09), alpha(@window_fg_color, 0.04));
             background-color: transparent;
@@ -1549,12 +1560,25 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     menu_bar.append(&btn_menu_test);
     menu_page.append(&menu_bar);
 
-    // Independent Surface Material Selector Bar (morphs all layout miniatures live!)
-    let mat_bar = GtkBox::new(Orientation::Horizontal, 6);
+    // Independent Surface Material Selector Bar (11 options wrapped cleanly across 2 rows; morphs all miniatures live!)
+    let mat_bar = GtkBox::new(Orientation::Horizontal, 10);
     mat_bar.add_css_class("ts-store-bar");
     let mat_title = Label::new(Some("Material:"));
     mat_title.add_css_class("ts-store-status");
+    mat_title.set_valign(gtk4::Align::Start);
+    mat_title.set_margin_top(5);
     mat_bar.append(&mat_title);
+
+    let mat_flow = FlowBox::new();
+    mat_flow.add_css_class("ts-mat-flow");
+    mat_flow.set_hexpand(true);
+    mat_flow.set_valign(gtk4::Align::Start);
+    mat_flow.set_selection_mode(gtk4::SelectionMode::None);
+    mat_flow.set_homogeneous(false);
+    mat_flow.set_min_children_per_line(4);
+    mat_flow.set_max_children_per_line(6);
+    mat_flow.set_column_spacing(6);
+    mat_flow.set_row_spacing(6);
 
     let mat_btn_handles: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
     let menu_canvases: Rc<RefCell<Vec<gtk4::DrawingArea>>> = Rc::new(RefCell::new(Vec::new()));
@@ -1608,6 +1632,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         for (key, label) in mat_entries {
             let b = Button::with_label(&label);
             b.add_css_class("ts-tab-btn");
+            b.add_css_class("ts-mat-btn");
             if *menu_material_state.borrow() == key {
                 b.add_css_class("ts-tab-active");
             }
@@ -1618,10 +1643,14 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 *m_st.borrow_mut() = k_click.clone();
                 ref_fn();
             });
-            mat_bar.append(&b);
+            let cell = gtk4::FlowBoxChild::new();
+            cell.set_focusable(false);
+            cell.set_child(Some(&b));
+            mat_flow.insert(&cell, -1);
             mat_btn_handles.borrow_mut().push((key, b));
         }
     }
+    mat_bar.append(&mat_flow);
     menu_page.append(&mat_bar);
 
     {

@@ -73,7 +73,7 @@
 
 > [!TIP]
 > **23 встроенных набора + официальный магазин GitHub (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) с 25 уникальными архитектурами по запросу и проверкой SHA-256 — 48 официальных шрифтов Arch, 48 эксклюзивных векторных курсоров (`Hyprcursor` + `Xcursor`) и ноль повторно использованных ассетов; все скриншоты сняты с реальной сессии без макетов.**
-> Переключение через **`Super + Ctrl + B`** или **`soberano-theme`** в терминале (нативная GTK4-студия `soberano-theme-rs`, 5 вкладок: **Themes**, **Bars · 26**, **Menu · 13** (13 макетов и 7 материалов лаунчера), **Lock · 23** (с кнопкой **Включить при входе**) и **Store · GitHub**). Тема одновременно применяет обои, геометрию панели (26 пресетов), синхронизированную типографику, схему Matugen, адаптивные шейдеры GLSL 300 es, кривые анимации, двойной курсор, SVG-эмблему и набор из 10 DSP-звуков Opus — без резидентного Python.
+> Переключение через **`Super + Ctrl + B`** или **`soberano-theme`** в терминале (нативная GTK4-студия `soberano-theme-rs`, 5 вкладок: **Themes**, **Bars · 26**, **Menu · 20** (20 макетов и 11 материалов лаунчера), **Lock · 23** (с кнопкой **Включить при входе**) и **Store · GitHub**). Тема одновременно применяет обои, геометрию панели (26 пресетов), синхронизированную типографику, схему Matugen, адаптивные шейдеры GLSL 300 es, кривые анимации, двойной курсор, SVG-эмблему и набор из 10 DSP-звуков Opus — без резидентного Python.
 
 ### Интерактивные звуки для каждой темы
 
@@ -137,7 +137,7 @@
 | :---: | :---: |
 | <img src="../../assets/screenshots/ferramenta-atalhos.webp" width="100%"> | <img src="../../assets/screenshots/soberano-overview.webp" width="100%"> |
 
-| Лаунчер Start-Tray (`soberano-launcher-rs` · 13 макетов) | Лаунчер Split-Inspector (`soberano-launcher-rs` · 7 материалов) |
+| Лаунчер Start-Tray (`soberano-launcher-rs` · 20 макетов) | Лаунчер Split-Inspector (`soberano-launcher-rs` · 11 материалов) |
 | :---: | :---: |
 | <img src="../../assets/screenshots/ecossistema-launcher-start.webp" width="100%"> | <img src="../../assets/screenshots/ecossistema-launcher-split.webp" width="100%"> |
 
@@ -149,8 +149,8 @@
 
 | Функция | Как открыть | Что показать |
 | :--- | :--- | :--- |
-| **48 тем + 26 панелей + 13 меню + Блокировка + Магазин** | `Super + Ctrl + B` | 5 вкладок Studio; **`Menu · 13`** меняет макет и материал лаунчера в реальном времени, а **`Lock · 23`** выбирает тему блокировки или включает `soberano-greeter` при входе |
-| **Нативный лаунчер (13 макетов + 7 материалов)** | `Super + D` / `V` / `C` | Fuzzy-поиск + frecency, действия `>`, **визуальный буфер обмена**, **инженерный калькулятор** (`DEC`/`HEX`/`BIN`) и `--dmenu` — заменяет `fuzzel` + `gnome-calculator` |
+| **48 тем + 26 панелей + 20 меню + Блокировка + Магазин** | `Super + Ctrl + B` | 5 вкладок Studio; **`Menu · 20`** меняет макет и материал лаунчера в реальном времени, а **`Lock · 23`** выбирает тему блокировки или включает `soberano-greeter` при входе |
+| **Нативный лаунчер (20 макетов + 11 материалов)** | `Super + D` / `V` / `C` | Fuzzy-поиск + frecency, действия `>`, **визуальный буфер обмена**, **инженерный калькулятор** (`DEC`/`HEX`/`BIN`) и `--dmenu` — заменяет `fuzzel` + `gnome-calculator` |
 | **Скриншоты, редактор Cairo и пипетка 11×11** | `Print` / `Super + Shift + S` / `P` | Замороженный захват `zwlr-screencopy`, редактор Cairo, закрепление на экране и лупа `11×11` — заменяет `grim`, `slurp`, `swappy` и `hyprpicker` |
 | **Оверлей сессии, Polkit и Alt+Tab** | `Super + X` / `Alt + Tab` | Оверлей S4/питания (`soberano-session-rs`), визуальный Alt+Tab (`soberano-switcher`) и headless Polkit `1,09 МБ PSS` (`-95,7%` против `hyprpolkitagent`) |
 | **Аудиоменеджер PipeWire** | `Super + Alt + O` | Виртуальные каналы (`Игры`, `Музыка`, `Голос`), маршрутизация приложений, виртуальные микрофоны и TOML-сцены — полная замена `pavucontrol` |
@@ -197,7 +197,7 @@
 | **Панель / оболочка** | `wayle` (`wayle-bin` GTK4 · **173,8 МБ PSS**, **23 GPU FD**) | `soberano-bar-rs` (чистый Rust `wl_shm` + Cairo · **13,8–22,4 МБ PSS**, **0 GPU FD**) | **`-87,1%`…`-92,1%` PSS · `0` GPU** |
 | **Polkit-агент** | `hyprpolkitagent` (Qt6/QML · **25,1 МБ** TotalPss) | `soberano-polkitd` (GIO headless · **0,4–1,09 МБ PSS**, 0 Qt/GTK) | **`-95,7%` ОЗУ (`23×`)** |
 | **HUD тем (3×)** | GTK4 Vulkan/GL с постоянным GPU-контекстом | `theme-hud` · `cockpit-bar` · `draft-ruler` (Cairo 2D) | **`-73%` PSS · `0` GPU** |
-| **Лаунчер + Calc + Clip** | `fuzzel` + `gnome-calculator` (**11,67 МиБ** + libadwaita) | `soberano-launcher-rs` (**850 КБ** · 13 макетов + 7 материалов) | **`-93%` диска · `0 МБ` idle** |
+| **Лаунчер + Calc + Clip** | `fuzzel` + `gnome-calculator` (**11,67 МиБ** + libadwaita) | `soberano-launcher-rs` (**850 КБ** · 20 макетов + 11 материалов) | **`-93%` диска · `0 МБ` idle** |
 | **Скриншот + Редактор + Лупа** | `grim` + `slurp` + `swappy` (GTK3) + `hyprpicker` | `soberano-shot-rs` (**752 КБ** · лупа 11×11 + Cairo) | **`4→1` бин · `0 МБ` idle** |
 | **Аудио PipeWire** | `pavucontrol` (GTK4/gtkmm-4.0 + libpulse) | `soberano-audiod` (**2,1–2,6 МБ PSS**, 0 GTK) + GUI по запросу | **`0` GTK · `0 МБ` GUI** |
 | **Обзор и Alt+Tab** | `quickshell` (**6,20 МиБ** + Qt6/QML резидентно) | `soberano-overview-rs` + `soberano-switcher` (**848 КБ**) | **`0` Qt6 · `0 МБ` idle** |
@@ -213,7 +213,7 @@
 | **Панель** | `soberano-bar-rs` | Нативная Wayland-панель на чистом Rust (`0 GTK4 / 0 GPU FD`, `13,8–22,4 МБ PSS`), уведомления, SNI+DBusMenu трей, попапы, OSD и Matugen (заменяет `wayle-bin`) |
 | **Обзор** | `soberano-overview-rs` | Сетка рабочих столов с живыми миниатюрами (GTK4 + layer-shell) |
 | **Цвета** | `matugen` (`matugen-bin`) | Material Design 3 для soberano-bar-rs, Hyprland, Kitty, Fuzzel, Btop и GTK3/4 |
-| **Лаунчер / Calc / Clip** | `soberano-launcher-rs` | 13 макетов + 7 материалов, визуальный буфер, калькулятор и `--dmenu` (заменяет `fuzzel` + `gnome-calculator`) |
+| **Лаунчер / Calc / Clip** | `soberano-launcher-rs` | 20 макетов + 11 материалов, визуальный буфер, калькулятор и `--dmenu` (заменяет `fuzzel` + `gnome-calculator`) |
 | **Скриншоты / Polkit / Сессия** | `soberano-shot-rs` · `soberano-polkitd` · `soberano-session-rs` | Редактор Cairo + лупа 11×11, Polkit `1,09 МБ PSS` (`-95,7%`), оверлей S4 |
 | **Вход и блокировка** | `soberano-lock-rs` / `soberano-greeter` | Единый 60 FPS WGSL-движок для `ext-session-lock-v1` и `greetd` (заменяет `hyprlock` + `sddm`) |
 | **Обои** | `awww` (`awww-daemon`) | Плавные переходы 144 FPS (~2.7 МБ ОЗУ) |
@@ -238,7 +238,7 @@ flowchart LR
 
   subgraph T["02 - Themes, 13-Layout Menu, Live Wallpaper & Shaders"]
     Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["soberano-bar-rs, Launcher, Kitty, Btop, GTK, Cursors"]
-    Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 13 Menus, 23 Locks, 25 Store)"] --> Matugen
+    Theme["soberano-theme-rs (5 Tabs: 23 Themes, 26 Bars, 20 Menus, 23 Locks, 25 Store)"] --> Matugen
     Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (adaptive Matugen Cairo -73% PSS)"]
     WP["wallpaper-picker-rs (awww + Steam Workshop QR + LWE 165 fps)"] --> Overlay["v3-hardlink Overlay + PKGV + 125 Hz Shim + EGL(0)"]
     WP --> Matugen
@@ -329,7 +329,7 @@ cd ~/dotfiles
 | :--- | :--- |
 | `Super + Enter` | Терминал Kitty |
 | `Super + Q` / `Super + Shift + Q` | Закрыть окно / Принудительно завершить процесс |
-| `Super + D` | Нативный лаунчер (`soberano-launcher-rs` — 13 макетов, 7 материалов) |
+| `Super + D` | Нативный лаунчер (`soberano-launcher-rs` — 20 макетов, 11 материалов) |
 | `Super + Space` | Плавающий / тайлинговый режим |
 | `Super + Shift + S` / `Print` / `Super + P` | Замороженный скриншот + редактор Cairo / Пипетка `11×11` (`soberano-shot-rs`) |
 | `Alt + Tab` / `Super + X` | Визуальный `soberano-switcher` / Оверлей сессии и S4 (`soberano-session-rs`) |

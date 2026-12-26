@@ -35,7 +35,7 @@ fn print_help() {
            soberano-theme-rs variant [toggle|light|dark|status] Alterna a variante claro/escuro do tema ativo\n\
            soberano-theme-rs preset                Abre o Soberano Studio (aba Barras Wayle)\n\
            soberano-theme-rs preset <1..26 | nome> Aplica um dos 26 presets de barra Wayle\n\
-           soberano-theme-rs menu                  Abre o Soberano Studio (aba Menu · 13 layouts)\n\
+           soberano-theme-rs menu                  Abre o Soberano Studio (aba Menu · 20 layouts)\n\
            soberano-theme-rs menu <auto|layout> [auto|material] Define layout e material do launcher\n\
            soberano-theme-rs lock                  Abre o Soberano Studio (aba Bloqueio · 23)\n\
            soberano-theme-rs lock <auto|1..23|slug> Define o tema exclusivo da tela de bloqueio\n\
@@ -420,8 +420,13 @@ fn main() {
                     let cur_l = soberano_theme_style::read_launcher_layout_setting();
                     let cur_m = soberano_theme_style::read_launcher_material_setting();
                     println!("Menu atual: layout='{cur_l}' material='{cur_m}'");
+                    println!("\nArquiteturas ({}):", soberano_theme_style::LAUNCHER_LAYOUTS.len());
                     for lm in soberano_theme_style::LAUNCHER_LAYOUTS {
-                        println!("  {:<16} — {:<16} {}", lm.slug, lm.title, lm.summary);
+                        println!("  {:<16} — {:<20} {}", lm.slug, lm.title, lm.summary);
+                    }
+                    println!("\nMateriais de superfície ({} + auto):", soberano_theme_style::LAUNCHER_MATERIALS.len());
+                    for mm in soberano_theme_style::LAUNCHER_MATERIALS {
+                        println!("  {:<16} — {:<18} {}", mm.slug, mm.title, mm.summary);
                     }
                 }
                 return;

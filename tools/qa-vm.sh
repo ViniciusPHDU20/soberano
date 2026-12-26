@@ -813,10 +813,10 @@ wp_ws=$(capture_layer_tool "$HOME/dotfiles/scripts/wallpaper-picker-rs --worksho
 ov_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-overview.sh" "soberano-overview-rs" "suite-overview-origami" "$HOME/dotfiles/scripts/soberano-overview.sh")
 pkill -f '^/.*soberano-overview-rs$' >/dev/null 2>&1 || true
 ln_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs" "soberano-launcher" "suite-launcher-origami" "$HOME/dotfiles/scripts/soberano-launcher-rs")
-# Verify ALL 13 structural launcher layouts render cleanly within 1920x1080 bounds on generic CPU
+# Verify ALL 20 structural launcher layouts render cleanly within 1920x1080 bounds on generic CPU
 ln_all_ok=0
 ln_all_fail=""
-for ly in spotlight gnome-grid start-tray android-drawer split-inspector dock-rail command-bar bento-deck terminal-deck corner-pad right-sheet halo-search stage-hero; do
+for ly in spotlight gnome-grid start-tray android-drawer split-inspector dock-rail command-bar bento-deck terminal-deck corner-pad right-sheet halo-search stage-hero category-hub dual-shelf dynamic-island arcade-strip radial-orbit tactical-hud bottom-strip; do
     lwh=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout $ly" "soberano-launcher" "" "pkill -f soberano-launcher-rs" 25 0.25)
     lw="${lwh%x*}"; lh="${lwh#*x}"
     if [ -n "$lw" ] && [ -n "$lh" ] && [ "$lw" -gt 0 ] && [ "$lh" -gt 0 ] && [ "$lw" -le 1920 ] && [ "$lh" -le 1080 ]; then
@@ -826,18 +826,20 @@ for ly in spotlight gnome-grid start-tray android-drawer split-inspector dock-ra
         bad=1
     fi
 done
-if [ "$ln_all_ok" -eq 13 ]; then
-    printf "OK   Launcher | all 13/13 structural layouts rendered within 1920x1080\n"
+if [ "$ln_all_ok" -eq 20 ]; then
+    printf "OK   Launcher | all 20/20 structural layouts rendered within 1920x1080\n"
 else
-    printf "FAIL Launcher | %d/13 ok; failed: %s\n" "$ln_all_ok" "$ln_all_fail"
+    printf "FAIL Launcher | %d/20 ok; failed: %s\n" "$ln_all_ok" "$ln_all_fail"
 fi
 if [ "$CAPTURE_FLAG" -eq 1 ]; then
     capture_layer_tool "$HOME/dotfiles/scripts/soberano-theme-rs menu" "soberano-theme-studio" "suite-studio-menu" "pkill -f soberano-theme-rs" 35 1.2 >/dev/null
-    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout gnome-grid --material glass" "soberano-launcher" "suite-launcher-gnome" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
-    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout start-tray --material neon" "soberano-launcher" "suite-launcher-start" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
-    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout split-inspector --material brutalist" "soberano-launcher" "suite-launcher-split" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
-    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout android-drawer --material oled" "soberano-launcher" "suite-launcher-android" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
-    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout bento-deck --material paper" "soberano-launcher" "suite-launcher-bento" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout category-hub --material acrylic" "soberano-launcher" "suite-launcher-category" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout dual-shelf --material clay" "soberano-launcher" "suite-launcher-shelf" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout dynamic-island --material acrylic" "soberano-launcher" "suite-launcher-island" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout arcade-strip --material neon" "soberano-launcher" "suite-launcher-arcade" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout radial-orbit --material wireframe" "soberano-launcher" "suite-launcher-radial" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout tactical-hud --material phosphor" "soberano-launcher" "suite-launcher-tactical" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
+    capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout bottom-strip --material clay" "soberano-launcher" "suite-launcher-bottom" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
 fi
 ss_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-session-rs" "soberano-session" "suite-session-origami" "$HOME/dotfiles/scripts/soberano-session-rs")
 pk_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-polkit-rs --preview" "soberano-polkit" "suite-polkit-origami" "pkill -f soberano-polkit-rs.*--preview")
@@ -1054,7 +1056,7 @@ done
 # Hero desktop shot: clean Biolum Reef with dashboard open (identical to active v2.7.0 look)
 cp -f /tmp/qa-gallery/tema-biolum-reef.png /tmp/qa-gallery/soberano-desktop.png
 
-# 2) All 13 structural launcher layouts across distinct themes and all 7 material options (Auto + 6 materials)
+# 2) All 20 structural launcher layouts across distinct themes and all 11 material options (Auto + 10 materials)
 MENU_SPECS=(
     "1:spotlight:auto"
     "23:gnome-grid:glass"
@@ -1069,6 +1071,13 @@ MENU_SPECS=(
     "4:right-sheet:matte"
     "7:halo-search:oled"
     "19:stage-hero:neon"
+    "9:category-hub:acrylic"
+    "14:dual-shelf:clay"
+    "8:dynamic-island:acrylic"
+    "22:arcade-strip:neon"
+    "20:radial-orbit:wireframe"
+    "17:tactical-hud:phosphor"
+    "5:bottom-strip:clay"
 )
 for spec in "${MENU_SPECS[@]}"; do
     IFS=':' read -r tid ly mat <<< "$spec"

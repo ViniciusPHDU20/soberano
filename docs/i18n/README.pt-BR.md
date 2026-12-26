@@ -73,7 +73,7 @@ O **Soberano** foi desenvolvido com um motor de temas responsivo integrado ao Ma
 
 > [!TIP]
 > **São 23 bundles nativos + Loja GitHub oficial (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) com 25 arquiteturas multi-edge sob demanda verificadas por SHA-256 — 48 fontes oficiais distintas do Arch, 48 pacotes de cursor vetorial exclusivos (`Hyprcursor` + `Xcursor`) e zero asset reaproveitado; todas as capturas são da sessão real, sem mockup.**
-> Alterne com **`Super + Ctrl + B`** ou **`soberano-theme`** no terminal (estúdio GTK4 nativo `soberano-theme-rs`, **5 abas**: **Temas**, **Barras · 26**, **Menu · 13** com 13 layouts e 7 materiais do lançador, **Bloqueio · 23** com **Ativar no Login** e **Loja · GitHub**). Cada tema aplica wallpaper, geometria da barra (26 presets + bordas customizadas), tipografia própria sincronizada em barra/GTK4/Launcher/HUD/Kitty, dashboard e esquema Matugen, shaders GLSL 300 es adaptativos, curva de animação, cursor vetorial (`Hyprcursor` + `Xcursor`), emblema SVG e pack de 10 sons DSP em Opus — de uma vez, sem Python residente.
+> Alterne com **`Super + Ctrl + B`** ou **`soberano-theme`** no terminal (estúdio GTK4 nativo `soberano-theme-rs`, **5 abas**: **Temas**, **Barras · 26**, **Menu · 20** com 20 layouts e 11 materiais do lançador, **Bloqueio · 23** com **Ativar no Login** e **Loja · GitHub**). Cada tema aplica wallpaper, geometria da barra (26 presets + bordas customizadas), tipografia própria sincronizada em barra/GTK4/Launcher/HUD/Kitty, dashboard e esquema Matugen, shaders GLSL 300 es adaptativos, curva de animação, cursor vetorial (`Hyprcursor` + `Xcursor`), emblema SVG e pack de 10 sons DSP em Opus — de uma vez, sem Python residente.
 
 ### Som interativo por tema
 
@@ -140,7 +140,7 @@ Todas as telas abaixo são binários nativos em Rust (GTK4 + `gtk4-layer-shell` 
 | :---: | :---: |
 | <img src="../../assets/screenshots/ferramenta-atalhos.webp" width="100%"> | <img src="../../assets/screenshots/soberano-overview.webp" width="100%"> |
 
-| Launcher Bandeja Start (`soberano-launcher-rs` · 13 layouts) | Launcher Split-Inspector (`soberano-launcher-rs` · 7 materiais) |
+| Launcher Bandeja Start (`soberano-launcher-rs` · 20 layouts) | Launcher Split-Inspector (`soberano-launcher-rs` · 11 materiais) |
 | :---: | :---: |
 | <img src="../../assets/screenshots/ecossistema-launcher-start.webp" width="100%"> | <img src="../../assets/screenshots/ecossistema-launcher-split.webp" width="100%"> |
 
@@ -152,8 +152,8 @@ Todas as telas abaixo são binários nativos em Rust (GTK4 + `gtk4-layer-shell` 
 
 | Recurso | Como abrir | O que mostrar |
 | :--- | :--- | :--- |
-| **48 Temas + 26 Barras + 13 Menus + Bloqueio + Loja** | `Super + Ctrl + B` | Troque entre temas escuros, claros (`Yamanote Shinjuku`, `E-Ink Broadsheet`) e de jogos nas **5 abas do Studio**; **`Menu · 13`** muda geometria e material do lançador ao vivo e **`Bloqueio · 23`** escolhe tema próprio ou ativa o `soberano-greeter` no login |
-| **Lançador Nativo (13 Layouts + 7 Materiais)** | `Super + D` / `Super + V` / `Super + C` | Busca fuzzy + frecency, ações `>`, **Clipboard visual** (miniaturas e swatches de cor), **Calculadora científica** (`DEC`/`HEX`/`BIN`), janelas abertas e `--dmenu` — aposenta `fuzzel` + `gnome-calculator` |
+| **48 Temas + 26 Barras + 20 Menus + Bloqueio + Loja** | `Super + Ctrl + B` | Troque entre temas escuros, claros (`Yamanote Shinjuku`, `E-Ink Broadsheet`) e de jogos nas **5 abas do Studio**; **`Menu · 20`** muda geometria e material do lançador ao vivo e **`Bloqueio · 23`** escolhe tema próprio ou ativa o `soberano-greeter` no login |
+| **Lançador Nativo (20 Layouts + 11 Materiais)** | `Super + D` / `Super + V` / `Super + C` | Busca fuzzy + frecency, ações `>`, **Clipboard visual** (miniaturas e swatches de cor), **Calculadora científica** (`DEC`/`HEX`/`BIN`), janelas abertas e `--dmenu` — aposenta `fuzzel` + `gnome-calculator` |
 | **Captura, Editor Vetorial & Lupa 11×11** | `Print` / `Super + Shift + S` / `Super + P` | Captura congelada `zwlr-screencopy-manager-v1`, editor Cairo (setas, caixas, blur mosaico, passos, texto), pin flutuante e Conta-Gotas `11×11` — aposenta `grim`, `slurp`, `swappy` e `hyprpicker` |
 | **Gestor de Áudio PipeWire** | `Super + Alt + O` | Crie canais virtuais (`Jogos`, `Música`, `Voz`), roteie apps por regra/override, crie microfones virtuais com mix e salve cenas TOML (daemon `2,6 MB PSS`) — aposenta o `pavucontrol` |
 | **Central de Updates & Autônomo** | `Super + Alt + U` ou clique na barra | Escolha perfil (`fast`/`aur`/`source`), atualize **Só Soberano** sem senha ou ative o **Modo Autônomo** (1× senha, `visudo` sem wildcards, adia em jogos/bateria) |
@@ -169,7 +169,7 @@ Todas as telas abaixo são binários nativos em Rust (GTK4 + `gtk4-layer-shell` 
 - **Instalador TUI (`dialog`) com autodetecção de hardware**: identifica GPU (NVIDIA híbrida/dedicada, AMD, Intel ou VM), microarquitetura real da CPU (`znver5`, `alderlake`, `skylake`, etc.), extensões vetoriais e chassi (ativa gestos de touchpad em notebooks). Calibra `CFLAGS="-march=native -O3 -pipe -fno-plt"` e `MAKEFLAGS` com proteção anti-OOM em `/etc/makepkg.conf.d/`.
 - **Central de Updates & Modo Autônomo (`soberano-sysup-rs`)**: unifica o perfil escolhido na instalação (`fast` binário, `aur` parcial ou `source` Gentoo-style), sincroniza o Soberano sem `sudo`, oferece agendamento (`Manual`, `Auto 2h`, `Diário HH:MM`) e um **Modo Autônomo Headless** opt-in que atualiza o sistema oficial + Soberano sem pedir senha toda hora, adiando durante jogos, tela cheia ou bateria.
 - **Soberano Native Shell (`soberano-bar-rs`) + 48 Temas Completos**: shell Wayland em Rust puro (`wl_shm` + Cairo + GIO D-Bus, `0 GTK4`, `0 GPU FDs`, `13,8–22,4 MB PSS`, troca de temas em `~328 ms`) aposentando `wayle-bin` (`173,8 MB PSS`, `23 GPU FDs`), com 23 bundles nativos + 25 pacotes na Loja GitHub verificados por SHA-256, 26 presets de barra com pré-visualização Cairo, 48 fontes oficiais do Arch, 48 cursores duais (`Hyprcursor` + `Xcursor`) e 480 sons DSP em `.opus`.
-- **Ecossistema Wayland Próprio (25 Binários Rust + 1 Shim)**: aposenta **12+ pacotes legados** com ferramentas nativas próprias (`soberano-bar-rs` em `13,8–22,4 MB PSS` / `0 GPU FDs`, `soberano-launcher-rs` com 13 layouts e 7 materiais, `soberano-shot-rs` + lupa 11×11, `soberano-polkitd` em `0,4–1,09 MB PSS`, `soberano-session-rs`, `soberano-switcher`, `soberano-audiod` em `2,1–2,6 MB PSS` e `soberano-lock-rs`/`soberano-greeter` a 60 FPS); `migrations/0009-wayle-to-soberano-bar.sh`, `soberano-setup-greeter.sh` e `soberano-cleanup-legacy.sh` migram instalações existentes com segurança e rollback automático.
+- **Ecossistema Wayland Próprio (25 Binários Rust + 1 Shim)**: aposenta **12+ pacotes legados** com ferramentas nativas próprias (`soberano-bar-rs` em `13,8–22,4 MB PSS` / `0 GPU FDs`, `soberano-launcher-rs` com 20 layouts e 11 materiais, `soberano-shot-rs` + lupa 11×11, `soberano-polkitd` em `0,4–1,09 MB PSS`, `soberano-session-rs`, `soberano-switcher`, `soberano-audiod` em `2,1–2,6 MB PSS` e `soberano-lock-rs`/`soberano-greeter` a 60 FPS); `migrations/0009-wayle-to-soberano-bar.sh`, `soberano-setup-greeter.sh` e `soberano-cleanup-legacy.sh` migram instalações existentes com segurança e rollback automático.
 - **Paleta Matugen & Shaders GLSL**: extração Material Design 3 em tempo real (`Super + Alt + B`) com fallback neutro para wallpapers monocromáticos, sincronismo de temas claros (`matugen_light`) e 19 shaders `#version 300 es` (`Super + Alt + S`).
 
 ---
@@ -192,11 +192,11 @@ Substituiu o upstream `wayle-bin` (Rust/GTK4, `173,8 MB PSS`, `23 GPU FDs`) pela
 - **`display-picker-rs` (Super + M)**: Gerenciador gráfico de monitores, resoluções, taxas de atualização (Hz) e escala HiDPI. Utiliza `gtk4::WindowHandle` integrado à GPU do Hyprland, eliminando qualquer atraso de arrasto do cursor (movimentação 1:1 com latência zero).
 - **`soberano-cockpit-bar-rs` (Preset 18)**: Barra inferior GTK4 `layer-shell` do bundle Cockpit Split Dual-Surface — relógio com calendário, notificações, volume e rede em ilhas. Sobe e desce junto com o preset 18 e herda a paleta do Matugen via `~/.config/gtk-4.0/gtk.css`, sem extração de cor própria.
 - **`soberano-draft-ruler-rs` (Preset 19 — Blueprint Cyanotype)**: Régua vetorial em GTK4 `layer-shell` + Cairo no topo da tela (com pass-through de ponteiro e stream `--watch-geo`) que desenha escala calibrada em pixels e cotas CAD vivas para a janela em foco via `.socket.sock`/`.socket2.sock`.
-- **`soberano-theme-rs` (Super + Ctrl + B — Motor de Temas, Matugen, Animações, Menu, Bloqueio & Soberano Studio)**: Motor nativo em Rust + GTK4 para aplicar os 23 temas oficiais, pacotes externos da Loja (`.tar.zst` com verificação SHA-256), 26 presets de barra, 13 layouts + 7 materiais do lançador (`menu`), esquemas Matugen (`scheme`), perfis de animação Hyprland (`animations`), configuração cirúrgica do lockscreen/greeter (`lock`) e shaders GLSL ES 300 adaptativos — zero `jq` em runtime; inclui o estúdio visual `Soberano Studio` com **5 abas** (`Temas`, `Barras · 26`, **`Menu · 13`** com 9 miniaturas Cairo ao vivo, `Bloqueio · 23` com `Testar agora` e **`Ativar no Login`**, e `Loja`).
+- **`soberano-theme-rs` (Super + Ctrl + B — Motor de Temas, Matugen, Animações, Menu, Bloqueio & Soberano Studio)**: Motor nativo em Rust + GTK4 para aplicar os 23 temas oficiais, pacotes externos da Loja (`.tar.zst` com verificação SHA-256), 26 presets de barra, 20 layouts + 11 materiais do lançador (`menu`), esquemas Matugen (`scheme`), perfis de animação Hyprland (`animations`), configuração cirúrgica do lockscreen/greeter (`lock`) e shaders GLSL ES 300 adaptativos — zero `jq` em runtime; inclui o estúdio visual `Soberano Studio` com **5 abas** (`Temas`, `Barras · 26`, **`Menu · 20`** com 20 miniaturas Cairo ao vivo, `Bloqueio · 23` com `Testar agora` e **`Ativar no Login`**, e `Loja`).
 - **`soberano-theme-hud-rs` (Motor Cairo por Tema)**: Binário unificado `--hud <modo>` / `--watch <modo>` para os decks vetoriais, selo *Hanko* flutuante, linha TTY mainframe, cabeçalho editorial suíço, asas corona e os HUDs horológico, sonar, origami, VU PipeWire e bioluminescente.
 - **`soberano-soundd-rs` (Daemon + CLI de Som)**: Daemon residente em Rust puro (`0,6 MB` privados / `2,6 MB` RSS, `0` wakeups em idle via `.socket2.sock` + D-Bus) e utilitário integrado (`--play`, `--boot`, `--ctl`, `--menu`) sem dependência de Bash pesado ou `which`, com fallback para temas da Loja GitHub.
 - **`soberano-power-rs` (Super + G / F2 / Shift + Q — Energia, GameMode & Kill Ativo)**: Motor zero-deps para perfis (`eco`/`balanced`/`compute`), GameMode Extreme com trava `flock`, helper root endurecido (`/usr/local/libexec/soberano-power-helper`) e encerramento seguro da janela ativa (`--kill-active` lendo `.socket.sock` em Rust puro, sem `jq`).
-- **`soberano-launcher-rs` (`Super + D` / `Super + V` / `Super + C` — Lançador Unificado, Clipboard Visual & Calculadora)**: Lançador nativo Rust + GTK4 com **13 layouts estruturais** (`spotlight`, `gnome-grid`, `start-tray`, `android-drawer`, `split-inspector`, `dock-rail`, `command-bar`, `bento-deck`, `terminal-deck`, `corner-pad`, `right-sheet`, `halo-search`, `stage-hero`) e **7 materiais de superfície** (`auto`/`glass`/`matte`/`brutalist`/`neon`/`paper`/`oled`), busca fuzzy + frecency, ações Soberano `>`, histórico visual do clipboard com miniaturas e swatches de cor, calculadora científica (`DEC`/`HEX`/`BIN`), janelas abertas e modo `--dmenu` (`850 KB`, `1–9 ms/tecla`, `0 MB` idle); aposenta `fuzzel` e `gnome-calculator`.
+- **`soberano-launcher-rs` (`Super + D` / `Super + V` / `Super + C` — Lançador Unificado, Clipboard Visual & Calculadora)**: Lançador nativo Rust + GTK4 com **20 layouts estruturais** (`spotlight`, `gnome-grid`, `start-tray`, `android-drawer`, `split-inspector`, `dock-rail`, `command-bar`, `bento-deck`, `terminal-deck`, `corner-pad`, `right-sheet`, `halo-search`, `stage-hero`, `category-hub`, `dual-shelf`, `dynamic-island`, `arcade-strip`, `radial-orbit`, `tactical-hud`, `bottom-strip`) e **11 materiais de superfície** (`auto`/`glass`/`matte`/`brutalist`/`neon`/`paper`/`oled`/`acrylic`/`wireframe`/`clay`/`phosphor`), busca fuzzy + frecency, ações Soberano `>`, histórico visual do clipboard com miniaturas e swatches de cor, calculadora científica (`DEC`/`HEX`/`BIN`), janelas abertas e modo `--dmenu` (`884 KB`, `1–9 ms/tecla`, `0 MB` idle); aposenta `fuzzel` e `gnome-calculator`.
 - **`soberano-shot-rs` (`Print` / `Super + Shift + S` / `Super + P` — Captura, Editor Vetorial & Lupa 11×11)**: Captura congelada via `zwlr-screencopy-manager-v1`, editor vetorial Cairo integrado (setas, caixas, elipses, pincel, marca-texto, blur mosaico, passos numerados, texto), pin flutuante na tela e Conta-Gotas com lupa `11×11` (`HEX`/`RGB`/`HSL`, `752 KB`, `0 MB` idle); aposenta `grim`, `slurp`, `swappy` e `hyprpicker`.
 - **`soberano-polkitd` + `soberano-polkit-rs` (Agente Polkit Split Nativo)**: Daemon headless puro `gio` no System D-Bus (`388 KB`, `14` libs `.so`, `0` GTK/Qt/GPU, **`1,09 MB PSS`** idle — **`-95,7%` de RAM (`23×` menos)** que `hyprpolkitagent` Qt6/QML com `25,1 MB TotalPss`) que dispara `soberano-polkit-rs --dialog` nos 48 temas somente durante pedidos de elevação.
 - **`soberano-session-rs` (`Super + X` / `Ctrl + Alt + Delete` — Overlay de Sessão & S4)**: Overlay visual GTK4 layer-shell (Bloquear, Suspender, Hibernar S4 validando swap/`resume=`, Reiniciar, Desligar, Sair) com confirmação segura (`480 KB`, `0 MB` idle).
@@ -222,7 +222,7 @@ Medido ao vivo via `/proc/<pid>/smaps_rollup` em `AMD Ryzen 9 9950X`, `RTX 3060 
 | **Desktop Shell / Barra** | `wayle` (`wayle-bin` GTK4 · **173,8 MB PSS**, **23 GPU FDs**) | `soberano-bar-rs` (Rust puro `wl_shm` + Cairo · **13,8–22,4 MB PSS**, **0 GPU FDs**) | **`-87,1%` a `-92,1%` PSS · `0` GPU** |
 | **Agente Polkit Residente** | `hyprpolkitagent` (Qt6/QML/Kirigami · **25,1 MB** TotalPss) | `soberano-polkitd` (GIO headless · **0,4–1,09 MB PSS**, 0 Qt/GTK) + GUI efêmera | **`-95,7%` RAM (`23×`)** |
 | **HUDs de Tema (3×)** | GTK4 Vulkan/GL com contexto GPU permanente | `theme-hud` · `cockpit-bar` · `draft-ruler` (Cairo 2D puro) | **`-73%` PSS · `0` GPU FDs** |
-| **Lançador + Calc + Clipboard** | `fuzzel` + `gnome-calculator` (**11,67 MiB** + libadwaita/gtksourceview5) | `soberano-launcher-rs` (**850 KB** · 13 layouts + 7 materiais · `1–9 ms`) | **`-93%` disco · `0 MB` idle** |
+| **Lançador + Calc + Clipboard** | `fuzzel` + `gnome-calculator` (**11,67 MiB** + libadwaita/gtksourceview5) | `soberano-launcher-rs` (**884 KB** · 20 layouts + 11 materiais · `1–9 ms`) | **`-93%` disco · `0 MB` idle** |
 | **Print + Editor + Color Picker** | 4 pacotes: `grim` + `slurp` + `swappy` (GTK3) + `hyprpicker` | `soberano-shot-rs` (**752 KB** · 1 binário, lupa 11×11 + Cairo) | **`4→1` bin · `0 MB` idle** |
 | **Áudio PipeWire & Canais** | `pavucontrol` (GTK4/gtkmm-4.0 + libpulse) | `soberano-audiod` (**2,1–2,6 MB PSS**, 0 GTK) + GUI sob demanda | **`0` libs GTK · `0 MB` GUI** |
 | **Overview & Alt+Tab Visual** | `quickshell` (**6,20 MiB** + Qt6/QML/Wayland residente) | `soberano-overview-rs` + `soberano-switcher` (**848 KB**) | **`0` Qt6 · `0 MB` idle** |
@@ -236,7 +236,7 @@ Medido ao vivo via `/proc/<pid>/smaps_rollup` em `AMD Ryzen 9 9950X`, `RTX 3060 
 | :--- | :--- | :--- |
 | **Compositor** | `Hyprland` (`hyprland.lua`) | Gerenciador de janelas Wayland configurado 100% em Lua nativo (`144Hz`, VRR, Direct Scanout) |
 | **Desktop Shell** | `soberano-bar-rs` | Shell/Barra Wayland em Rust puro (`0 GTK4 / 0 GPU FDs`, `13,8–22,4 MB PSS`), Notificações, Bandeja SNI+DBusMenu, Popups, OSD, CAVA e Matugen (aposenta `wayle-bin`) |
-| **Launcher / Calc / Clip** | `soberano-launcher-rs` | 13 layouts estruturais + 7 materiais, apps fuzzy, clipboard visual, calculadora científica e `--dmenu` (aposenta `fuzzel` + `gnome-calculator`) |
+| **Launcher / Calc / Clip** | `soberano-launcher-rs` | 20 layouts estruturais + 11 materiais, apps fuzzy, clipboard visual, calculadora científica e `--dmenu` (aposenta `fuzzel` + `gnome-calculator`) |
 | **Print & Color Picker** | `soberano-shot-rs` | Captura congelada `zwlr-screencopy`, editor Cairo, pin flutuante e lupa 11×11 (aposenta `grim`/`slurp`/`swappy`/`hyprpicker`) |
 | **Overview & Alt+Tab** | `soberano-overview-rs` | Grid de workspaces com miniaturas ao vivo + switcher visual MRU `soberano-switcher` (aposenta `quickshell`) |
 | **Lock & Tela de Login** | `soberano-lock-rs` / `soberano-greeter` | Motor único 60 FPS `wgpu` + 23 temas WGSL para `ext-session-lock-v1` e login `greetd` (aposenta `hyprlock` + `sddm`) |
@@ -261,9 +261,9 @@ flowchart LR
     Hypr --> Polkit["soberano-polkitd (GIO D-Bus · 0,4-1,09 MB PSS)"]
   end
 
-  subgraph T["02 - Temas, Menu 13 Layouts, Live Wallpaper e Shaders"]
+  subgraph T["02 - Temas, Menu 20 Layouts, Live Wallpaper e Shaders"]
     Matugen["matugen + soberano-cursors-gen-rs"] --> Targets["soberano-bar-rs, Launcher, Kitty, Btop, GTK, Cursores"]
-    Theme["soberano-theme-rs (5 Abas: 23 Temas, 26 Barras, 13 Menus, 23 Locks, 25 Loja)"] --> Matugen
+    Theme["soberano-theme-rs (5 Abas: 23 Temas, 26 Barras, 20 Menus, 23 Locks, 25 Loja)"] --> Matugen
     Theme --> Shaders["GLSL ES 300 + soberano-theme-hud-rs (adaptive Matugen Cairo -73% PSS)"]
     WP["wallpaper-picker-rs (awww + Oficina Steam QR + LWE 165 fps)"] --> Overlay["Overlay v3-hardlink + PKGV + Shim 125 Hz + EGL(0)"]
     WP --> Matugen
@@ -427,7 +427,7 @@ O **Soberano Update** (`Super + Alt + U`, clique esquerdo no botão de updates d
 | `Super + Enter` | Abrir Terminal Kitty |
 | `Super + Q` | Fechar Janela Focada |
 | `Super + Shift + Q` | Forçar Finalização do Processo Ativo (`KillActiveProcess`) |
-| `Super + D` | Lançador Nativo Unificado (`soberano-launcher-rs` — 13 layouts, 7 materiais, ações `>`) |
+| `Super + D` | Lançador Nativo Unificado (`soberano-launcher-rs` — 20 layouts, 11 materiais, ações `>`) |
 | `Super + Espaço` | Alternar Janela Flutuante / Tiling |
 | `Super + Shift + S` / `Print` | **Captura Congelada + Editor Vetorial Cairo** (`soberano-shot-rs`) |
 | `Super + Print` | Captura de Tela Inteira (`soberano-shot-rs`) |
@@ -439,7 +439,7 @@ O **Soberano Update** (`Super + Alt + U`, clique esquerdo no botão de updates d
 | `Super + W` | Galeria de Wallpapers GTK4 & Oficina Steam Integrada (Login QR + LWE `165 fps`) |
 | `Super + Shift + W` | Seletor de Wallpapers Animados (Steam Wallpaper Engine + Matugen) |
 | `Super + Alt + W` | Wallpaper Aleatório com Transição + Matugen |
-| `Super + Ctrl + B` | Soberano Studio (`soberano-theme-rs` — 5 abas: Temas, 26 Barras, 13 Menus, 23 Locks, Loja) |
+| `Super + Ctrl + B` | Soberano Studio (`soberano-theme-rs` — 5 abas: Temas, 26 Barras, 20 Menus, 23 Locks, Loja) |
 | `Super + Alt + M` | Controle dos Sons do Sistema (volume, mudo, desligar, testar) |
 | `Super + Alt + O` | Gestor de Áudio Soberano (`soberano-audio` — canais, microfones virtuais, apps e cenas PipeWire) |
 | `Super + Alt + U` | Central de Atualizações Soberano (`soberano-sysup-rs` — sistema, projeto, perfis e modo autônomo) |
@@ -552,7 +552,7 @@ soberano/
 │   ├── soberano-setup-greeter.sh # Migração segura de DM/lockscreen (manter/substituir/remover + rollback automático)
 │   ├── soberano-cleanup-legacy.sh # Remoção segura de legados (wayle-bin, pavucontrol, hyprlock, swaylock, quickshell, etc.)
 │   ├── soberano-bar-rs           # Shell/barra Wayland nativa (0 GTK4, 0 GPU FDs, 13,8–22,4 MB PSS)
-│   ├── soberano-launcher-rs      # Lançador unificado (13 layouts + 7 materiais, clipboard, calc, --dmenu)
+│   ├── soberano-launcher-rs      # Lançador unificado (20 layouts + 11 materiais, clipboard, calc, --dmenu)
 │   ├── soberano-shot-rs          # Captura congelada + editor vetorial Cairo + Conta-Gotas lupa 11×11
 │   ├── soberano-polkitd          # Daemon Polkit headless GIO (0,4–1,09 MB PSS, 0 GTK/Qt/GPU = -95,7% RAM)
 │   ├── soberano-polkit-rs        # Diálogo Polkit GTK4 efêmero nos 48 temas

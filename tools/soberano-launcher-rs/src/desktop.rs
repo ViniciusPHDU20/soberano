@@ -17,6 +17,7 @@ pub struct AppEntry {
     pub exec: String,
     pub terminal: bool,
     pub keywords: String,
+    pub categories: Vec<String>,
     pub is_action: bool,
 }
 
@@ -29,6 +30,34 @@ impl AppEntry {
         } else {
             &self.id
         }
+    }
+
+    pub fn primary_category(&self) -> &'static str {
+        if self.is_action {
+            return "Sistema";
+        }
+        for raw in &self.categories {
+            let c = raw.to_ascii_lowercase();
+            match c.as_str() {
+                "game" | "emulator" | "arcade" | "actiongame" | "strategygame" => return "Jogos",
+                "network" | "webbrowser" | "email" | "chat" | "instantmessaging" | "filetransfer" => {
+                    return "Internet";
+                }
+                "development" | "ide" | "debugger" | "revisioncontrol" | "terminalemulator" => {
+                    return "Dev";
+                }
+                "audiovideo" | "audio" | "video" | "music" | "player" | "graphics" | "photography" => {
+                    return "Mídia";
+                }
+                "office" | "education" | "science" | "wordprocessor" | "spreadsheet" => {
+                    return "Escritório";
+                }
+                "system" | "settings" | "hardwaresettings" | "packagemanager" | "monitor"
+                | "security" | "desktopsettings" => return "Sistema",
+                _ => {}
+            }
+        }
+        "Utilitários"
     }
 }
 
@@ -48,10 +77,10 @@ pub fn builtin_actions() -> Vec<AppEntry> {
         action(
             "soberano.action.menu-layouts",
             "Layouts & Materiais do Menu",
-            "Escolher entre 13 arquiteturas (Gnome, Start, Android, Split, Bento, Terminal, Palco) e 7 materiais",
+            "Escolher entre 20 arquiteturas do Soberano Menu e 11 opções de material",
             "preferences-desktop-theme",
             &format!("{scripts}/soberano-theme-rs menu"),
-            "menu launcher layout material gnome android start kickoff bento split terminal corner sheet halo stage hero glass oled",
+            "menu launcher layout material gnome android start kickoff bento split terminal corner sheet halo stage hero category shelf island arcade radial tactical bottom glass acrylic wireframe clay phosphor oled",
         ),
         action(
             "soberano.action.wallpapers",
@@ -169,6 +198,7 @@ fn action(
         exec: exec.to_string(),
         terminal: false,
         keywords: keywords.to_string(),
+        categories: vec!["System".to_string()],
         is_action: true,
     }
 }
@@ -261,6 +291,7 @@ pub fn parse_desktop_file(id: &str, raw: &str) -> Option<AppEntry> {
     let mut icon = String::new();
     let mut exec = String::new();
     let mut keywords = String::new();
+    let mut categories: Vec<String> = Vec::new();
     let mut terminal = false;
     let mut no_display = false;
     let mut hidden = false;
@@ -303,6 +334,11 @@ pub fn parse_desktop_file(id: &str, raw: &str) -> Option<AppEntry> {
                     keywords.push(' ');
                 }
                 keywords.push_str(val);
+            }
+            "Categories" => {
+                for cat in val.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                    categories.push(cat.to_string());
+                }
             }
             "Terminal" => terminal = val.eq_ignore_ascii_case("true"),
             "NoDisplay" => no_display = val.eq_ignore_ascii_case("true"),
@@ -356,6 +392,7 @@ pub fn parse_desktop_file(id: &str, raw: &str) -> Option<AppEntry> {
         exec,
         terminal,
         keywords,
+        categories,
         is_action: false,
     })
 }
@@ -540,9 +577,11 @@ Comment=Browse the Web
 Icon=firefox
 Exec=/usr/lib/firefox/firefox %u --new-window
 Keywords=browser;internet;
+Categories=Network;WebBrowser;
 "#;
         let app = parse_desktop_file("firefox.desktop", raw).unwrap();
         assert_eq!(app.name, "Navegador Firefox");
+        assert_eq!(app.primary_category(), "Internet");
         assert_eq!(
             parse_exec_argv(&app.exec),
             vec!["/usr/lib/firefox/firefox", "--new-window"]

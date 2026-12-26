@@ -1784,66 +1784,209 @@ pub fn draw_launcher_preview(
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
-    // Material visual properties applied live to every miniature
+    // Material visual properties applied live to every miniature (100% Matugen, light & dark safe)
     let is_light_palette = pal.window_bg.luminance() > 0.45;
-    let (surf_rgb, surf_alpha, border_rgb, border_alpha, border_w, radius, draw_grid, draw_glow, draw_paper) =
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum MatFx {
+        None,
+        Grid,
+        Glow,
+        Paper,
+        Acrylic,
+        Wireframe,
+        Clay,
+        Phosphor,
+    }
+    let (surf_rgb, surf_alpha, border_rgb, border_alpha, border_w, radius, mat_fx) =
         match material_key {
-            "glass" => (pal.window_bg, 0.72, pal.window_fg, 0.36, 1.0, 10.0, false, false, false),
-            "matte" => (pal.window_bg, 0.96, pal.window_fg, 0.24, 1.0, 7.0, false, false, false),
-            "brutalist" => (pal.window_bg, 0.96, pal.accent, 0.94, 1.8, 0.0, true, false, false),
-            "neon" => (pal.window_bg, 0.88, pal.accent, 0.96, 1.6, 7.0, false, true, false),
-            "paper" => (pal.card_bg.mix(pal.window_fg, 0.08), 0.97, pal.window_fg, 0.28, 1.0, 3.0, false, false, true),
-            "oled" if is_light_palette => (pal.window_bg, 0.99, pal.accent, 0.40, 1.2, 6.0, false, false, false),
-            "oled" => (Rgb::new(0.0, 0.0, 0.0), 0.98, pal.accent, 0.78, 1.2, 6.0, false, false, false),
-            _ => (pal.card_bg.mix(pal.window_bg, 0.45), 0.92, pal.accent, 0.55, 1.2, 8.0, false, false, false),
+            "glass" => (pal.window_bg, 0.72, pal.window_fg, 0.36, 1.0, 10.0, MatFx::None),
+            "matte" => (pal.window_bg, 0.96, pal.window_fg, 0.24, 1.0, 7.0, MatFx::None),
+            "brutalist" => (pal.window_bg, 0.96, pal.accent, 0.94, 1.8, 0.0, MatFx::Grid),
+            "neon" => (pal.window_bg, 0.88, pal.accent, 0.96, 1.6, 7.0, MatFx::Glow),
+            "paper" => (
+                pal.card_bg.mix(pal.window_fg, 0.08),
+                0.97,
+                pal.window_fg,
+                0.28,
+                1.0,
+                3.0,
+                MatFx::Paper,
+            ),
+            "oled" if is_light_palette => {
+                (pal.window_bg, 0.99, pal.accent, 0.40, 1.2, 6.0, MatFx::None)
+            }
+            "oled" => (Rgb::new(0.0, 0.0, 0.0), 0.98, pal.accent, 0.78, 1.2, 6.0, MatFx::None),
+            "acrylic" => (
+                pal.window_bg.mix(pal.window_fg, if is_light_palette { 0.06 } else { 0.14 }),
+                0.60,
+                pal.window_fg,
+                0.52,
+                1.1,
+                12.0,
+                MatFx::Acrylic,
+            ),
+            "wireframe" => (pal.window_bg, 0.22, pal.accent, 0.95, 1.15, 0.0, MatFx::Wireframe),
+            "clay" => (
+                pal.card_bg.mix(pal.accent, if is_light_palette { 0.12 } else { 0.18 }),
+                0.98,
+                pal.window_fg,
+                0.26,
+                1.6,
+                14.0,
+                MatFx::Clay,
+            ),
+            "phosphor" => (
+                pal.window_bg.mix(pal.accent, if is_light_palette { 0.10 } else { 0.18 }),
+                0.94,
+                pal.accent,
+                0.96,
+                1.5,
+                4.0,
+                MatFx::Phosphor,
+            ),
+            _ => (
+                pal.card_bg.mix(pal.window_bg, 0.45),
+                0.92,
+                pal.accent,
+                0.55,
+                1.2,
+                8.0,
+                MatFx::None,
+            ),
         };
 
     let draw_shell_box = |cr: &Context, x: f64, y: f64, sw: f64, sh: f64, r_override: Option<f64>| {
         let r = r_override.unwrap_or(radius);
-        if draw_glow {
-            pal.accent.set_rgba(cr, 0.22);
-            rounded_rect(cr, x - 3.0, y - 3.0, sw + 6.0, sh + 6.0, r + 2.0);
+        if mat_fx == MatFx::Glow || mat_fx == MatFx::Phosphor {
+            pal.accent.set_rgba(cr, if mat_fx == MatFx::Phosphor { 0.28 } else { 0.22 });
+            rounded_rect(cr, x - 3.5, y - 3.5, sw + 7.0, sh + 7.0, r + 2.5);
+            let _ = cr.fill();
+        }
+        if mat_fx == MatFx::Clay {
+            // Soft outer clay drop cushion
+            cr.set_source_rgba(0.0, 0.0, 0.0, if is_light_palette { 0.18 } else { 0.42 });
+            rounded_rect(cr, x + 2.5, y + 3.5, sw, sh, r);
             let _ = cr.fill();
         }
         surf_rgb.set_rgba(cr, surf_alpha);
         rounded_rect(cr, x, y, sw, sh, r);
         let _ = cr.fill();
 
-        if draw_grid {
-            let _ = cr.save();
-            rounded_rect(cr, x, y, sw, sh, r);
-            cr.clip();
-            pal.accent.set_rgba(cr, 0.14);
-            cr.set_line_width(0.6);
-            let mut gx = x + 10.0;
-            while gx < x + sw {
-                cr.move_to(gx, y);
-                cr.line_to(gx, y + sh);
-                gx += 10.0;
+        match mat_fx {
+            MatFx::Grid => {
+                let _ = cr.save();
+                rounded_rect(cr, x, y, sw, sh, r);
+                cr.clip();
+                pal.accent.set_rgba(cr, 0.14);
+                cr.set_line_width(0.6);
+                let mut gx = x + 10.0;
+                while gx < x + sw {
+                    cr.move_to(gx, y);
+                    cr.line_to(gx, y + sh);
+                    gx += 10.0;
+                }
+                let mut gy = y + 10.0;
+                while gy < y + sh {
+                    cr.move_to(x, gy);
+                    cr.line_to(x + sw, gy);
+                    gy += 10.0;
+                }
+                let _ = cr.stroke();
+                let _ = cr.restore();
             }
-            let mut gy = y + 10.0;
-            while gy < y + sh {
-                cr.move_to(x, gy);
-                cr.line_to(x + sw, gy);
-                gy += 10.0;
+            MatFx::Paper => {
+                let _ = cr.save();
+                rounded_rect(cr, x, y, sw, sh, r);
+                cr.clip();
+                pal.window_fg.set_rgba(cr, 0.08);
+                cr.set_line_width(0.6);
+                let mut gy = y + 9.0;
+                while gy < y + sh {
+                    cr.move_to(x, gy);
+                    cr.line_to(x + sw, gy);
+                    gy += 9.0;
+                }
+                let _ = cr.stroke();
+                let _ = cr.restore();
             }
-            let _ = cr.stroke();
-            let _ = cr.restore();
-        }
-        if draw_paper {
-            let _ = cr.save();
-            rounded_rect(cr, x, y, sw, sh, r);
-            cr.clip();
-            pal.window_fg.set_rgba(cr, 0.08);
-            cr.set_line_width(0.6);
-            let mut gy = y + 9.0;
-            while gy < y + sh {
-                cr.move_to(x, gy);
-                cr.line_to(x + sw, gy);
-                gy += 9.0;
+            MatFx::Acrylic => {
+                // Frosted diagonal sheen + bright top specular edge
+                let _ = cr.save();
+                rounded_rect(cr, x, y, sw, sh, r);
+                cr.clip();
+                pal.window_fg.set_rgba(cr, if is_light_palette { 0.14 } else { 0.13 });
+                cr.new_path();
+                cr.move_to(x + sw * 0.10, y);
+                cr.line_to(x + sw * 0.54, y);
+                cr.line_to(x + sw * 0.24, y + sh);
+                cr.line_to(x - sw * 0.10, y + sh);
+                cr.close_path();
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, if is_light_palette { 0.45 } else { 0.48 });
+                cr.set_line_width(1.6);
+                cr.move_to(x + r.max(2.0), y + 1.2);
+                cr.line_to(x + sw - r.max(2.0), y + 1.2);
+                let _ = cr.stroke();
+                let _ = cr.restore();
             }
-            let _ = cr.stroke();
-            let _ = cr.restore();
+            MatFx::Wireframe => {
+                // Inner architectural inset frame + 4 precision corner L-brackets
+                pal.accent.set_rgba(cr, 0.34);
+                cr.set_line_width(0.65);
+                rounded_rect(cr, x + 3.5, y + 3.5, (sw - 7.0).max(2.0), (sh - 7.0).max(2.0), 0.0);
+                let _ = cr.stroke();
+                pal.accent.set_rgba(cr, 0.98);
+                cr.set_line_width(1.8);
+                let tick = 7.0_f64.min(sw * 0.18).min(sh * 0.18);
+                cr.move_to(x, y + tick);
+                cr.line_to(x, y);
+                cr.line_to(x + tick, y);
+                cr.move_to(x + sw - tick, y);
+                cr.line_to(x + sw, y);
+                cr.line_to(x + sw, y + tick);
+                cr.move_to(x, y + sh - tick);
+                cr.line_to(x, y + sh);
+                cr.line_to(x + tick, y + sh);
+                cr.move_to(x + sw - tick, y + sh);
+                cr.line_to(x + sw, y + sh);
+                cr.line_to(x + sw, y + sh - tick);
+                let _ = cr.stroke();
+            }
+            MatFx::Clay => {
+                // Sculpted inner highlight rim (top-left) and ceramic cushion shade (bottom-right)
+                let _ = cr.save();
+                rounded_rect(cr, x, y, sw, sh, r);
+                cr.clip();
+                pal.window_fg.set_rgba(cr, if is_light_palette { 0.32 } else { 0.24 });
+                cr.set_line_width(2.6);
+                rounded_rect(cr, x + 1.8, y + 1.8, sw - 2.0, sh - 2.0, (r - 1.5).max(0.0));
+                let _ = cr.stroke();
+                cr.set_source_rgba(0.0, 0.0, 0.0, if is_light_palette { 0.14 } else { 0.30 });
+                cr.set_line_width(2.4);
+                rounded_rect(cr, x - 1.2, y - 1.2, sw - 1.5, sh - 1.5, (r - 1.0).max(0.0));
+                let _ = cr.stroke();
+                let _ = cr.restore();
+            }
+            MatFx::Phosphor => {
+                // Dense horizontal CRT scanlines + luminous top phosphor sweep
+                let _ = cr.save();
+                rounded_rect(cr, x, y, sw, sh, r);
+                cr.clip();
+                pal.accent.set_rgba(cr, 0.22);
+                cr.set_line_width(0.85);
+                let mut gy = y + 3.0;
+                while gy < y + sh {
+                    cr.move_to(x, gy);
+                    cr.line_to(x + sw, gy);
+                    gy += 3.2;
+                }
+                let _ = cr.stroke();
+                pal.accent.set_rgba(cr, 0.55);
+                cr.rectangle(x, y, sw, 2.2);
+                let _ = cr.fill();
+                let _ = cr.restore();
+            }
+            MatFx::None | MatFx::Glow => {}
         }
 
         border_rgb.set_rgba(cr, border_alpha);
@@ -2385,6 +2528,416 @@ pub fn draw_launcher_preview(
                 }
             }
         }
+        "category-hub" => {
+            // Wide centered catalog shell: left vertical category rail + right search + 4x2 app grid
+            let sw = w * 0.88;
+            let sh = h * 0.86;
+            let sx = (w - sw) * 0.5;
+            let sy = (h - sh) * 0.5;
+            draw_shell_box(cr, sx, sy, sw, sh, None);
+            let rail_w = sw * 0.24;
+            pal.card_bg.set_rgba(cr, 0.72);
+            rounded_rect(cr, sx + 1.0, sy + 1.0, rail_w, sh - 2.0, radius.min(6.0));
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.45);
+            cr.set_line_width(1.0);
+            cr.move_to(sx + rail_w + 1.0, sy + 4.0);
+            cr.line_to(sx + rail_w + 1.0, sy + sh - 4.0);
+            let _ = cr.stroke();
+            for i in 0..7 {
+                let ty = sy + 7.0 + i as f64 * 14.0;
+                let active = i == 0;
+                if active {
+                    pal.accent.set_rgba(cr, 0.36);
+                    rounded_rect(cr, sx + 5.0, ty, rail_w - 9.0, 10.5, radius.min(4.0));
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, 0.96);
+                    rounded_rect(cr, sx + 5.0, ty, 2.5, 10.5, 1.2);
+                    let _ = cr.fill();
+                } else {
+                    pal.window_fg.set_rgba(cr, 0.12);
+                    rounded_rect(cr, sx + 5.0, ty, rail_w - 9.0, 10.5, radius.min(4.0));
+                    let _ = cr.fill();
+                }
+                pal.accent.set_rgba(cr, if active { 0.96 } else { 0.52 });
+                cr.new_path();
+                cr.arc(sx + 12.0, ty + 5.2, 2.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, if active { 0.90 } else { 0.52 });
+                rounded_rect(cr, sx + 17.0, ty + 4.0, rail_w - 26.0, 2.5, 1.2);
+                let _ = cr.fill();
+            }
+            let rx = sx + rail_w + 8.0;
+            let rw = sw - rail_w - 15.0;
+            draw_search(cr, rx, sy + 8.0, rw, 10.0, true);
+            let cols = 4;
+            let gap = 5.0;
+            let tw = (rw - (cols - 1) as f64 * gap) / cols as f64;
+            let th = 36.0;
+            for r in 0..2 {
+                for c in 0..cols {
+                    let tx = rx + c as f64 * (tw + gap);
+                    let ty = sy + 24.0 + r as f64 * (th + 6.0);
+                    let active = r == 0 && c == 0;
+                    if active {
+                        pal.accent.set_rgba(cr, 0.30);
+                    } else {
+                        pal.card_bg.set_rgba(cr, 0.58);
+                    }
+                    rounded_rect(cr, tx, ty, tw, th, radius.min(6.0));
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, if active { 0.96 } else { 0.58 });
+                    rounded_rect(cr, tx + tw * 0.5 - 7.0, ty + 6.0, 14.0, 14.0, 4.0);
+                    let _ = cr.fill();
+                    pal.window_fg.set_rgba(cr, if active { 0.90 } else { 0.55 });
+                    rounded_rect(cr, tx + 5.0, ty + th - 9.0, tw - 10.0, 2.6, 1.2);
+                    let _ = cr.fill();
+                }
+            }
+        }
+        "dual-shelf" => {
+            // Bottom-center 3-tier shelf: search + 5 pinned cards + 2x2 grid + bottom user/power bar
+            let sw = w * 0.78;
+            let sh = h * 0.80;
+            let sx = (w - sw) * 0.5;
+            let sy = h - sh - 4.0;
+            draw_shell_box(cr, sx, sy, sw, sh, Some(radius.max(8.0)));
+            draw_search(cr, sx + 10.0, sy + 6.0, sw - 20.0, 9.5, true);
+            let cols = 5;
+            let gap = 5.0;
+            let pw = (sw - 20.0 - (cols - 1) as f64 * gap) / cols as f64;
+            for c in 0..cols {
+                let px = sx + 10.0 + c as f64 * (pw + gap);
+                let py = sy + 20.0;
+                if c == 0 {
+                    pal.accent.set_rgba(cr, 0.32);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.62);
+                }
+                rounded_rect(cr, px, py, pw, 22.0, radius.min(5.0));
+                let _ = cr.fill();
+                pal.accent.set_rgba(cr, if c == 0 { 0.96 } else { 0.62 });
+                cr.new_path();
+                cr.arc(px + pw * 0.5, py + 8.0, 4.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, 0.58);
+                rounded_rect(cr, px + 5.0, py + 15.5, pw - 10.0, 2.4, 1.1);
+                let _ = cr.fill();
+            }
+            pal.accent.set_rgba(cr, 0.35);
+            cr.set_line_width(0.8);
+            cr.move_to(sx + 10.0, sy + 46.5);
+            cr.line_to(sx + sw - 10.0, sy + 46.5);
+            let _ = cr.stroke();
+            let gw = (sw - 26.0) * 0.5;
+            for r in 0..2 {
+                for c in 0..2 {
+                    let gx = sx + 10.0 + c as f64 * (gw + 6.0);
+                    let gy = sy + 51.0 + r as f64 * 16.0;
+                    if r == 0 && c == 0 {
+                        pal.accent.set_rgba(cr, 0.28);
+                    } else {
+                        pal.card_bg.set_rgba(cr, 0.56);
+                    }
+                    rounded_rect(cr, gx, gy, gw, 12.5, radius.min(4.0));
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, 0.78);
+                    rounded_rect(cr, gx + 4.0, gy + 3.0, 6.5, 6.5, 2.0);
+                    let _ = cr.fill();
+                    pal.window_fg.set_rgba(cr, 0.68);
+                    rounded_rect(cr, gx + 14.0, gy + 4.8, gw * 0.52, 2.6, 1.2);
+                    let _ = cr.fill();
+                }
+            }
+            pal.card_bg.set_rgba(cr, 0.84);
+            rounded_rect(cr, sx + 1.0, sy + sh - 16.0, sw - 2.0, 15.0, radius.min(6.0));
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.92);
+            cr.new_path();
+            cr.arc(sx + 14.0, sy + sh - 8.5, 4.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.72);
+            rounded_rect(cr, sx + 22.0, sy + sh - 10.0, 34.0, 3.0, 1.5);
+            let _ = cr.fill();
+            for i in 0..3 {
+                pal.accent.set_rgba(cr, if i == 2 { 0.94 } else { 0.45 });
+                cr.new_path();
+                cr.arc(
+                    sx + sw - 12.0 - i as f64 * 10.5,
+                    sy + sh - 8.5,
+                    3.0,
+                    0.0,
+                    std::f64::consts::TAU,
+                );
+                let _ = cr.fill();
+            }
+        }
+        "dynamic-island" => {
+            // Top-center morphing notch pill expanding into a floating 5x2 horizontal icon ribbon
+            let pill_w = w * 0.52;
+            let pill_x = (w - pill_w) * 0.5;
+            draw_shell_box(cr, pill_x, 6.0, pill_w, 16.0, Some(8.0));
+            pal.accent.set_rgba(cr, 0.98);
+            cr.new_path();
+            cr.arc(pill_x + 10.0, 14.0, 3.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.72);
+            rounded_rect(cr, pill_x + 18.0, 12.2, pill_w * 0.46, 3.5, 1.7);
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.40);
+            rounded_rect(cr, pill_x + pill_w - 26.0, 10.0, 18.0, 8.0, 4.0);
+            let _ = cr.fill();
+            let sw = w * 0.80;
+            let sh = h * 0.50;
+            let sx = (w - sw) * 0.5;
+            let sy = 26.0;
+            draw_shell_box(cr, sx, sy, sw, sh, Some(radius.max(12.0)));
+            let cols = 5;
+            let gap = 6.0;
+            let cw = (sw - 18.0 - (cols - 1) as f64 * gap) / cols as f64;
+            for r in 0..2 {
+                for c in 0..cols {
+                    let cx = sx + 9.0 + c as f64 * (cw + gap);
+                    let cy = sy + 8.0 + r as f64 * 27.0;
+                    let active = r == 0 && c == 2;
+                    if active {
+                        pal.accent.set_rgba(cr, 0.34);
+                    } else {
+                        pal.card_bg.set_rgba(cr, 0.60);
+                    }
+                    rounded_rect(cr, cx, cy, cw, 22.0, radius.min(6.0));
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, if active { 0.98 } else { 0.60 });
+                    rounded_rect(cr, cx + cw * 0.5 - 5.0, cy + 3.5, 10.0, 10.0, 3.0);
+                    let _ = cr.fill();
+                    pal.window_fg.set_rgba(cr, if active { 0.90 } else { 0.54 });
+                    rounded_rect(cr, cx + 5.0, cy + 16.5, cw - 10.0, 2.2, 1.0);
+                    let _ = cr.fill();
+                }
+            }
+        }
+        "arcade-strip" => {
+            // Full-width vertically centered console cinema band: hero spotlight + 5 tall poster cards
+            let sy = h * 0.12;
+            let sh = h * 0.76;
+            draw_shell_box(cr, 0.0, sy, w, sh, Some(0.0));
+            pal.accent.set_rgba(cr, 0.90);
+            cr.rectangle(0.0, sy, w, 2.0);
+            cr.rectangle(0.0, sy + sh - 2.0, w, 2.0);
+            let _ = cr.fill();
+            let hx = 10.0;
+            let hy = sy + 6.0;
+            let hw = w - 20.0;
+            pal.accent.set_rgba(cr, 0.22);
+            rounded_rect(cr, hx, hy, hw, 24.0, radius.min(5.0));
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.94);
+            rounded_rect(cr, hx + 6.0, hy + 4.0, 16.0, 16.0, 4.0);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.90);
+            rounded_rect(cr, hx + 28.0, hy + 6.5, hw * 0.36, 4.0, 1.8);
+            let _ = cr.fill();
+            pal.window_fg.set_rgba(cr, 0.52);
+            rounded_rect(cr, hx + 28.0, hy + 14.0, hw * 0.26, 2.6, 1.2);
+            let _ = cr.fill();
+            pal.accent.set_rgba(cr, 0.94);
+            rounded_rect(cr, hx + hw - 36.0, hy + 7.0, 28.0, 10.0, 5.0);
+            let _ = cr.fill();
+            let cols = 5;
+            let gap = 7.0;
+            let pw = (w - 20.0 - (cols - 1) as f64 * gap) / cols as f64;
+            let py = sy + 35.0;
+            let ph = sh - 43.0;
+            for c in 0..cols {
+                let px = 10.0 + c as f64 * (pw + gap);
+                let active = c == 0;
+                if active {
+                    pal.accent.set_rgba(cr, 0.32);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.62);
+                }
+                rounded_rect(cr, px, py, pw, ph, radius.min(6.0));
+                let _ = cr.fill();
+                if active {
+                    pal.accent.set_rgba(cr, 0.96);
+                    cr.set_line_width(1.4);
+                    rounded_rect(cr, px + 0.7, py + 0.7, pw - 1.4, ph - 1.4, radius.min(6.0));
+                    let _ = cr.stroke();
+                }
+                pal.accent.set_rgba(cr, if active { 0.98 } else { 0.58 });
+                rounded_rect(cr, px + pw * 0.5 - 8.5, py + 8.0, 17.0, 17.0, 4.5);
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, if active { 0.92 } else { 0.55 });
+                rounded_rect(cr, px + 6.0, py + ph - 13.0, pw - 12.0, 3.0, 1.4);
+                let _ = cr.fill();
+                pal.accent.set_rgba(cr, if active { 0.85 } else { 0.30 });
+                rounded_rect(cr, px + 10.0, py + ph - 7.0, pw - 20.0, 2.2, 1.0);
+                let _ = cr.fill();
+            }
+        }
+        "radial-orbit" => {
+            // Fullscreen veil + concentric Cairo orbital rings & 8 reticle spokes + 4x2 circular medallions
+            surf_rgb.set_rgba(cr, (surf_alpha * 0.54).min(0.66));
+            cr.rectangle(0.0, 0.0, w, h);
+            let _ = cr.fill();
+            let cx = w * 0.5;
+            let cy = h * 0.54;
+            for &(rad, alpha, lw) in &[(56.0, 0.24, 1.2), (41.0, 0.42, 1.4), (24.0, 0.60, 1.2)] {
+                pal.accent.set_rgba(cr, alpha);
+                cr.set_line_width(lw);
+                cr.new_path();
+                cr.arc(cx, cy, rad, 0.0, std::f64::consts::TAU);
+                let _ = cr.stroke();
+            }
+            pal.accent.set_rgba(cr, 0.30);
+            cr.set_line_width(0.85);
+            for s in 0..8 {
+                let ang = s as f64 * std::f64::consts::FRAC_PI_4;
+                cr.move_to(cx + ang.cos() * 24.0, cy + ang.sin() * 24.0);
+                cr.line_to(cx + ang.cos() * 62.0, cy + ang.sin() * 62.0);
+            }
+            let _ = cr.stroke();
+            draw_search(cr, w * 0.24, 9.0, w * 0.52, 13.0, true);
+            let cols = 4;
+            let dx = 46.0;
+            let x0 = cx - dx * 1.5;
+            for r in 0..2 {
+                for c in 0..cols {
+                    let mx = x0 + c as f64 * dx;
+                    let my = 46.0 + r as f64 * 46.0;
+                    let active = r == 0 && c == 1;
+                    if active {
+                        pal.accent.set_rgba(cr, 0.32);
+                        cr.new_path();
+                        cr.arc(mx, my, 16.5, 0.0, std::f64::consts::TAU);
+                        let _ = cr.fill();
+                    }
+                    surf_rgb.set_rgba(cr, surf_alpha.max(0.84));
+                    cr.new_path();
+                    cr.arc(mx, my, 13.0, 0.0, std::f64::consts::TAU);
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, if active { 0.98 } else { 0.55 });
+                    cr.set_line_width(if active { 1.8 } else { 1.0 });
+                    cr.new_path();
+                    cr.arc(mx, my, 13.0, 0.0, std::f64::consts::TAU);
+                    let _ = cr.stroke();
+                    pal.accent.set_rgba(cr, if active { 0.98 } else { 0.65 });
+                    cr.new_path();
+                    cr.arc(mx, my, 5.0, 0.0, std::f64::consts::TAU);
+                    let _ = cr.fill();
+                    pal.window_fg.set_rgba(cr, 0.62);
+                    rounded_rect(cr, mx - 11.0, my + 16.0, 22.0, 2.4, 1.2);
+                    let _ = cr.fill();
+                }
+            }
+        }
+        "tactical-hud" => {
+            // Sharp military HUD panel: live telemetry bar [LOAD / RAM / CLOCK] + 2x3 numbered tactical cards
+            let sw = w * 0.84;
+            let sh = h * 0.84;
+            let sx = (w - sw) * 0.5;
+            let sy = (h - sh) * 0.5;
+            draw_shell_box(cr, sx, sy, sw, sh, Some(radius.min(2.0)));
+            pal.accent.set_rgba(cr, 0.96);
+            cr.set_line_width(2.0);
+            let bt = 10.0;
+            let ox = sx - 4.0;
+            let oy = sy - 4.0;
+            let ow = sw + 8.0;
+            let oh = sh + 8.0;
+            cr.move_to(ox, oy + bt);
+            cr.line_to(ox, oy);
+            cr.line_to(ox + bt, oy);
+            cr.move_to(ox + ow - bt, oy);
+            cr.line_to(ox + ow, oy);
+            cr.line_to(ox + ow, oy + bt);
+            cr.move_to(ox, oy + oh - bt);
+            cr.line_to(ox, oy + oh);
+            cr.line_to(ox + bt, oy + oh);
+            cr.move_to(ox + ow - bt, oy + oh);
+            cr.line_to(ox + ow, oy + oh);
+            cr.line_to(ox + ow, oy + oh - bt);
+            let _ = cr.stroke();
+            pal.accent.set_rgba(cr, 0.18);
+            cr.rectangle(sx + 1.0, sy + 1.0, sw - 2.0, 15.0);
+            let _ = cr.fill();
+            let chip_w = (sw - 28.0) / 3.0;
+            for i in 0..3 {
+                let cx = sx + 8.0 + i as f64 * (chip_w + 6.0);
+                pal.card_bg.set_rgba(cr, 0.82);
+                rounded_rect(cr, cx, sy + 3.5, chip_w, 10.0, 2.0);
+                let _ = cr.fill();
+                pal.accent.set_rgba(cr, 0.95);
+                rounded_rect(cr, cx + 3.0, sy + 6.5, chip_w * (0.45 + i as f64 * 0.14), 3.6, 1.0);
+                let _ = cr.fill();
+            }
+            draw_search(cr, sx + 8.0, sy + 20.0, sw - 16.0, 10.0, false);
+            let gap = 6.0;
+            let cw = (sw - 16.0 - gap) * 0.5;
+            for r in 0..3 {
+                for c in 0..2 {
+                    let cx = sx + 8.0 + c as f64 * (cw + gap);
+                    let cy = sy + 35.0 + r as f64 * 23.0;
+                    let active = r == 0 && c == 0;
+                    if active {
+                        pal.accent.set_rgba(cr, 0.28);
+                    } else {
+                        pal.card_bg.set_rgba(cr, 0.58);
+                    }
+                    rounded_rect(cr, cx, cy, cw, 19.0, 2.0);
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, if active { 0.98 } else { 0.45 });
+                    cr.rectangle(cx, cy, 3.0, 19.0);
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, if active { 0.95 } else { 0.55 });
+                    rounded_rect(cr, cx + 6.0, cy + 5.5, 9.0, 8.0, 1.5);
+                    let _ = cr.fill();
+                    pal.window_fg.set_rgba(cr, if active { 0.92 } else { 0.56 });
+                    rounded_rect(cr, cx + 19.0, cy + 5.5, cw * 0.44, 3.2, 1.2);
+                    let _ = cr.fill();
+                    pal.window_fg.set_rgba(cr, 0.36);
+                    rounded_rect(cr, cx + 19.0, cy + 11.5, cw * 0.30, 2.2, 1.0);
+                    let _ = cr.fill();
+                    pal.accent.set_rgba(cr, if active { 0.55 } else { 0.22 });
+                    rounded_rect(cr, cx + cw - 20.0, cy + 6.0, 15.0, 7.0, 2.0);
+                    let _ = cr.fill();
+                }
+            }
+        }
+        "bottom-strip" => {
+            // Full-width bottom-anchored horizontal strip: candidate chips on top, search + modes on bottom
+            let sh = 48.0;
+            let sy = h - sh;
+            draw_shell_box(cr, 0.0, sy, w, sh, Some(0.0));
+            pal.accent.set_rgba(cr, 0.92);
+            cr.rectangle(0.0, sy, w, 2.0);
+            let _ = cr.fill();
+            for i in 0..5 {
+                let cx = 10.0 + i as f64 * 49.0;
+                let active = i == 0;
+                if active {
+                    pal.accent.set_rgba(cr, 0.36);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.68);
+                }
+                rounded_rect(cr, cx, sy + 7.0, 44.0, 14.0, 7.0);
+                let _ = cr.fill();
+                pal.accent.set_rgba(cr, if active { 0.98 } else { 0.58 });
+                cr.new_path();
+                cr.arc(cx + 8.0, sy + 14.0, 2.8, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+                pal.window_fg.set_rgba(cr, if active { 0.95 } else { 0.58 });
+                rounded_rect(cr, cx + 14.0, sy + 12.4, 24.0, 3.0, 1.5);
+                let _ = cr.fill();
+            }
+            draw_search(cr, 10.0, sy + 27.0, w * 0.54, 13.0, true);
+            for i in 0..3 {
+                let px = w * 0.67 + i as f64 * 26.5;
+                pal.accent.set_rgba(cr, if i == 0 { 0.42 } else { 0.16 });
+                rounded_rect(cr, px, sy + 28.5, 22.0, 10.0, 5.0);
+                let _ = cr.fill();
+            }
+        }
         _ => {
             // "spotlight": crisp centered list card
             let sw = w * 0.62;
@@ -2530,7 +3083,7 @@ mod tests {
             );
             rendered.push((lm.slug, bytes));
         }
-        assert_eq!(rendered.len(), 13);
+        assert_eq!(rendered.len(), 20);
         let total_px = 264 * 132;
         for i in 0..rendered.len() {
             for j in (i + 1)..rendered.len() {
@@ -2550,6 +3103,53 @@ mod tests {
                     pct >= 2.0,
                     "Launcher miniatures '{si}' and '{sj}' look too similar ({pct:.2}% pixel delta)"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn all_launcher_material_previews_render_distinct_non_blank() {
+        let dark_pal = PreviewPalette::default();
+        let light_pal = PreviewPalette::from_css(
+            "@define-color window_bg_color #f5f5f4;\n@define-color window_fg_color #18181b;\n@define-color card_bg_color #e7e5e4;\n@define-color accent_color #2563eb;\n",
+        );
+        for (mode_name, pal) in [("dark", dark_pal), ("light", light_pal)] {
+            let mut rendered: Vec<(&str, Vec<u8>)> = Vec::new();
+            for mm in soberano_theme_style::LAUNCHER_MATERIALS {
+                let surface = ImageSurface::create(Format::ARgb32, 264, 132).expect("surface");
+                {
+                    let cr = Context::new(&surface).expect("context");
+                    draw_launcher_preview(&cr, 264.0, 132.0, "spotlight", mm.slug, pal);
+                }
+                let bytes = surface.take_data().expect("surface bytes").to_vec();
+                assert!(
+                    bytes.iter().any(|&b| b != 0),
+                    "Material preview '{}' ({mode_name}) produced blank image",
+                    mm.slug
+                );
+                rendered.push((mm.slug, bytes));
+            }
+            assert_eq!(rendered.len(), 10);
+            let total_px = 264 * 132;
+            for i in 0..rendered.len() {
+                for j in (i + 1)..rendered.len() {
+                    let (si, bi) = &rendered[i];
+                    let (sj, bj) = &rendered[j];
+                    let mut diff_px = 0usize;
+                    for k in (0..bi.len()).step_by(4) {
+                        let delta = (bi[k] as i32 - bj[k] as i32).abs()
+                            + (bi[k + 1] as i32 - bj[k + 1] as i32).abs()
+                            + (bi[k + 2] as i32 - bj[k + 2] as i32).abs();
+                        if delta > 8 {
+                            diff_px += 1;
+                        }
+                    }
+                    let pct = diff_px as f64 * 100.0 / total_px as f64;
+                    assert!(
+                        pct >= 0.8,
+                        "Material previews '{si}' and '{sj}' ({mode_name}) look too similar ({pct:.2}% pixel delta)"
+                    );
+                }
             }
         }
     }
