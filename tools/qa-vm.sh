@@ -7,7 +7,7 @@
 # wallpaper-driven Matugen color adaptation before tagging a release.
 #
 # Usage:
-#   tools/qa-vm.sh [--distro arch|cachyos|both] [--repo PATH] [--base-qcow PATH] [--port 2224] [--static-only] [--screenshots DIR]
+#   tools/qa-vm.sh [--distro arch|cachyos|both] [--repo PATH] [--base-qcow PATH] [--port 2224] [--cpu MODEL] [--head] [--static-only] [--screenshots DIR] [--capture-gallery DIR]
 # ==============================================================================
 set -euo pipefail
 
@@ -17,21 +17,27 @@ BASE_QCOW="${HOME}/VMs/soberano-test/base-arch.qcow2"
 BASE_QCOW_EXPLICIT=false
 DISTRO_TARGET="arch"
 SSH_PORT="2224"
+VM_CPU=""
+USE_HEAD=false
 STATIC_ONLY=false
 SKIP_STATIC=false
 KEEP_VM=false
 SHOTS_DIR=""
+GALLERY_DIR=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --distro)      DISTRO_TARGET="$2"; shift 2 ;;
-        --repo)        REPO_DIR="$(readlink -f "$2")"; shift 2 ;;
-        --base-qcow)   BASE_QCOW="$2"; BASE_QCOW_EXPLICIT=true; shift 2 ;;
-        --port)        SSH_PORT="$2"; shift 2 ;;
-        --static-only) STATIC_ONLY=true; shift ;;
-        --skip-static) SKIP_STATIC=true; shift ;;
-        --keep-vm)     KEEP_VM=true; shift ;;
-        --screenshots) SHOTS_DIR="$2"; shift 2 ;;
+        --distro)          DISTRO_TARGET="$2"; shift 2 ;;
+        --repo)            REPO_DIR="$(readlink -f "$2")"; shift 2 ;;
+        --base-qcow)       BASE_QCOW="$2"; BASE_QCOW_EXPLICIT=true; shift 2 ;;
+        --port)            SSH_PORT="$2"; shift 2 ;;
+        --cpu)             VM_CPU="$2"; shift 2 ;;
+        --head)            USE_HEAD=true; shift ;;
+        --static-only)     STATIC_ONLY=true; shift ;;
+        --skip-static)     SKIP_STATIC=true; shift ;;
+        --keep-vm)         KEEP_VM=true; shift ;;
+        --screenshots)     SHOTS_DIR="$2"; shift 2 ;;
+        --capture-gallery) GALLERY_DIR="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,12p' "$0"
             exit 0
@@ -56,8 +62,19 @@ step() { printf "\n${C_C}=== %s ===${C_0}\n" "$1"; }
 # ------------------------------------------------------------------------------
 # PHASE 1: Local Static & Portability Gates
 # ------------------------------------------------------------------------------
+STATIC_STAGE=""
+cleanup_static_stage() {
+    [ -n "$STATIC_STAGE" ] && rm -rf "$STATIC_STAGE" 2>/dev/null || true
+}
 if [ "$SKIP_STATIC" = false ]; then
-step "Fase 1/3 — Validação Estática, Shaders GLSL 300 es, SCSS Matugen e Portabilidade"
+CHECK_DIR="$REPO_DIR"
+if [ "$USE_HEAD" = true ]; then
+    STATIC_STAGE="$(mktemp -d /tmp/soberano-qa-head.XXXXXX)"
+    trap cleanup_static_stage EXIT
+    git -C "$REPO_DIR" archive HEAD | tar -x -C "$STATIC_STAGE"
+    CHECK_DIR="$STATIC_STAGE"
+fi
+step "Fase 1/3 — Validação Estática, Shaders GLSL 300 es, SCSS Matugen e Portabilidade$([ "$USE_HEAD" = true ] && printf ' [HEAD limpo]')"
 
 # 1.1 Shell syntax
 sh_bad=0
@@ -66,7 +83,7 @@ while IFS= read -r -d '' f; do
         fail "bash -n falhou em $f"
         sh_bad=1
     fi
-done < <(find "$REPO_DIR" -maxdepth 4 -type f -name '*.sh' -not -path '*/.git/*' -not -path '*/target/*' -print0)
+done < <(find "$CHECK_DIR" -maxdepth 4 -type f -name '*.sh' -not -path '*/.git/*' -not -path '*/target/*' -print0)
 [ "$sh_bad" -eq 0 ] && pass "Sintaxe bash válida em install.sh e todos os *.sh"
 
 # 1.2 Lua syntax
@@ -77,7 +94,7 @@ if command -v luac >/dev/null 2>&1; then
             fail "luac -p falhou em $f"
             lua_bad=1
         fi
-    done < <(find "$REPO_DIR/config/hypr" -type f -name '*.lua' -print0)
+    done < <(find "$CHECK_DIR/config/hypr" -type f -name '*.lua' -print0)
     [ "$lua_bad" -eq 0 ] && pass "Sintaxe Lua válida em config/hypr/**/*.lua"
 else
     printf "${C_Y}! SKIP${C_0} luac ausente no host\n"
@@ -85,7 +102,7 @@ fi
 
 # 1.3 GLSL ES 300 strict check across all fragment shaders
 frag_bad=0
-for f in "$REPO_DIR"/config/hypr/shaders/*.frag; do
+for f in "$CHECK_DIR"/config/hypr/shaders/*.frag; do
     if ! head -n 1 "$f" | grep -qx '#version 300 es'; then
         fail "Shader sem #version 300 es: $(basename "$f")"
         frag_bad=1
@@ -95,13 +112,13 @@ for f in "$REPO_DIR"/config/hypr/shaders/*.frag; do
         frag_bad=1
     fi
 done
-[ "$frag_bad" -eq 0 ] && pass "Todos os $(ls -1 "$REPO_DIR"/config/hypr/shaders/*.frag | wc -l) shaders usam #version 300 es puro"
+[ "$frag_bad" -eq 0 ] && pass "Todos os $(ls -1 "$CHECK_DIR"/config/hypr/shaders/*.frag | wc -l) shaders usam #version 300 es puro"
 
 # 1.4 Zero hardcoded non-grayscale colors in Wayle SCSS (guarantees wallpaper color adaptation)
-scss_hits=$(grep -rnE '#[0-9a-fA-F]{3,8}|rgba?\([0-9,\. ]+\)' "$REPO_DIR"/config/wayle/styles/_*.scss \
+scss_hits=$(grep -rnE '#[0-9a-fA-F]{3,8}|rgba?\([0-9,\. ]+\)' "$CHECK_DIR"/config/wayle/styles/_*.scss \
     | grep -vE 'rgba?\(0,\s*0,\s*0|rgba?\(255,\s*255,\s*255' || true)
 if [ -z "$scss_hits" ]; then
-    pass "Zero cores fixas hardcoded nos $(ls -1 "$REPO_DIR"/config/wayle/styles/_*.scss | wc -l) arquivos Wayle _*.scss (100% adaptável ao papel de parede)"
+    pass "Zero cores fixas hardcoded nos $(ls -1 "$CHECK_DIR"/config/wayle/styles/_*.scss | wc -l) arquivos Wayle _*.scss (100% adaptável ao papel de parede)"
 else
     fail "Cores fixas hardcoded encontradas em Wayle SCSS:"
     printf "%s\n" "$scss_hits" >&2
@@ -110,7 +127,7 @@ fi
 # 1.5 Portable x86-64 binaries and shared libs (0 non-dispatched AVX-512 %zmm instructions)
 if command -v objdump >/dev/null 2>&1; then
     bin_bad=0
-    for b in "$REPO_DIR"/scripts/*-rs "$REPO_DIR"/scripts/soberano-audiod "$REPO_DIR"/scripts/soberano-polkitd "$REPO_DIR"/scripts/*.so; do
+    for b in "$CHECK_DIR"/scripts/*-rs "$CHECK_DIR"/scripts/soberano-audiod "$CHECK_DIR"/scripts/soberano-polkitd "$CHECK_DIR"/scripts/*.so; do
         [ -f "$b" ] || continue
         disasm=$(objdump -d "$b" 2>/dev/null || true)
         zmm_lines=$(printf '%s\n' "$disasm" | grep '%zmm' || true)
@@ -134,7 +151,7 @@ fi
 
 # 1.6 No interactive sudo in keybind hardware scripts or soberano-power-rs (prevents SIGTTIN hang & pam_faillock lockout)
 sudo_bad=0
-for f in "$REPO_DIR/scripts/GameMode.sh" "$REPO_DIR/scripts/soberano-power-profile.sh"; do
+for f in "$CHECK_DIR/scripts/GameMode.sh" "$CHECK_DIR/scripts/soberano-power-profile.sh"; do
     [ -f "$f" ] || continue
     # Strip comments and inspect actual sudo command invocations (must always carry -n; ignore --no-sudo flags)
     bad_lines=$(grep -nE '^[[:space:]]*[^#]*(^|[[:space:];|&])sudo([[:space:]]|$)' "$f" | grep -vE 'sudo[[:space:]]+-n([[:space:]]|$)' || true)
@@ -143,9 +160,9 @@ for f in "$REPO_DIR/scripts/GameMode.sh" "$REPO_DIR/scripts/soberano-power-profi
         sudo_bad=1
     fi
 done
-if [ -d "$REPO_DIR/tools/soberano-power-rs/src" ]; then
+if [ -d "$CHECK_DIR/tools/soberano-power-rs/src" ]; then
     # Every sudo invocation in keybind paths MUST carry "-n"; only TTY-guarded --install-helper is exempt.
-    bad_rs=$(grep -rn '"sudo"' "$REPO_DIR/tools/soberano-power-rs/src" | grep -v '"-n"' | grep -v 'interactive-setup-only' || true)
+    bad_rs=$(grep -rn '"sudo"' "$CHECK_DIR/tools/soberano-power-rs/src" | grep -v '"-n"' | grep -v 'interactive-setup-only' || true)
     if [ -n "$bad_rs" ]; then
         fail "sudo interativo (sem -n) em soberano-power-rs: $bad_rs"
         sudo_bad=1
@@ -163,27 +180,49 @@ while IFS= read -r hit; do
         fail "pgrep/pkill -x com nome >15 chars (${#proc_name} chars: $proc_name): $hit"
         pgrep_bad=1
     fi
-done < <(grep -rn --exclude-dir=.target --exclude-dir=.git -E '(pgrep|pkill)[^|;&\n]*-x|"-x",' "$REPO_DIR/scripts" "$REPO_DIR/tools" 2>/dev/null \
+done < <(grep -rn --exclude-dir=.target --exclude-dir=.git -E '(pgrep|pkill)[^|;&\n]*-x|"-x",' "$CHECK_DIR/scripts" "$CHECK_DIR/tools" 2>/dev/null \
     | grep -v 'qa-vm.sh' \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(#|//)' || true)
 [ "$pgrep_bad" -eq 0 ] && pass "Zero pgrep/pkill -x com nome >15 chars em scripts/ e tools/"
 
 # 1.8 Pacman provider conflict guards in install.sh (jack2 vs pipewire-jack, rustup vs rust)
-if grep -q 'pacman -T jack' "$REPO_DIR/install.sh" && grep -q 'pacman -T rust' "$REPO_DIR/install.sh" && grep -q 'pacman -T NVIDIA-MODULE' "$REPO_DIR/install.sh"; then
+if grep -q 'pacman -T jack' "$CHECK_DIR/install.sh" && grep -q 'pacman -T rust' "$CHECK_DIR/install.sh" && grep -q 'pacman -T NVIDIA-MODULE' "$CHECK_DIR/install.sh"; then
     pass "install.sh protege provedores conflitantes via pacman -T (jack / rust / NVIDIA-MODULE)"
 else
     fail "install.sh sem guarda pacman -T para jack/rust/NVIDIA-MODULE (risco de conflito --noconfirm no CachyOS)"
 fi
 
 # 1.9 Zero Python source files, shebangs, or inline python3 calls in scripts/, tools/ and bench/
-py_files=$(find "$REPO_DIR/scripts" "$REPO_DIR/tools" "$REPO_DIR/bench" -maxdepth 3 -type f -name '*.py' 2>/dev/null || true)
-py_shebangs=$(grep -rlE '^#!.*python' "$REPO_DIR/scripts" "$REPO_DIR/tools" "$REPO_DIR/bench" --exclude-dir=.target 2>/dev/null || true)
-py_inline=$(grep -rnE '^[[:space:]]*[^#]*\bpython3?\b' "$REPO_DIR/scripts" "$REPO_DIR/bench" 2>/dev/null || true)
+py_files=$(find "$CHECK_DIR/scripts" "$CHECK_DIR/tools" "$CHECK_DIR/bench" -maxdepth 3 -type f -name '*.py' 2>/dev/null || true)
+py_shebangs=$(grep -rlE '^#!.*python' "$CHECK_DIR/scripts" "$CHECK_DIR/tools" "$CHECK_DIR/bench" --exclude-dir=.target 2>/dev/null || true)
+py_inline=$(grep -rnE '^[[:space:]]*[^#]*\bpython3?\b' "$CHECK_DIR/scripts" "$CHECK_DIR/bench" 2>/dev/null || true)
 if [ -z "$py_files" ] && [ -z "$py_shebangs" ] && [ -z "$py_inline" ]; then
     pass "Zero arquivos, shebangs ou chamadas python3 em scripts/, tools/ e bench/ (100% Rust nativo)"
 else
     fail "Python remanescente detectado: files=[$py_files] shebangs=[$py_shebangs] inline=[$py_inline]"
 fi
+
+# 1.10 Zero hardcoded developer home paths in runtime scripts, migrations, and Hyprland Lua configs
+home_hits=$(grep -rn '/home/viniciusphdu' "$CHECK_DIR/install.sh" "$CHECK_DIR/scripts"/*.sh "$CHECK_DIR/migrations"/*.sh "$CHECK_DIR/config/hypr" 2>/dev/null || true)
+if [ -z "$home_hits" ]; then
+    pass "Zero caminhos pessoais hardcoded (/home/viniciusphdu) em install.sh, scripts/*.sh, migrations/ e config/hypr/"
+else
+    fail "Caminho pessoal hardcoded encontrado: $home_hits"
+fi
+
+# 1.11 Migrations integrity + soberano-doctor preflight gates present
+mig_cnt=$(find "$CHECK_DIR/migrations" -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]-*.sh' 2>/dev/null | wc -l)
+if [ "$mig_cnt" -ge 10 ] \
+    && grep -q -- '--preflight-dotfiles' "$CHECK_DIR/scripts/soberano-doctor.sh" \
+    && grep -q -- '--preflight' "$CHECK_DIR/scripts/soberano-sysup-run.sh" \
+    && grep -q -- '--preflight-dotfiles' "$CHECK_DIR/scripts/soberano-update.sh"; then
+    pass "Migrations ($mig_cnt scripts NNNN-*.sh) e preflight gates (doctor + sysup + update) presentes"
+else
+    fail "Migrations ($mig_cnt) ou preflight gates ausentes em doctor/sysup/update"
+fi
+
+cleanup_static_stage
+STATIC_STAGE=""
 
 if [ "$STATIC_ONLY" = true ]; then
     printf "\nResumo estático: %d PASS, %d FAIL\n" "$PASS_CNT" "$FAIL_CNT"
@@ -197,14 +236,28 @@ if [ "$DISTRO_TARGET" = "both" ]; then
     EXTRA_ARCH=(--distro arch --skip-static --repo "$REPO_DIR" --port "$SSH_PORT")
     EXTRA_CACHY=(--distro cachyos --skip-static --repo "$REPO_DIR" --port "$SSH_PORT")
     [ "$BASE_QCOW_EXPLICIT" = true ] && EXTRA_ARCH+=(--base-qcow "$BASE_QCOW")
+    [ "$USE_HEAD" = true ] && EXTRA_ARCH+=(--head) && EXTRA_CACHY+=(--head)
+    [ -n "$VM_CPU" ] && EXTRA_ARCH+=(--cpu "$VM_CPU") && EXTRA_CACHY+=(--cpu "$VM_CPU")
     [ "$KEEP_VM" = true ] && EXTRA_ARCH+=(--keep-vm) && EXTRA_CACHY+=(--keep-vm)
     if [ -n "$SHOTS_DIR" ]; then
         EXTRA_ARCH+=(--screenshots "$SHOTS_DIR/arch")
         EXTRA_CACHY+=(--screenshots "$SHOTS_DIR/cachyos")
     fi
+    [ -n "$GALLERY_DIR" ] && EXTRA_ARCH+=(--capture-gallery "$GALLERY_DIR")
     bash "$0" "${EXTRA_ARCH[@]}"
     bash "$0" "${EXTRA_CACHY[@]}"
     exit 0
+fi
+
+# Generic CPU baseline by default (catches leaked AVX-512 / znver5 instructions via real SIGILL):
+#   - Arch: Nehalem (x86-64-v2, zero AVX/AVX2/AVX-512)
+#   - CachyOS: Haswell-noTSX (x86-64-v3 required by cachyos-v3 repos, zero AVX-512)
+if [ -z "$VM_CPU" ]; then
+    if [ "$DISTRO_TARGET" = "cachyos" ]; then
+        VM_CPU="Haswell-noTSX"
+    else
+        VM_CPU="Nehalem"
+    fi
 fi
 
 # Prefer dedicated base-cachyos.qcow2 if user has one; otherwise provision CachyOS on disposable Arch overlay
@@ -260,7 +313,7 @@ start_qa_vm() {
         -name "Soberano-QA-VM" \
         -machine q35,accel=kvm \
         -enable-kvm \
-        -cpu host \
+        -cpu "$VM_CPU" \
         -smp 6 \
         -m 4G \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
@@ -269,6 +322,7 @@ start_qa_vm() {
         -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22" \
         -device virtio-net-pci,netdev=net0 \
         -device qemu-xhci -device usb-tablet \
+        -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
         -device virtio-vga,xres=1920,yres=1080 -display none \
         -pidfile "$TMP_VM/qemu.pid" \
         >"$TMP_VM/qemu.log" 2>&1 </dev/null &
@@ -298,7 +352,14 @@ if ! wait_qa_ssh 45; then
     cat "$TMP_VM/qemu.log" >&2
     exit 1
 fi
-pass "VM base pronta via SSH na porta $SSH_PORT (alvo: ${DISTRO_TARGET^^})"
+pass "VM base pronta via SSH na porta $SSH_PORT (alvo: ${DISTRO_TARGET^^} | cpu: $VM_CPU)"
+if [ "$VM_CPU" != "host" ]; then
+    if vm_bash '! grep -qi "avx512" /proc/cpuinfo'; then
+        pass "CPU genérica ativa ($VM_CPU) — 0 flags AVX-512 expostas ao guest (trava real SIGILL contra vazamento znver5)"
+    else
+        fail "Guest ainda expõe AVX-512 mesmo com -cpu $VM_CPU!"
+    fi
+fi
 
 if [ "$PROVISION_CACHYOS" = true ]; then
     t_c=$(date +%s)
@@ -360,23 +421,25 @@ CACHY_PROV
     fi
 fi
 
-# Stage clean release snapshot (HEAD + modified tracked files, never host-local runtime files)
+# Stage clean release snapshot (strict HEAD when --head is set; otherwise HEAD + modified non-runtime files)
 STAGE_DIR="$TMP_VM/dotfiles-stage"
 mkdir -p "$STAGE_DIR"
 git -C "$REPO_DIR" archive HEAD | tar -x -C "$STAGE_DIR"
-while IFS= read -r -d '' entry; do
-    rel="${entry:3}"
-    case "$rel" in
-        config/hypr/config/monitors.lua|config/fish/fish_variables|config/hypr/config/hardware.lua|config/btop/themes/matugen.theme|config/fuzzel/colors.ini|config/fuzzel/fuzzel.ini|config/hypr/config/animations.lua|config/hypr/config/colors_dynamic.lua|config/hypr/config/gaps_dynamic.lua|config/kitty/kitty.conf|config/kitty/themes/matugen.conf|config/wayle/config.toml|config/wayle/styles/index.scss|config/wayle/styles/_theme_font.scss) continue ;;
-    esac
-    if [ -f "$REPO_DIR/$rel" ]; then
-        mkdir -p "$STAGE_DIR/$(dirname "$rel")"
-        cp -a "$REPO_DIR/$rel" "$STAGE_DIR/$rel"
-    elif [ ! -e "$REPO_DIR/$rel" ]; then
-        rm -f "$STAGE_DIR/$rel"
-    fi
-done < <(git -C "$REPO_DIR" status --porcelain -uall -z)
-tar -C "$STAGE_DIR" -cf - . | vm_ssh "bash -c 'rm -rf ~/dotfiles && mkdir -p ~/dotfiles && tar -xf - -C ~/dotfiles && cd ~/dotfiles && git init -q'"
+if [ "$USE_HEAD" = false ]; then
+    while IFS= read -r -d '' entry; do
+        rel="${entry:3}"
+        case "$rel" in
+            config/hypr/config/monitors.lua|config/fish/fish_variables|config/hypr/config/hardware.lua|config/btop/btop.conf|config/btop/themes/matugen.theme|config/fuzzel/colors.ini|config/fuzzel/fuzzel.ini|config/hypr/config/animations.lua|config/hypr/config/colors_dynamic.lua|config/hypr/config/gaps_dynamic.lua|config/kitty/kitty.conf|config/kitty/themes/matugen.conf|config/wayle/config.toml|config/wayle/styles/index.scss|config/wayle/styles/_theme_font.scss) continue ;;
+        esac
+        if [ -f "$REPO_DIR/$rel" ]; then
+            mkdir -p "$STAGE_DIR/$(dirname "$rel")"
+            cp -a "$REPO_DIR/$rel" "$STAGE_DIR/$rel"
+        elif [ ! -e "$REPO_DIR/$rel" ]; then
+            rm -f "$STAGE_DIR/$rel"
+        fi
+    done < <(git -C "$REPO_DIR" status --porcelain -uall -z)
+fi
+tar -C "$STAGE_DIR" -cf - . | vm_ssh "bash -c 'rm -rf ~/dotfiles && mkdir -p ~/dotfiles && tar -xf - -C ~/dotfiles && cd ~/dotfiles && git init -q -b main && git config user.name qa && git config user.email qa@local && git add -A && git commit -q -m baseline'"
 
 t0=$(date +%s)
 if vm_ssh "bash -lc 'cd ~/dotfiles && TERM=xterm-kitty ./install.sh --auto'" >"$TMP_VM/install.log" 2>&1; then
@@ -487,6 +550,65 @@ if vm_bash '[ "$(stat -c %u:%g:%a /usr/local/libexec/soberano-power-helper 2>/de
 else
     fail "Helper root /usr/local/libexec/soberano-power-helper ou /etc/sudoers.d/50-soberano-power ausente/inválido"
 fi
+
+# Doctor preflight gates, JSON output, synthetic db.lck blocker, migrations baseline, shell/TTY portability & real soberano-update simulation
+PREFLIGHT_UPD_REPORT=$(vm_bash '
+set -euo pipefail
+# 1) Doctor preflight + JSON + dotfiles preflight (exit 0 = 0 FAIL)
+~/dotfiles/scripts/soberano-doctor.sh --preflight >/dev/null
+~/dotfiles/scripts/soberano-doctor.sh --preflight-dotfiles --quiet >/dev/null
+~/dotfiles/scripts/soberano-doctor.sh --preflight --json | python3 -m json.tool >/dev/null
+
+# 2) Synthetic pacman db.lck MUST block preflight with non-zero exit
+sudo touch /var/lib/pacman/db.lck
+lck_rc=0
+~/dotfiles/scripts/soberano-doctor.sh --preflight --quiet >/dev/null 2>&1 || lck_rc=$?
+sudo rm -f /var/lib/pacman/db.lck
+[ "$lck_rc" -ne 0 ]
+~/dotfiles/scripts/soberano-doctor.sh --preflight --quiet >/dev/null
+
+# 3) Migrations baseline (0 pending bullets) + sysup dry-run + raw TTY + fish shell compatibility
+mig_out=$(~/dotfiles/scripts/soberano-migrate.sh --list 2>&1)
+! printf "%s\n" "$mig_out" | grep -q "^• "
+printf "%s\n" "$mig_out" | grep -q "0010-audiod-recovery"
+TERM=linux ~/dotfiles/scripts/soberano-sysup-run.sh --dry-run >/dev/null
+if command -v fish >/dev/null 2>&1; then
+    fish -c "~/dotfiles/scripts/soberano-doctor.sh --preflight --quiet; and ~/dotfiles/scripts/soberano-sysup-run.sh --dry-run >/dev/null"
+fi
+
+# 4) Real soberano-update.sh upgrade simulation with local bare upstream + dirty runtime files
+rm -rf /tmp/qa-upstream.git /tmp/qa-up-work
+git clone -q --bare ~/dotfiles /tmp/qa-upstream.git
+git -C ~/dotfiles remote remove origin 2>/dev/null || true
+git -C ~/dotfiles remote add origin /tmp/qa-upstream.git
+git -C ~/dotfiles fetch -q origin
+git -C ~/dotfiles branch --set-upstream-to=origin/main main >/dev/null
+git clone -q /tmp/qa-upstream.git /tmp/qa-up-work
+git -C /tmp/qa-up-work config user.name qa
+git -C /tmp/qa-up-work config user.email qa@local
+printf "qa-upgrade-verified\n" > /tmp/qa-up-work/docs/.qa-update-ok
+git -C /tmp/qa-up-work add docs/.qa-update-ok
+git -C /tmp/qa-up-work commit -q -m "qa: synthetic upstream update"
+git -C /tmp/qa-up-work push -q origin main
+# Dirty local runtime files just like a real user machine
+printf "\n-- QA_LOCAL_MONITOR_MARKER\n" >> ~/dotfiles/config/hypr/config/monitors.lua
+printf "\n-- QA_LOCAL_COLOR_MARKER\n" >> ~/dotfiles/config/hypr/config/colors_dynamic.lua
+~/dotfiles/scripts/soberano-update.sh --background >/tmp/qa-update-sim.log 2>&1
+[ -f ~/dotfiles/docs/.qa-update-ok ]
+grep -q "QA_LOCAL_MONITOR_MARKER" ~/dotfiles/config/hypr/config/monitors.lua
+# Clean synthetic upstream commit & markers before Phase 3
+git -C ~/dotfiles reset --hard HEAD~1 >/dev/null
+sed -i "/QA_LOCAL_MONITOR_MARKER/d" ~/dotfiles/config/hypr/config/monitors.lua
+sed -i "/QA_LOCAL_COLOR_MARKER/d" ~/dotfiles/config/hypr/config/colors_dynamic.lua
+git -C ~/dotfiles remote remove origin 2>/dev/null || true
+rm -rf /tmp/qa-upstream.git /tmp/qa-up-work /tmp/qa-update-sim.log
+echo "PREFLIGHT_UPD_OK lck_rc=$lck_rc"
+' 2>&1) && {
+    pass "Doctor (--preflight / --json / db.lck), migrations (0001..0010), fish/TTY e simulação real de soberano-update.sh validados"
+} || {
+    printf "%s\n" "$PREFLIGHT_UPD_REPORT" >&2
+    fail "Falha na validação de doctor preflight / migrations / fish / soberano-update.sh"
+}
 
 # ------------------------------------------------------------------------------
 # PHASE 3: Real greetd + start-hyprland Graphical Session + 23 Themes + Adaptation
@@ -691,6 +813,24 @@ wp_ws=$(capture_layer_tool "$HOME/dotfiles/scripts/wallpaper-picker-rs --worksho
 ov_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-overview.sh" "soberano-overview-rs" "suite-overview-origami" "$HOME/dotfiles/scripts/soberano-overview.sh")
 pkill -f '^/.*soberano-overview-rs$' >/dev/null 2>&1 || true
 ln_ori=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs" "soberano-launcher" "suite-launcher-origami" "$HOME/dotfiles/scripts/soberano-launcher-rs")
+# Verify ALL 13 structural launcher layouts render cleanly within 1920x1080 bounds on generic CPU
+ln_all_ok=0
+ln_all_fail=""
+for ly in spotlight gnome-grid start-tray android-drawer split-inspector dock-rail command-bar bento-deck terminal-deck corner-pad right-sheet halo-search stage-hero; do
+    lwh=$(capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout $ly" "soberano-launcher" "" "pkill -f soberano-launcher-rs" 25 0.25)
+    lw="${lwh%x*}"; lh="${lwh#*x}"
+    if [ -n "$lw" ] && [ -n "$lh" ] && [ "$lw" -gt 0 ] && [ "$lh" -gt 0 ] && [ "$lw" -le 1920 ] && [ "$lh" -le 1080 ]; then
+        ln_all_ok=$((ln_all_ok + 1))
+    else
+        ln_all_fail="${ln_all_fail}${ly}(${lwh:-NONE}) "
+        bad=1
+    fi
+done
+if [ "$ln_all_ok" -eq 13 ]; then
+    printf "OK   Launcher | all 13/13 structural layouts rendered within 1920x1080\n"
+else
+    printf "FAIL Launcher | %d/13 ok; failed: %s\n" "$ln_all_ok" "$ln_all_fail"
+fi
 if [ "$CAPTURE_FLAG" -eq 1 ]; then
     capture_layer_tool "$HOME/dotfiles/scripts/soberano-theme-rs menu" "soberano-theme-studio" "suite-studio-menu" "pkill -f soberano-theme-rs" 35 1.2 >/dev/null
     capture_layer_tool "$HOME/dotfiles/scripts/soberano-launcher-rs --layout gnome-grid --material glass" "soberano-launcher" "suite-launcher-gnome" "pkill -f soberano-launcher-rs" 30 0.9 >/dev/null
@@ -844,6 +984,166 @@ REMOTE_SH
     printf "%s\n" "$HUD_DASH_REPORT" >&2
     fail "Falha na validação de HUD/Dashboard/screenshots nos temas 19..23"
 }
+
+# Optional full site gallery capture (23 base themes with bespoke dashboard open + 13 launcher layouts + Studio tabs + Hero)
+if [ -n "$GALLERY_DIR" ]; then
+    GAL_REPORT=$(vm_ssh 'bash -s' <<'GAL_SH'
+set -euo pipefail
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export HYPRLAND_INSTANCE_SIGNATURE=$(ls -1t "$XDG_RUNTIME_DIR/hypr" | head -n1)
+export WAYLAND_DISPLAY=$(ls -1 "$XDG_RUNTIME_DIR"/wayland-* | grep -v "\.lock$" | head -n1 | xargs -r basename)
+rm -rf /tmp/qa-gallery
+mkdir -p /tmp/qa-gallery
+bad=0
+
+wait_layer() {
+    local ns="$1" max="${2:-35}"
+    for _ in $(seq 1 "$max"); do
+        if hyprctl layers 2>/dev/null | grep -q "$ns"; then
+            return 0
+        fi
+        sleep 0.12
+    done
+    return 1
+}
+
+wait_no_notify() {
+    for _ in $(seq 1 40); do
+        if ! hyprctl layers 2>/dev/null | grep -q "soberano-notify"; then
+            return 0
+        fi
+        sleep 0.25
+    done
+    return 0
+}
+
+# 1) All 23 base themes with bespoke dashboard open & restored default shaders
+declare -A BASE_SLUGS=(
+    [1]="nordic-slate"         [2]="cyberpunk-glow"       [3]="catppuccin-velvet"
+    [4]="japanese-minimalist"  [5]="everforest-mist"      [6]="crimson-eclipse"
+    [7]="aurora-soundstage"    [8]="tokyo-sakura"         [9]="glassmorphism-frost"
+    [10]="rog-cyber-hud"       [11]="swiss-editorial"    [12]="retro-terminal"
+    [13]="archipelago-float"   [14]="macos-dock"          [15]="stealth-dark"
+    [16]="blueprint-cyanotype" [17]="portal-c137"         [18]="baphomet-sigil"
+    [19]="chronos-astrolabe"   [20]="radar-sonar"         [21]="origami-paper"
+    [22]="synthwave-tape"      [23]="biolum-reef"
+)
+for t in $(seq 1 23); do
+    pkill -f soberano-dashboard-rs >/dev/null 2>&1 || true
+    systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-theme.sh "$t" >/dev/null 2>&1 || true
+    sleep 2.2
+    wait_no_notify
+    systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-dashboard-rs >/dev/null 2>&1 &
+    if wait_layer "soberano-dashboard" 30; then
+        sleep 0.9
+        wait_no_notify
+        out="/tmp/qa-gallery/tema-${BASE_SLUGS[$t]}.png"
+        if ~/dotfiles/scripts/soberano-shot-rs --output "$out" >/dev/null 2>&1 && [ -s "$out" ]; then
+            printf "GAL  tema-%s ok\n" "${BASE_SLUGS[$t]}"
+        else
+            printf "FAIL tema-%s shot\n" "${BASE_SLUGS[$t]}" >&2
+            bad=1
+        fi
+    else
+        printf "FAIL tema-%s dash\n" "${BASE_SLUGS[$t]}" >&2
+        bad=1
+    fi
+    ~/dotfiles/scripts/soberano-dashboard-rs >/dev/null 2>&1 || pkill -f soberano-dashboard-rs >/dev/null 2>&1 || true
+    sleep 0.35
+done
+# Hero desktop shot: clean Biolum Reef with dashboard open (identical to active v2.7.0 look)
+cp -f /tmp/qa-gallery/tema-biolum-reef.png /tmp/qa-gallery/soberano-desktop.png
+
+# 2) All 13 structural launcher layouts across distinct themes and all 7 material options (Auto + 6 materials)
+MENU_SPECS=(
+    "1:spotlight:auto"
+    "23:gnome-grid:glass"
+    "2:start-tray:neon"
+    "6:android-drawer:oled"
+    "16:split-inspector:brutalist"
+    "10:dock-rail:matte"
+    "11:command-bar:paper"
+    "3:bento-deck:glass"
+    "12:terminal-deck:brutalist"
+    "21:corner-pad:paper"
+    "4:right-sheet:matte"
+    "7:halo-search:oled"
+    "19:stage-hero:neon"
+)
+for spec in "${MENU_SPECS[@]}"; do
+    IFS=':' read -r tid ly mat <<< "$spec"
+    pkill -f soberano-launcher-rs >/dev/null 2>&1 || true
+    systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-theme.sh "$tid" >/dev/null 2>&1 || true
+    sleep 2.0
+    wait_no_notify
+    if [ "$mat" = "auto" ]; then
+        systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-launcher-rs --layout "$ly" >/dev/null 2>&1 &
+    else
+        systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-launcher-rs --layout "$ly" --material "$mat" >/dev/null 2>&1 &
+    fi
+    if wait_layer "soberano-launcher" 30; then
+        sleep 0.85
+        wait_no_notify
+        out="/tmp/qa-gallery/menu-${ly}.png"
+        if ~/dotfiles/scripts/soberano-shot-rs --output "$out" >/dev/null 2>&1 && [ -s "$out" ]; then
+            printf "GAL  menu-%s (theme=%s mat=%s) ok\n" "$ly" "$tid" "$mat"
+        else
+            printf "FAIL menu-%s shot\n" "$ly" >&2
+            bad=1
+        fi
+    else
+        printf "FAIL menu-%s layer\n" "$ly" >&2
+        bad=1
+    fi
+    pkill -f soberano-launcher-rs >/dev/null 2>&1 || true
+    sleep 0.35
+done
+
+# 3) Updated Soberano Studio shots (5 tabs including Menu · 13)
+cap_studio_tab() {
+    local arg="$1" name="$2" settle="${3:-1.6}"
+    pkill -f soberano-theme-rs >/dev/null 2>&1 || true
+    if [ -n "$arg" ]; then
+        systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-theme-rs "$arg" >/dev/null 2>&1 &
+    else
+        systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-theme-rs >/dev/null 2>&1 &
+    fi
+    if wait_layer "soberano-theme-studio" 35; then
+        sleep "$settle"
+        wait_no_notify
+        ~/dotfiles/scripts/soberano-shot-rs --output "/tmp/qa-gallery/${name}.png" >/dev/null 2>&1 || bad=1
+        printf "GAL  %s ok\n" "$name"
+    else
+        printf "FAIL %s layer\n" "$name" >&2
+        bad=1
+    fi
+    pkill -f soberano-theme-rs >/dev/null 2>&1 || true
+    sleep 0.4
+}
+systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-theme.sh 23 >/dev/null 2>&1 || true
+sleep 2.0
+wait_no_notify
+cap_studio_tab "" "ferramenta-temas" 2.2
+cap_studio_tab "preset" "ferramenta-barras" 1.6
+cap_studio_tab "menu" "ferramenta-menu" 1.6
+cap_studio_tab "store" "ferramenta-loja" 3.5
+
+systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-theme.sh 21 >/dev/null 2>&1 || true
+sleep 2.0
+wait_no_notify
+cap_studio_tab "" "ferramenta-temas-origami" 2.2
+exit $bad
+GAL_SH
+    ) && {
+        mkdir -p "$GALLERY_DIR"
+        vm_ssh 'tar -C /tmp/qa-gallery -cf - .' | tar -xf - -C "$GALLERY_DIR"
+        printf "%s\n" "$GAL_REPORT"
+        pass "Galeria completa capturada em $GALLERY_DIR ($(ls -1 "$GALLERY_DIR"/*.png | wc -l) PNGs 1920x1080)"
+    } || {
+        printf "%s\n" "$GAL_REPORT" >&2
+        fail "Falha na captura completa da galeria (--capture-gallery)"
+    }
+fi
 
 # Test live wallpaper color adaptation across the 5 new creative themes (19..23) + Theme 18
 ADAPT_REPORT=$(vm_bash '
@@ -1018,9 +1318,23 @@ if systemctl --user is-active --quiet soberano-soundd.service 2>/dev/null; then
     soundd_svc_ok=1
 fi
 audiod_svc_ok=0
-if systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null \
-    && ~/dotfiles/scripts/soberano-audiod status >/dev/null 2>&1; then
+audiod_err22=$(journalctl --user -u soberano-audiod.service --no-pager 2>/dev/null | grep -ci "start node error -22" || true)
+audiod_json=$(~/dotfiles/scripts/soberano-audiod status --json 2>/dev/null || true)
+audiod_active=$(systemctl --user is-active soberano-audiod.service 2>/dev/null || echo inactive)
+audiod_deg=$(printf "%s" "$audiod_json" | grep -oE "\"degraded\"[[:space:]]*:[[:space:]]*(true|false)" | head -n1 | awk -F: "{gsub(/[[:space:]]/,\"\",\$2); print \$2}" || echo none)
+audiod_conf=0
+[ -f ~/.config/pipewire/pipewire.conf.d/50-soberano-lowlatency.conf ] && audiod_conf=1
+if [ "$audiod_active" = "active" ] \
+    && [ "$audiod_err22" = "0" ] \
+    && [ "$audiod_conf" = "1" ] \
+    && [ "$audiod_deg" = "false" ]; then
     audiod_svc_ok=1
+else
+    printf "AUDIOD_DIAG active=%s conf=%s deg=%s e22=%s\n" "$audiod_active" "$audiod_conf" "$audiod_deg" "$audiod_err22" >&2
+fi
+doctor_live_ok=0
+if ~/dotfiles/scripts/soberano-doctor.sh --quiet >/dev/null 2>&1; then
+    doctor_live_ok=1
 fi
 lock_chk_ok=0
 if ~/dotfiles/scripts/soberano-lock-rs --check >/dev/null 2>&1; then
@@ -1043,12 +1357,12 @@ if grep -q "colors\.css" ~/.config/gtk-3.0/gtk.css 2>/dev/null \
 fi
 dir_mime=$(xdg-mime query default inode/directory 2>/dev/null || echo NONE)
 
-printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s bar=%s stuck=%s) GM_OFF(swap=%s bar=%s stuck=%s) BAR(pss_kb=%s gpu_fds=%s osd=%s notif=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s SOUNDD_SVC=%s AUDIOD_SVC=%s LOCK_CHK=%s LEGACY_CLEAN=%s SND_CTL=%s SCHEME=%s ANIM=%s KILL_CLI=%s HUD_RESTORE=%s AWWW_Z=%s HUD_GPU_FDS=%s AU_TO=%s GTK_DARK=%s MIME=%s IPC=(%s)\n" \
+printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s bar=%s stuck=%s) GM_OFF(swap=%s bar=%s stuck=%s) BAR(pss_kb=%s gpu_fds=%s osd=%s notif=%s) SHADER(%s->%s->%s) LIVE=%s SND=%s SOUNDD_EVT=%s SOUNDD_SVC=%s AUDIOD_SVC=%s(e22=%s) DOCTOR_LIVE=%s LOCK_CHK=%s LEGACY_CLEAN=%s SND_CTL=%s SCHEME=%s ANIM=%s KILL_CLI=%s HUD_RESTORE=%s AWWW_Z=%s HUD_GPU_FDS=%s AU_TO=%s GTK_DARK=%s MIME=%s IPC=(%s)\n" \
     "$generic_sudo_rc" "$bad_rc" \
     "$gm_on_state" "$gm_on_swap" "$gm_on_wayle" "$gm_on_stuck" \
     "$gm_off_swap" "$gm_off_wayle" "$gm_off_stuck" \
     "$bar_pss_kb" "$bar_gpu_fds" "$bar_osd_ok" "$bar_notif_ok" \
-    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt" "$snd_log_ok" "$soundd_svc_ok" "$audiod_svc_ok" "$lock_chk_ok" "$legacy_clean_ok" "$snd_ctl_ok" "$scheme_ok" "$anim_ok" "$kill_cli_ok" "$hud_restore_ok" "$awww_z" "$hud_gpu_fds" "$au_timeout" "$gtk_ok" "$dir_mime" "$ipc_bench"
+    "$sh_v" "$sh_off" "$sh_back" "$lw_st" "$snd_cnt" "$snd_log_ok" "$soundd_svc_ok" "$audiod_svc_ok" "$audiod_err22" "$doctor_live_ok" "$lock_chk_ok" "$legacy_clean_ok" "$snd_ctl_ok" "$scheme_ok" "$anim_ok" "$kill_cli_ok" "$hud_restore_ok" "$awww_z" "$hud_gpu_fds" "$au_timeout" "$gtk_ok" "$dir_mime" "$ipc_bench"
 
 [ "$generic_sudo_rc" -ne 0 ] && [ "$bad_rc" -ne 0 ] \
     && [ "$gm_on_state" = "1" ] && [ "$gm_on_swap" = "10" ] && [ "$gm_on_wayle" != "active" ] && [ "$gm_on_stuck" = "0" ] \
@@ -1056,7 +1370,7 @@ printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s bar=%s stuck=%s) GM_O
     && [ "$bar_gpu_fds" = "0" ] && [ "${bar_pss_kb:-999999}" -lt 25600 ] && [ "$bar_osd_ok" = "1" ] && [ "$bar_notif_ok" = "1" ] \
     && [ "$sh_v" = "vibrance" ] && [ "$sh_off" = "off" ] && [ "$sh_back" = "vibrance" ] \
     && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" -ge 11 ] \
-    && [ "$snd_log_ok" = "1" ] && [ "$soundd_svc_ok" = "1" ] && [ "$audiod_svc_ok" = "1" ] && [ "$lock_chk_ok" = "1" ] && [ "$legacy_clean_ok" = "1" ] && [ "$snd_ctl_ok" = "1" ] && [ "$scheme_ok" = "1" ] && [ "$anim_ok" = "1" ] && [ "$kill_cli_ok" = "1" ] && [ "$hud_restore_ok" = "1" ] && [ "$awww_z" = "0" ] && [ "$hud_gpu_fds" = "0" ] \
+    && [ "$snd_log_ok" = "1" ] && [ "$soundd_svc_ok" = "1" ] && [ "$audiod_svc_ok" = "1" ] && [ "$doctor_live_ok" = "1" ] && [ "$lock_chk_ok" = "1" ] && [ "$legacy_clean_ok" = "1" ] && [ "$snd_ctl_ok" = "1" ] && [ "$scheme_ok" = "1" ] && [ "$anim_ok" = "1" ] && [ "$kill_cli_ok" = "1" ] && [ "$hud_restore_ok" = "1" ] && [ "$awww_z" = "0" ] && [ "$hud_gpu_fds" = "0" ] \
     && [ "${au_timeout:-0}" -ge 900 ] && [ "$gtk_ok" = "1" ] && [ "$dir_mime" = "nemo.desktop" ] \
     && echo "$ipc_bench" | grep -q "mediana"
 ' 2>&1) && {
@@ -1095,6 +1409,12 @@ timer_ok=0
 if systemctl is-enabled --quiet soberano-sysup-auto.timer && systemctl is-active --quiet soberano-sysup-auto.timer; then
     timer_ok=1
 fi
+# Pause timer after verifying activation so Persistent=true + OnBootSec=5min does not race our direct --helper-run-auto assertions
+echo soberano | sudo -S systemctl stop soberano-sysup-auto.timer >/dev/null 2>&1 || true
+for _ in $(seq 1 60); do
+    systemctl is-active --quiet soberano-sysup-auto.service 2>/dev/null || break
+    sleep 1
+done
 
 # Clear sudo timestamp so sudo -n tests strictly our hardened sudoers rule
 sudo -k
