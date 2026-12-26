@@ -259,7 +259,7 @@ build_official_pkg_from_source() {
     fi
 
     info "Compilando '$pkgbase' nativamente para $CPU_ARCH (-j$SAFE_JOBS)..."
-    if (cd "$pkg_dir" && env "${NONINTERACTIVE_GIT_ENV[@]}" CFLAGS="$OPTIMIZED_CFLAGS" CXXFLAGS="$OPTIMIZED_CXXFLAGS" MAKEFLAGS="-j$SAFE_JOBS" RUSTFLAGS="$OPTIMIZED_RUSTFLAGS" makepkg -srf --skippgpcheck --nocheck --noconfirm); then
+    if (cd "$pkg_dir" && env "${NONINTERACTIVE_GIT_ENV[@]}" CFLAGS="$OPTIMIZED_CFLAGS" CXXFLAGS="$OPTIMIZED_CXXFLAGS" MAKEFLAGS="-j$SAFE_JOBS" RUSTFLAGS="$OPTIMIZED_RUSTFLAGS" makepkg -srf --nocheck --noconfirm); then
         local pkg_files=() to_install=() f subname
         shopt -s nullglob
         pkg_files=("$pkg_dir"/*.pkg.tar.*)
@@ -482,6 +482,14 @@ if [ "$DRY_RUN" = true ]; then
     exit 0
 fi
 
+# Run lightweight read-only preflight before requesting sudo or mutating packages
+if [ -x "$DOTFILES_DIR/scripts/soberano-doctor.sh" ]; then
+    if ! bash "$DOTFILES_DIR/scripts/soberano-doctor.sh" --preflight --quiet; then
+        printf '\033[1;31m✗\033[0m Pré-voo do Soberano Doctor bloqueou o upgrade. Corrija os itens FAIL acima e tente novamente.\n' >&2
+        exit 1
+    fi
+fi
+
 # Use passwordless hardened root helper when autonomous mode is active and no AUR build needs sudo
 USE_AUTO_HELPER_FAST=false
 if [ "$MODE" = "fast" ] && [ ${#PENDING_AUR[@]} -eq 0 ] \
@@ -493,22 +501,106 @@ else
     sudo -v
 fi
 
+check_disk_space_preflight() {
+    local mode="${1:-fast}"
+    local min_root=2048 min_home=1024 min_boot=150
+    if [ "$mode" = "source" ]; then
+        min_root=4096
+        min_home=3072
+    fi
+    local root_mb home_mb boot_mb root_dev boot_dev
+    root_mb="$(LC_ALL=C df -Pm / 2>/dev/null | awk 'NR==2{print $4}' || echo "")"
+    home_mb="$(LC_ALL=C df -Pm "$HOME" 2>/dev/null | awk 'NR==2{print $4}' || echo "")"
+    if [ -n "$root_mb" ] && [ "$root_mb" -lt "$min_root" ] 2>/dev/null; then
+        printf '\033[1;31m✗\033[0m Espaço livre insuficiente em / (%s MiB < %s MiB). Libere espaço antes de atualizar.\n' "$root_mb" "$min_root" >&2
+        exit 1
+    fi
+    if [ -n "$home_mb" ] && [ "$home_mb" -lt "$min_home" ] 2>/dev/null; then
+        printf '\033[1;31m✗\033[0m Espaço livre insuficiente em %s (%s MiB < %s MiB). Libere espaço antes de atualizar.\n' "$HOME" "$home_mb" "$min_home" >&2
+        exit 1
+    fi
+    if [ -d /boot ]; then
+        root_dev="$(LC_ALL=C df -P / 2>/dev/null | awk 'NR==2{print $1}' || echo "")"
+        boot_dev="$(LC_ALL=C df -P /boot 2>/dev/null | awk 'NR==2{print $1}' || echo "")"
+        if [ -n "$boot_dev" ] && [ "$boot_dev" != "$root_dev" ]; then
+            boot_mb="$(LC_ALL=C df -Pm /boot 2>/dev/null | awk 'NR==2{print $4}' || echo "")"
+            if [ -n "$boot_mb" ] && [ "$boot_mb" -lt "$min_boot" ] 2>/dev/null; then
+                printf '\033[1;31m✗\033[0m Espaço livre insuficiente em /boot (%s MiB < %s MiB). Evitando initramfs truncado; limpe kernels antigos.\n' "$boot_mb" "$min_boot" >&2
+                exit 1
+            fi
+        fi
+    fi
+}
+
+run_pacman_syu_safe() {
+    if [ -e /var/lib/pacman/db.lck ]; then
+        printf '\033[1;31m✗\033[0m Banco do pacman ocupado (/var/lib/pacman/db.lck). Aguarde o outro gerenciador terminar.\n' >&2
+        return 1
+    fi
+    local pac_log
+    pac_log="$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/soberano-pacman.XXXXXX")"
+    if sudo pacman -Syu --noconfirm 2>&1 | tee "$pac_log"; then
+        rm -f "$pac_log"
+        return 0
+    fi
+    if grep -qiE 'invalid or corrupted package \(PGP signature\)|signature from .* is (invalid|unknown trust)|key could not be looked up' "$pac_log"; then
+        warn "Assinatura PGP desatualizada detectada; atualizando keyring oficial e tentando pacman -Syu novamente..."
+        local kr_pkgs=()
+        pacman -Qq archlinux-keyring >/dev/null 2>&1 && kr_pkgs+=(archlinux-keyring)
+        pacman -Qq cachyos-keyring >/dev/null 2>&1 && kr_pkgs+=(cachyos-keyring)
+        if [ ${#kr_pkgs[@]} -gt 0 ] && sudo pacman -Sy --noconfirm "${kr_pkgs[@]}" && sudo pacman -Syu --noconfirm; then
+            rm -f "$pac_log"
+            return 0
+        fi
+    fi
+    rm -f "$pac_log"
+    return 1
+}
+
+diff_upgraded_packages() {
+    local before_f="$1" after_f="$2"
+    awk '
+        NR==FNR { old[$1]=$2; next }
+        { if (old[$1] != $2) print $1 }
+    ' "$before_f" "$after_f"
+}
+
+warn_critical_pacnew() {
+    local found=() p
+    while IFS= read -r p; do
+        [ -n "$p" ] && found+=("$p")
+    done < <(find /etc /etc/pam.d /etc/greetd /etc/sudoers.d -maxdepth 2 -name '*.pacnew' 2>/dev/null | sort -u || true)
+    if [ ${#found[@]} -gt 0 ]; then
+        warn "Arquivo(s) .pacnew crítico(s) encontrado(s) — revise com pacdiff antes de reiniciar:"
+        for p in "${found[@]}"; do
+            printf '   • %s\n' "$p"
+        done
+    fi
+}
+
+# Preflight disk check before modifying packages (avoids truncated initramfs/half-upgrades)
+check_disk_space_preflight "$MODE"
+
 # Ensure /etc/makepkg.conf.d/10-soberano-native.conf stays calibrated before builds
 if [ "$MODE" != "fast" ] && declare -F soberano_write_makepkg_native >/dev/null 2>&1; then
     soberano_write_makepkg_native
 fi
 
+AUR_FAILED=false
 case "$MODE" in
     fast)
         info "[1/3] Atualizando pacotes oficiais (pacman -Syu)..."
         if [ "$USE_AUTO_HELPER_FAST" = true ]; then
             sudo -n /usr/local/libexec/soberano-sysup-helper --helper-pacman-syu
         else
-            sudo pacman -Syu --noconfirm
+            run_pacman_syu_safe
         fi
         if [ -n "$AUR_CMD" ]; then
             info "[2/3] Atualizando pacotes AUR ($AUR_CMD)..."
-            env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm || true
+            if ! env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm; then
+                AUR_FAILED=true
+                warn "Atualização AUR ($AUR_CMD) falhou; verifique pacotes pendentes para evitar quebra de ABI."
+            fi
         fi
         info "[3/3] Sincronizando dotfiles Soberano..."
         SOBERANO_SKIP_LEGACY_PROMPT=1 SOBERANO_BUILD_MODE_OVERRIDE="binary" \
@@ -516,10 +608,14 @@ case "$MODE" in
         ;;
     aur)
         info "[1/4] Atualizando pacotes oficiais (pacman -Syu)..."
-        sudo pacman -Syu --noconfirm
+        run_pacman_syu_safe
         if [ -n "$AUR_CMD" ] && [ ${#PENDING_AUR[@]} -gt 0 ]; then
             info "[2/4] Recompilando atualizações AUR nativamente para $CPU_ARCH..."
-            env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --rebuild --noconfirm || env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm || true
+            if ! env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --rebuild --noconfirm \
+                && ! env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm; then
+                AUR_FAILED=true
+                warn "Recompilação AUR ($AUR_CMD) falhou; verifique pacotes pendentes para evitar quebra de ABI."
+            fi
         else
             info "[2/4] Nenhuma atualização AUR pendente."
         fi
@@ -532,9 +628,16 @@ case "$MODE" in
         ;;
     source)
         info "[1/4] Sincronizando sistema e bibliotecas base (pacman -Syu) antes de compilar..."
-        sudo pacman -Sy --noconfirm
-        mapfile -t PENDING_REPO < <(pacman -Quq 2>/dev/null || true)
-        sudo pacman -Su --noconfirm
+        _q_before="$(mktemp)"
+        _q_after="$(mktemp)"
+        LC_ALL=C pacman -Q > "$_q_before" 2>/dev/null || true
+        if ! run_pacman_syu_safe; then
+            rm -f "$_q_before" "$_q_after"
+            exit 1
+        fi
+        LC_ALL=C pacman -Q > "$_q_after" 2>/dev/null || true
+        mapfile -t PENDING_REPO < <(diff_upgraded_packages "$_q_before" "$_q_after")
+        rm -f "$_q_before" "$_q_after"
 
         BUILT_BASES=""
         if [ ${#PENDING_REPO[@]} -gt 0 ]; then
@@ -566,7 +669,11 @@ case "$MODE" in
 
         if [ -n "$AUR_CMD" ] && [ ${#PENDING_AUR[@]} -gt 0 ]; then
             info "[3/4] Compilando atualizações AUR para $CPU_ARCH..."
-            env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --rebuild --noconfirm || env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm || true
+            if ! env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --rebuild --noconfirm \
+                && ! env "${NONINTERACTIVE_GIT_ENV[@]}" "$AUR_CMD" -Sua --noconfirm; then
+                AUR_FAILED=true
+                warn "Recompilação AUR ($AUR_CMD) falhou; verifique pacotes pendentes para evitar quebra de ABI."
+            fi
         fi
 
         info "[4/4] Sincronizando dotfiles e validando suíte Rust Soberano nativa..."
@@ -580,6 +687,8 @@ case "$MODE" in
         exit 1
         ;;
 esac
+
+warn_critical_pacnew
 
 if [ -x "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" ] \
     && { { [ -t 0 ] && [ -t 1 ]; } || [ "${SOBERANO_CLEANUP_FORCE_TTY:-0}" = "1" ]; }; then
@@ -599,4 +708,8 @@ if [ -x "$DOTFILES_DIR/scripts/soberano-cleanup-orphans.sh" ] \
     fi
 fi
 
-success "Atualização Soberano ($MODE) concluída com sucesso!"
+if [ "$AUR_FAILED" = true ]; then
+    warn "Atualização Soberano ($MODE) concluída com aviso: falha em pacote(s) AUR."
+else
+    success "Atualização Soberano ($MODE) concluída com sucesso!"
+fi

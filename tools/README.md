@@ -1,6 +1,6 @@
 # Suíte Nativa Soberano (`tools/`)
 
-Vinte e cinco crates em Rust (**25 binários nativos**, **1 crate lib** `soberano-theme-style` e **1 shared library** `soberano-lwe-mouse-shim`, **32,37 MiB** somados com LTO + strip, **0% Python**, **0 `jq` em runtime nos scripts/configs**) que consolidam o Soberano em um ecossistema Wayland 100% próprio e aposentam **12+ pacotes legados** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`), além de scripts pesados em runtime. Nenhum deles carrega runtime JavaScript, QML ou Python: são artefatos nativos falando direto com Wayland, Hyprland, PipeWire, D-Bus, `greetd`, `/sys` e `/proc`.
+Vinte e cinco crates em Rust (**25 binários nativos**, **1 crate lib** `soberano-theme-style` e **1 shared library** `soberano-lwe-mouse-shim`, **32,89 MiB** somados com LTO + strip, **0% Python**, **0 `jq` em runtime nos scripts/configs**) que consolidam o Soberano em um ecossistema Wayland 100% próprio e aposentam **12+ pacotes legados** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`), além de scripts pesados em runtime. Nenhum deles carrega runtime JavaScript, QML ou Python: são artefatos nativos falando direto com Wayland, Hyprland, PipeWire, D-Bus, `greetd`, `/sys` e `/proc`.
 
 | Crate | O que faz | Como é disparado | Binário publicado |
 | :--- | :--- | :--- | :--- |
@@ -39,6 +39,7 @@ Vinte e cinco crates em Rust (**25 binários nativos**, **1 crate lib** `soberan
 ./tools/build.sh --force --no-sudo                # força, sem pedir senha
 ./tools/qa-vm.sh --static-only                    # gates estáticos (sintaxe, GLSL, SCSS, x86-64, pacman -T)
 ./tools/qa-vm.sh --distro both                    # QA completo em VM limpa Arch puro + CachyOS real
+soberano-doctor --preflight                       # pré-voo rápido antes de upgrades (disco, /boot, db.lck, keyring, kernel)
 soberano-doctor --fix --report                    # auditoria forense em ~1s (25 binários + ABI ldd + daemons + dossiê local sanitizado)
 ```
 
@@ -69,7 +70,7 @@ Reduções comprovadas frente ao stack legado:
 - **Shell / Barra (`-87,1%` ativo / `-92,1%` idle PSS · `0 GPU FDs`)**: `soberano-bar-rs` (`13,8–22,4 MB PSS`, `0 GPU FDs`) substitui `wayle` (`173,8 MB PSS`, `23 GPU FDs`), cortando o PSS total da sessão base pela metade (`296,3 → 149,8 MB PSS`, `-49,4%`) e acelerando a troca de temas para `~328 ms`.
 - **Polkit (`-95,7%` RAM / `23×` menos)**: `soberano-polkitd` (`0,4–1,09 MB PSS`, 14 `.so`) substitui `hyprpolkitagent` Qt6/QML/Kirigami (`25,1 MB TotalPss`: `6,0 MB` PSS + `19,1 MB` SwapPss).
 - **HUDs de tema (`-73%` PSS / 0 GPU FDs)**: `theme-hud`, `cockpit-bar` e `draft-ruler` em Cairo 2D puro.
-- **Lançador + Calc + Clipboard (`-93%` disco, `0 MB` idle)**: `soberano-launcher-rs` (`836 KB`, `37,3 MB RssAnon` aberto, `1–9 ms/tecla`) substitui `fuzzel` + `gnome-calculator` (`11,67 MiB` + `libadwaita`/`gtksourceview5`).
+- **Lançador + Calc + Clipboard (`-93%` disco, `0 MB` idle)**: `soberano-launcher-rs` (`850 KB`, `37,3 MB RssAnon` aberto, `1–9 ms/tecla`) substitui `fuzzel` + `gnome-calculator` (`11,67 MiB` + `libadwaita`/`gtksourceview5`).
 - **Overview & Picker**: `soberano-overview-rs` (~38 MB priv / 79 MB PSS aberto) encerra após `SOBERANO_OVERVIEW_IDLE` s (padrão 120) com partida fria em ~330 ms; `wallpaper-picker-rs` mantém texturas apenas na viewport ativa.
 
 ## Estrutura de um crate

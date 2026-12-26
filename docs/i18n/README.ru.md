@@ -185,7 +185,7 @@
 ### 1. Soberano Native Shell (`soberano-bar-rs` на чистом Rust — заменяет `wayle-bin`)
 
 ### 2. Нативные утилиты Soberano (`tools/` на Rust + GTK4)
-Все **25 крейтов Rust** (**25 бинарников**, включая `soberano-bar-rs`, `soberano-launcher-rs`, `soberano-shot-rs`, `soberano-polkitd` + `soberano-polkit-rs`, `soberano-session-rs`, `soberano-lock-rs`/`soberano-greeter`, `soberano-audiod`, `soberano-overview-rs`/`soberano-switcher`, внутреннюю библиотеку `soberano-theme-style` и шим `libsoberano_lwe_mouse.so` 125 Hz + `eglSwapInterval(0)`; всего **`32,37 МиБ`**) собраны в `tools/` с единым `build.sh` и описаны в [`tools/README.md`](../../tools/README.md). Ноль `jq` в рантайме; локальные бенчмарки воспроизводятся через `./bench/run.sh`.
+Все **25 крейтов Rust** (**25 бинарников**, включая `soberano-bar-rs`, `soberano-launcher-rs`, `soberano-shot-rs`, `soberano-polkitd` + `soberano-polkit-rs`, `soberano-session-rs`, `soberano-lock-rs`/`soberano-greeter`, `soberano-audiod`, `soberano-overview-rs`/`soberano-switcher`, внутреннюю библиотеку `soberano-theme-style` и шим `libsoberano_lwe_mouse.so` 125 Hz + `eglSwapInterval(0)`; всего **`32,89 МиБ`**) собраны в `tools/` с единым `build.sh` и описаны в [`tools/README.md`](../../tools/README.md). Ноль `jq` в рантайме; локальные бенчмарки воспроизводятся через `./bench/run.sh`.
 
 ### Подтверждённое снижение потребления (измерено `2026-12-22`)
 
@@ -197,7 +197,7 @@
 | **Панель / оболочка** | `wayle` (`wayle-bin` GTK4 · **173,8 МБ PSS**, **23 GPU FD**) | `soberano-bar-rs` (чистый Rust `wl_shm` + Cairo · **13,8–22,4 МБ PSS**, **0 GPU FD**) | **`-87,1%`…`-92,1%` PSS · `0` GPU** |
 | **Polkit-агент** | `hyprpolkitagent` (Qt6/QML · **25,1 МБ** TotalPss) | `soberano-polkitd` (GIO headless · **0,4–1,09 МБ PSS**, 0 Qt/GTK) | **`-95,7%` ОЗУ (`23×`)** |
 | **HUD тем (3×)** | GTK4 Vulkan/GL с постоянным GPU-контекстом | `theme-hud` · `cockpit-bar` · `draft-ruler` (Cairo 2D) | **`-73%` PSS · `0` GPU** |
-| **Лаунчер + Calc + Clip** | `fuzzel` + `gnome-calculator` (**11,67 МиБ** + libadwaita) | `soberano-launcher-rs` (**836 КБ** · 13 макетов + 7 материалов) | **`-93%` диска · `0 МБ` idle** |
+| **Лаунчер + Calc + Clip** | `fuzzel` + `gnome-calculator` (**11,67 МиБ** + libadwaita) | `soberano-launcher-rs` (**850 КБ** · 13 макетов + 7 материалов) | **`-93%` диска · `0 МБ` idle** |
 | **Скриншот + Редактор + Лупа** | `grim` + `slurp` + `swappy` (GTK3) + `hyprpicker` | `soberano-shot-rs` (**752 КБ** · лупа 11×11 + Cairo) | **`4→1` бин · `0 МБ` idle** |
 | **Аудио PipeWire** | `pavucontrol` (GTK4/gtkmm-4.0 + libpulse) | `soberano-audiod` (**2,1–2,6 МБ PSS**, 0 GTK) + GUI по запросу | **`0` GTK · `0 МБ` GUI** |
 | **Обзор и Alt+Tab** | `quickshell` (**6,20 МиБ** + Qt6/QML резидентно) | `soberano-overview-rs` + `soberano-switcher` (**848 КБ**) | **`0` Qt6 · `0 МБ` idle** |
@@ -369,17 +369,19 @@ soberano-power-profile.sh --menu | --eco | --balanced | --compute | --toggle-eco
 Написанный на чистом Bash (без Python, `jq` и телеметрии), `soberano-doctor` за **~1 секунду проверяет 9 критических доменов**, автоматически исправляет сбои без root и создаёт 100% локальный очищенный Markdown-отчёт для Discord или GitHub Issues.
 
 ```bash
-soberano-doctor                 # полный аудит только для чтения (не меняет файлы и не запрашивает sudo)
-soberano-doctor --fix           # автоисправление Git, ABI/бинарников, симлинков, systemd, GTK/MIME, Polkit и демонов
-soberano-doctor --report        # локальный очищенный отчёт в ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
-soberano-doctor --fix --report  # сначала автоисправление, затем генерация очищенного отчёта
-soberano-doctor --json          # структурированный JSON (без внешних зависимостей, для скриптов/CI)
-soberano-doctor --quiet         # компактный вывод только с WARN/FAIL и нужными командами sudo
+soberano-doctor                      # полный аудит только для чтения (не меняет файлы и не запрашивает sudo)
+soberano-doctor --fix                # автоисправление Git, ABI/бинарников, симлинков, systemd, GTK/MIME, Polkit и демонов
+soberano-doctor --preflight          # быстрая предпроверка перед обновлением системы (/, HOME, /boot, db.lck, keyring, ядро)
+soberano-doctor --preflight-dotfiles # лёгкая предпроверка в soberano-update перед git fetch
+soberano-doctor --report             # локальный очищенный отчёт в ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
+soberano-doctor --fix --report       # сначала автоисправление, затем генерация очищенного отчёта
+soberano-doctor --json               # структурированный JSON (без внешних зависимостей, для скриптов/CI)
+soberano-doctor --quiet              # компактный вывод только с WARN/FAIL и нужными командами sudo
 ```
 
-- **Бинарники и ABI (`ldd`)**: проверяет все 25 Rust-бинарников на вашем CPU, находит пропавшие `.so` после rolling-обновлений, валидирует `libsoberano_lwe_mouse.so` и `soberano-lock-rs --check`.
-- **Живая сессия Wayland**: проверяет `hyprctl configerrors`, шейдер `#version 300 es`, `soberano-bar-rs` (`0 GPU FD`), `awww-daemon` (детектор зомби `<defunct>`), `soberano-soundd-rs`, IPC `soberano-audiod`, `soberano-polkit.service`, портал экрана и `0 GPU FDs` в Cairo HUD.
-- **Гигиена и root-хелперы**: проверяет свободное место, зависшие блокировки `pacman`/Git, устаревшие root-копии (`cmp -s`), ошибки автономного цикла, готовность S4 и 12 удаляемых легаси-пакетов.
+- **Бинарники и ABI (`ldd`)**: проверяет все 25 Rust-бинарников на вашем CPU, находит пропавшие `.so` после rolling-обновлений, валидирует `libsoberano_lwe_mouse.so`, `soberano-lock-rs --check` и `soberano-bar-rs --check`.
+- **Живая сессия Wayland**: проверяет `hyprctl configerrors`, шейдер `#version 300 es`, `soberano-bar-rs` (`0 GPU FD`), `awww-daemon` (детектор зомби `<defunct>`), `soberano-soundd-rs`, IPC и fail-safe `soberano-audiod`, `soberano-polkit.service`, портал экрана, битые симлинки юнитов и `0 GPU FDs` в Cairo HUD.
+- **Гигиена, preflight и root-хелперы**: проверяет место в МиБ на `/`, `$HOME` и отдельном `/boot`/`/efi`, зависшие блокировки `pacman`/Git, связку ключей (`pubring.kbx`), `pacman -Dk`, кэш, критические `.pacnew`, соответствие ядра/модулей/initramfs, устаревшие root-копии (`cmp -s`), статусы `error`/`deferred_*` автономного цикла, готовность S4 и 12 удаляемых легаси-пакетов.
 
 ---
 
@@ -393,7 +395,7 @@ soberano/
 ├── docs/i18n/              # Локализации README (8 языков)
 ├── scripts/                # 25 нативных Rust-бинарников, шим LWE 125 Hz, soberano-setup-greeter.sh и обёртки
 ├── tools/                  # 25 крейтов Rust (25 бинарников + lib + cdylib, 0% Python) + tools/README.md
-├── migrations/             # Версионируемые идемпотентные миграции (0001–0009)
+├── migrations/             # Версионируемые идемпотентные миграции (0001–0010)
 ├── sounds/themes/          # 23 набора × 10+ событий (.opus 48 кГц mono, loudnorm)
 ├── wallpapers/             # Коллекция обоев (.webp)
 └── install.sh              # Интерактивный TUI-установщик с автодетектом железа

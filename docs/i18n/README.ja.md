@@ -189,7 +189,7 @@ JS/GJS/Electron・Qt/QML・重い GTK4 GPU バーは常にランタイムを常�
 | **デスクトップシェル / バー** | `wayle`（`wayle-bin` GTK4 · **173.8 MB PSS**・**23 GPU FD**） | `soberano-bar-rs`（純 Rust `wl_shm` + Cairo · **13.8–22.4 MB PSS**・**0 GPU FD**） | **`-87.1%`〜`-92.1%` PSS · GPU `0`** |
 | **常駐 Polkit エージェント** | `hyprpolkitagent`（Qt6/QML · **25.1 MB** TotalPss） | `soberano-polkitd`（GIO ヘッドレス · **0.4–1.09 MB PSS**、Qt/GTK 0） | **`-95.7%` RAM（`23×`）** |
 | **テーマ HUD（3 種）** | GPU コンテキスト常駐 GTK4 Vulkan/GL | `theme-hud` · `cockpit-bar` · `draft-ruler`（純 Cairo 2D） | **`-73%` PSS · GPU `0`** |
-| **ランチャー＋電卓＋履歴** | `fuzzel` + `gnome-calculator`（**11.67 MiB** + libadwaita） | `soberano-launcher-rs`（**836 KB** · 13 レイアウト＋7 質感） | **`-93%` 容量 · 待機 `0 MB`** |
+| **ランチャー＋電卓＋履歴** | `fuzzel` + `gnome-calculator`（**11.67 MiB** + libadwaita） | `soberano-launcher-rs`（**850 KB** · 13 レイアウト＋7 質感） | **`-93%` 容量 · 待機 `0 MB`** |
 | **スクショ＋編集＋スポイト** | `grim` + `slurp` + `swappy`（GTK3）+ `hyprpicker` | `soberano-shot-rs`（**752 KB** · 11×11 ルーペ＋Cairo） | **`4→1` 本 · 待機 `0 MB`** |
 | **PipeWire オーディオ** | `pavucontrol`（GTK4/gtkmm-4.0 + libpulse） | `soberano-audiod`（**2.1–2.6 MB PSS**、GTK 0）＋オンデマンド GUI | **GTK `0` · GUI 待機 `0 MB`** |
 | **オーバービュー＆Alt+Tab** | `quickshell`（**6.20 MiB** + 常駐 Qt6/QML） | `soberano-overview-rs` + `soberano-switcher`（**848 KB**） | **Qt6 `0` · 待機 `0 MB`** |
@@ -361,17 +361,19 @@ soberano-power-profile.sh --menu | --eco | --balanced | --compute | --toggle-eco
 純 Bash 製（Python・`jq`・テレメトリゼロ）の `soberano-doctor` は **約 1 秒で 9 つの重要領域を監査** し、非 root の障害を自動修復、Discord や GitHub Issues 向けの 100% ローカル・秘匿化済み Markdown レポートを生成します。
 
 ```bash
-soberano-doctor                 # 読み取り専用の完全監査（ファイル変更や sudo 要求なし）
-soberano-doctor --fix           # Git・ABI/バイナリ・リンク・systemd・GTK/MIME・Polkit・デーモンを自動修復
-soberano-doctor --report        # ローカル秘匿化レポートを ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md に保存
-soberano-doctor --fix --report  # 自己修復を実行してから秘匿化レポートを生成
-soberano-doctor --json          # 構造化 JSON 出力（外部依存なし、スクリプト/CI 向け）
-soberano-doctor --quiet         # WARN/FAIL と保留中の sudo 操作のみ表示
+soberano-doctor                      # 読み取り専用の完全監査（ファイル変更や sudo 要求なし）
+soberano-doctor --fix                # Git・ABI/バイナリ・リンク・systemd・GTK/MIME・Polkit・デーモンを自動修復
+soberano-doctor --preflight          # システム更新前の高速チェック（/・HOME・/boot・db.lck・キーリング・カーネル）
+soberano-doctor --preflight-dotfiles # soberano-update が git fetch 前に実行する軽量チェック
+soberano-doctor --report             # ローカル秘匿化レポートを ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md に保存
+soberano-doctor --fix --report       # 自己修復を実行してから秘匿化レポートを生成
+soberano-doctor --json               # 構造化 JSON 出力（外部依存なし、スクリプト/CI 向け）
+soberano-doctor --quiet              # WARN/FAIL と保留中の sudo 操作のみ表示
 ```
 
-- **バイナリ＆ABI (`ldd`)**：ローカル CPU で全 25 Rust バイナリを検証し、ローリング更新後の欠損 `.so` を検出、`libsoberano_lwe_mouse.so` と `soberano-lock-rs --check` を確認。
-- **ライブ Wayland セッション**：`hyprctl configerrors`、`#version 300 es` シェーダー、`soberano-bar-rs`（`0 GPU FD`）、`awww-daemon`（`<defunct>` ゾンビ検出）、`soberano-soundd-rs`、`soberano-audiod` IPC、`soberano-polkit.service`、画面共有ポータル、Cairo HUD `0 GPU FDs` を監査。
-- **システム衛生＆root ヘルパー**：空き容量、孤立 `pacman`/Git ロック、`cmp -s` による古い root コピー検出、自律更新エラー、S4 休止状態、安全に削除可能な 12 旧パッケージを確認。
+- **バイナリ＆ABI (`ldd`)**：ローカル CPU で全 25 Rust バイナリを検証し、ローリング更新後の欠損 `.so` を検出、`libsoberano_lwe_mouse.so`・`soberano-lock-rs --check`・`soberano-bar-rs --check` を確認。
+- **ライブ Wayland セッション**：`hyprctl configerrors`、`#version 300 es` シェーダー、`soberano-bar-rs`（`0 GPU FD`）、`awww-daemon`（`<defunct>` ゾンビ検出）、`soberano-soundd-rs`、`soberano-audiod` IPC/フェイルセーフ、`soberano-polkit.service`、画面共有ポータル、壊れた unit リンク、Cairo HUD `0 GPU FDs` を監査。
+- **システム衛生・プリフライト＆root ヘルパー**：`/`・`$HOME`・独立 `/boot`/`/efi` の MiB 空き容量、孤立 `pacman`/Git ロック、キーリング（`pubring.kbx`）、`pacman -Dk`、キャッシュ容量、重要 `.pacnew`、カーネル/モジュール/initramfs 不整合、`cmp -s` による古い root コピー、自律更新の `error`/`deferred_*` 状態、S4 休止状態、安全に削除可能な 12 旧パッケージを確認。
 
 ---
 
@@ -385,7 +387,7 @@ soberano/
 ├── docs/i18n/              # 8 言語 README ローカライズ
 ├── scripts/                # ネイティブ Rust バイナリ 25 本、125 Hz LWE シム、soberano-setup-greeter.sh、ラッパー
 ├── tools/                  # 25 Rust クレート（25 バイナリ＋lib＋cdylib、Python 0%）+ tools/README.md
-├── migrations/             # バージョン管理・冪等マイグレーション（0001–0009）
+├── migrations/             # バージョン管理・冪等マイグレーション（0001–0010）
 ├── sounds/themes/          # 23 バンドル × 10+ イベント（.opus 48 kHz mono loudnorm）
 ├── wallpapers/             # 厳選ダイナミック壁紙コレクション（.webp）
 └── install.sh              # ハードウェア自動検出 TUI インストーラー

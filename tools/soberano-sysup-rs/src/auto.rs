@@ -634,6 +634,103 @@ fn acquire_sysup_lock() -> Result<FlockGuard, String> {
     Ok(FlockGuard { _file: file })
 }
 
+const MIN_ROOT_FREE_MB: u64 = 2048;
+const MIN_BOOT_FREE_MB: u64 = 150;
+
+pub fn parse_df_avail_mb(raw: &str) -> Option<(String, u64)> {
+    let line = raw.lines().nth(1)?;
+    let mut cols = line.split_whitespace();
+    let dev = cols.next()?.to_string();
+    let _total = cols.next()?;
+    let _used = cols.next()?;
+    let avail_mb = cols.next()?.parse::<u64>().ok()?;
+    Some((dev, avail_mb))
+}
+
+pub fn validate_disk_space_thresholds(root_mb: u64, boot_mb: Option<u64>) -> Result<(), String> {
+    if root_mb < MIN_ROOT_FREE_MB {
+        return Err(format!(
+            "Espaço livre insuficiente em / ({root_mb} MiB < {MIN_ROOT_FREE_MB} MiB)."
+        ));
+    }
+    if let Some(bm) = boot_mb {
+        if bm < MIN_BOOT_FREE_MB {
+            return Err(format!(
+                "Espaço livre insuficiente em /boot ({bm} MiB < {MIN_BOOT_FREE_MB} MiB)."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn df_avail_mb(path: &str) -> Option<(String, u64)> {
+    let out = Command::new("/usr/bin/df")
+        .args(["-Pm", path])
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_df_avail_mb(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn check_disk_space_preflight() -> Result<(), String> {
+    let Some((root_dev, root_mb)) = df_avail_mb("/") else {
+        return Ok(());
+    };
+    let boot_mb = if Path::new("/boot").is_dir() {
+        df_avail_mb("/boot").and_then(|(bdev, bmb)| {
+            if bdev != root_dev {
+                Some(bmb)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    validate_disk_space_thresholds(root_mb, boot_mb)
+}
+
+pub fn is_critical_pacnew_path(path: &str) -> bool {
+    path.ends_with(".pacnew")
+        && (path.starts_with("/etc/pam.d/")
+            || path.starts_with("/etc/greetd/")
+            || path.starts_with("/etc/sudoers")
+            || matches!(
+                path,
+                "/etc/passwd.pacnew"
+                    | "/etc/shadow.pacnew"
+                    | "/etc/group.pacnew"
+                    | "/etc/gshadow.pacnew"
+                    | "/etc/mkinitcpio.conf.pacnew"
+                    | "/etc/pacman.conf.pacnew"
+                    | "/etc/fstab.pacnew"
+            ))
+}
+
+fn find_critical_pacnew_files() -> Vec<String> {
+    let mut found = Vec::new();
+    for dir in ["/etc", "/etc/pam.d", "/etc/greetd", "/etc/sudoers.d"] {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                let s = p.to_string_lossy();
+                if is_critical_pacnew_path(&s) {
+                    found.push(s.to_string());
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
 pub fn helper_pacman_syu() -> Result<(), String> {
     if !is_root() {
         return Err("--helper-pacman-syu exige root.".to_string());
@@ -642,6 +739,7 @@ pub fn helper_pacman_syu() -> Result<(), String> {
     if Path::new(PACMAN_LOCK).exists() {
         return Err("pacman já está em uso (/var/lib/pacman/db.lck presente).".to_string());
     }
+    check_disk_space_preflight()?;
     let status = Command::new("/usr/bin/pacman")
         .args(["-Syu", "--noconfirm"])
         .env_clear()
@@ -1538,6 +1636,28 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
         write_last_run_state(&info);
         return Ok(());
     }
+    if let Err(disk_msg) = check_disk_space_preflight() {
+        let info = LastRunInfo {
+            epoch: now_epoch(),
+            status: "deferred_disk".to_string(),
+            summary: format!("Adiado: {disk_msg}"),
+            reboot_recommended: false,
+            official_updated: 0,
+            aur_pending: 0,
+            legacy_removed: Vec::new(),
+            orphans_removed: Vec::new(),
+        };
+        append_auto_log(&info.summary);
+        write_last_run_state(&info);
+        notify_target_user(
+            &cfg.target_user,
+            uid,
+            "critical",
+            "Soberano Autônomo: pouco espaço em disco",
+            &disk_msg,
+        );
+        return Ok(());
+    }
 
     append_auto_log(&format!(
         "=== Iniciando ciclo autônomo (user={} mode={} scope={}) ===",
@@ -1656,8 +1776,15 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
     // Step 2.6: Safely clean strict Arch orphan dependencies (`pacman -Qdtq`, optdepends preserved)
     let orphans_removed = clean_strict_orphans_auto();
 
-    // Step 3: Read-only AUR check as unprivileged TARGET_USER
+    // Step 3: Read-only AUR check + critical .pacnew audit
     let aur_pending = check_aur_pending_as_user(&cfg.target_user, uid, &home);
+    let pacnew_files = find_critical_pacnew_files();
+    if !pacnew_files.is_empty() {
+        append_auto_log(&format!(
+            "aviso: .pacnew crítico(s): {}",
+            pacnew_files.join(", ")
+        ));
+    }
 
     let mut parts = Vec::new();
     if official_updated > 0 {
@@ -1685,6 +1812,9 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
     if aur_pending > 0 {
         parts.push(format!("{aur_pending} AUR aguardando revisão"));
     }
+    if !pacnew_files.is_empty() {
+        parts.push(format!("{} .pacnew crítico(s)", pacnew_files.len()));
+    }
     if reboot_recommended {
         parts.push(format!("reinício recomendado ({})", reboot_pkgs.join(", ")));
     }
@@ -1706,6 +1836,7 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
     if official_updated > 0
         || reboot_recommended
         || aur_pending > 0
+        || !pacnew_files.is_empty()
         || !legacy_removed.is_empty()
         || !orphans_removed.is_empty()
     {
@@ -2046,5 +2177,25 @@ mod tests {
             reboot,
             vec!["linux-cachyos".to_string(), "nvidia-open-dkms".to_string()]
         );
+    }
+
+    #[test]
+    fn disk_space_preflight_parses_df_and_enforces_boot_and_root_floors() {
+        let sample = "Filesystem 1048576-blocks Used Available Capacity Mounted on\n/dev/nvme0n1p1 1000 850 120 88% /boot\n";
+        assert_eq!(parse_df_avail_mb(sample), Some(("/dev/nvme0n1p1".to_string(), 120)));
+        assert!(validate_disk_space_thresholds(4096, Some(300)).is_ok());
+        assert!(validate_disk_space_thresholds(4096, None).is_ok());
+        assert!(validate_disk_space_thresholds(1024, Some(300)).is_err());
+        assert!(validate_disk_space_thresholds(4096, Some(80)).is_err());
+    }
+
+    #[test]
+    fn critical_pacnew_filter_matches_only_high_risk_configs() {
+        assert!(is_critical_pacnew_path("/etc/pam.d/system-auth.pacnew"));
+        assert!(is_critical_pacnew_path("/etc/greetd/config.toml.pacnew"));
+        assert!(is_critical_pacnew_path("/etc/mkinitcpio.conf.pacnew"));
+        assert!(is_critical_pacnew_path("/etc/pacman.conf.pacnew"));
+        assert!(!is_critical_pacnew_path("/etc/locale.gen.pacnew"));
+        assert!(!is_critical_pacnew_path("/etc/pacman.conf"));
     }
 }

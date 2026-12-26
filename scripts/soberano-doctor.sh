@@ -9,6 +9,7 @@
 #   soberano-doctor --fix --report  Executa auto-cura primeiro e grava o dossiê final
 #   soberano-doctor --json          Saída estruturada em JSON (sem jq/python)
 #   soberano-doctor --quiet         Exibe apenas WARN/FAIL, resumo e ações sudo
+#   soberano-doctor --preflight     Pré-voo rápido antes de upgrades (somente leitura)
 # ==============================================================================
 set -euo pipefail
 
@@ -23,12 +24,24 @@ DO_FIX=false
 DO_REPORT=false
 DO_JSON=false
 DO_QUIET=false
+DO_PREFLIGHT=false
+PREFLIGHT_SCOPE="system"
 REPORT_PATH=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --fix|--repair)
             DO_FIX=true
+            shift
+            ;;
+        --preflight)
+            DO_PREFLIGHT=true
+            PREFLIGHT_SCOPE="system"
+            shift
+            ;;
+        --preflight-dotfiles)
+            DO_PREFLIGHT=true
+            PREFLIGHT_SCOPE="dotfiles"
             shift
             ;;
         --report)
@@ -55,6 +68,8 @@ soberano-doctor — Auditoria forense, auto-cura e dossiê de suporte (100% loca
 Uso:
   soberano-doctor                 Diagnóstico completo de saúde no terminal (somente leitura)
   soberano-doctor --fix           Auto-cura segura (git, binários/ABI, symlinks, units, GTK, MIME, daemons)
+  soberano-doctor --preflight     Pré-voo rápido para upgrades de sistema (disco, /boot, db.lck, keyring, kernel)
+  soberano-doctor --preflight-dotfiles  Pré-voo leve para sync de dotfiles (git, disco, /boot)
   soberano-doctor --report [arq]  Gera dossiê Markdown sanitizado em ~/soberano-diagnostico-*.md
   soberano-doctor --fix --report  Tenta auto-cura primeiro e gera o dossiê final
   soberano-doctor --json          Saída estruturada JSON (zero dependências externas)
@@ -167,7 +182,12 @@ rec_fix() {
     fi
 }
 
-if [ "$DO_JSON" = false ]; then
+if [ "$DO_PREFLIGHT" = true ]; then
+    DO_FIX=false
+    DO_REPORT=false
+fi
+
+if [ "$DO_JSON" = false ] && { [ "$DO_QUIET" = false ] || [ "$DO_PREFLIGHT" = false ]; }; then
     printf "${C_C}:: Soberano Doctor${C_0} ${C_D}(%s)${C_0}\n\n" "$DOTFILES_DIR"
 fi
 
@@ -248,27 +268,178 @@ if [ -x "$DOTFILES_DIR/scripts/soberano-migrate.sh" ] && [ -d "$DOTFILES_DIR/mig
 fi
 
 # ==============================================================================
-# 2. Disk pressure & stale pacman DB lock hygiene
+# 2. Disk pressure (/, HOME, separate /boot or /efi), pacman DB lock, keyring & cache
 # ==============================================================================
-ROOT_AVAIL_GB="$(df -BG --output=avail / 2>/dev/null | tail -n1 | tr -dc '0-9' || echo 99)"
-HOME_AVAIL_GB="$(df -BG --output=avail "$HOME" 2>/dev/null | tail -n1 | tr -dc '0-9' || echo 99)"
-MIN_GB="$ROOT_AVAIL_GB"
-[ "${HOME_AVAIL_GB:-99}" -lt "${MIN_GB:-99}" ] && MIN_GB="$HOME_AVAIL_GB"
-if [ "${MIN_GB:-99}" -lt 1 ]; then
-    rec_fail "Espaço em disco" "Crítico: /=${ROOT_AVAIL_GB}G · HOME=${HOME_AVAIL_GB}G (< 1 GB impede updates e cache)"
-elif [ "${MIN_GB:-99}" -lt 3 ]; then
-    rec_warn "Espaço em disco" "Baixo: /=${ROOT_AVAIL_GB}G · HOME=${HOME_AVAIL_GB}G (< 3 GB livre)"
+fmt_mb_gb() {
+    local mb="$1"
+    awk -v m="$mb" 'BEGIN { if (m >= 1024) printf "%.1fG", m/1024; else printf "%dM", m }'
+}
+
+ROOT_AVAIL_MB="$(LC_ALL=C df -Pm / 2>/dev/null | awk 'NR==2{print $4}' | tr -dc '0-9' || true)"
+HOME_AVAIL_MB="$(LC_ALL=C df -Pm "$HOME" 2>/dev/null | awk 'NR==2{print $4}' | tr -dc '0-9' || true)"
+[ -z "$ROOT_AVAIL_MB" ] && ROOT_AVAIL_MB=99999
+[ -z "$HOME_AVAIL_MB" ] && HOME_AVAIL_MB=99999
+ROOT_AVAIL_GB=$((ROOT_AVAIL_MB / 1024))
+HOME_AVAIL_GB=$((HOME_AVAIL_MB / 1024))
+ROOT_DEV="$(LC_ALL=C df -P / 2>/dev/null | awk 'NR==2{print $1}' || echo "")"
+BOOT_LINE=""
+BOOT_FAIL=false
+BOOT_WARN=false
+for _bdir in /boot /efi; do
+    [ -d "$_bdir" ] || continue
+    _bdev="$(LC_ALL=C df -P "$_bdir" 2>/dev/null | awk 'NR==2{print $1}' || echo "")"
+    if [ -n "$_bdev" ] && [ "$_bdev" != "$ROOT_DEV" ]; then
+        _bmb="$(LC_ALL=C df -Pm "$_bdir" 2>/dev/null | awk 'NR==2{print $4}' | tr -dc '0-9' || true)"
+        [ -z "$_bmb" ] && continue
+        BOOT_LINE="${BOOT_LINE} · ${_bdir}=$(fmt_mb_gb "$_bmb")"
+        if [ "$_bmb" -lt 150 ]; then
+            BOOT_FAIL=true
+        elif [ "$_bmb" -lt 300 ]; then
+            BOOT_WARN=true
+        fi
+    fi
+done
+
+DISK_MSG="/=$(fmt_mb_gb "$ROOT_AVAIL_MB") livres · HOME=$(fmt_mb_gb "$HOME_AVAIL_MB") livres${BOOT_LINE}"
+if [ "$ROOT_AVAIL_MB" -lt 2048 ] || [ "$HOME_AVAIL_MB" -lt 1024 ] || [ "$BOOT_FAIL" = true ]; then
+    rec_fail "Espaço em disco" "Crítico: ${DISK_MSG} (mínimo: /=2G, HOME=1G, /boot=150M)"
+elif [ "$ROOT_AVAIL_MB" -lt 4096 ] || [ "$HOME_AVAIL_MB" -lt 3072 ] || [ "$BOOT_WARN" = true ]; then
+    rec_warn "Espaço em disco" "Baixo: ${DISK_MSG}"
 else
-    rec_ok "Espaço em disco" "/=${ROOT_AVAIL_GB}G livres · HOME=${HOME_AVAIL_GB}G livres"
+    rec_ok "Espaço em disco" "$DISK_MSG"
 fi
 
-if [ -e /var/lib/pacman/db.lck ]; then
-    if pgrep -x pacman >/dev/null 2>&1 || pgrep -x yay >/dev/null 2>&1 || pgrep -x paru >/dev/null 2>&1; then
-        rec_ok "Banco pacman" "Lock ativo (/var/lib/pacman/db.lck) com gerenciador de pacotes em execução"
-    else
-        rec_warn "Banco pacman" "Lock órfão /var/lib/pacman/db.lck sem pacman/yay/paru rodando (bloqueia updates)"
-        ROOT_ACTIONS+=("sudo rm -f /var/lib/pacman/db.lck")
+if command -v pacman >/dev/null 2>&1; then
+    if [ -e /var/lib/pacman/db.lck ]; then
+        if pgrep -x pacman >/dev/null 2>&1 || pgrep -x yay >/dev/null 2>&1 || pgrep -x paru >/dev/null 2>&1; then
+            if [ "$DO_PREFLIGHT" = true ] && [ "$PREFLIGHT_SCOPE" = "system" ]; then
+                rec_fail "Banco pacman" "Lock ativo (/var/lib/pacman/db.lck) com gerenciador em execução — aguarde terminar"
+            else
+                rec_ok "Banco pacman" "Lock ativo (/var/lib/pacman/db.lck) com gerenciador de pacotes em execução"
+            fi
+        else
+            if [ "$DO_PREFLIGHT" = true ] && [ "$PREFLIGHT_SCOPE" = "system" ]; then
+                rec_fail "Banco pacman" "Lock órfão /var/lib/pacman/db.lck sem pacman/yay/paru rodando (bloqueia updates)"
+            else
+                rec_warn "Banco pacman" "Lock órfão /var/lib/pacman/db.lck sem pacman/yay/paru rodando (bloqueia updates)"
+            fi
+            ROOT_ACTIONS+=("sudo rm -f /var/lib/pacman/db.lck")
+        fi
     fi
+
+    # Pacman keyring presence check (GnuPG 2.1+ stores keys in pubring.kbx; pubring.gpg is often 0 bytes)
+    if [ "$PREFLIGHT_SCOPE" = "system" ] || [ "$DO_PREFLIGHT" = false ]; then
+        if { [ -r /etc/pacman.d/gnupg/pubring.kbx ] && [ -s /etc/pacman.d/gnupg/pubring.kbx ]; } \
+            || { [ -r /etc/pacman.d/gnupg/pubring.gpg ] && [ -s /etc/pacman.d/gnupg/pubring.gpg ]; }; then
+            rec_ok "Keyring pacman" "/etc/pacman.d/gnupg íntegro"
+        elif [ -d /etc/pacman.d/gnupg ]; then
+            rec_warn "Keyring pacman" "pubring.kbx/pubring.gpg ausente, ilegível ou vazio em /etc/pacman.d/gnupg"
+            ROOT_ACTIONS+=("sudo pacman -Sy --needed archlinux-keyring")
+        else
+            rec_warn "Keyring pacman" "Diretório /etc/pacman.d/gnupg ausente"
+            ROOT_ACTIONS+=("sudo pacman-key --init && sudo pacman-key --populate archlinux")
+        fi
+    fi
+
+    # Full-mode pacman hygiene: cache size, dependency consistency & critical .pacnew files
+    if [ "$DO_PREFLIGHT" = false ]; then
+        if [ -d /var/cache/pacman/pkg ]; then
+            PAC_CACHE_MB="$(du -sm /var/cache/pacman/pkg 2>/dev/null | awk '{print $1}' | tr -dc '0-9' || true)"
+            if [ -n "$PAC_CACHE_MB" ] && [ "$PAC_CACHE_MB" -gt 4096 ]; then
+                rec_warn "Cache pacman" "$(fmt_mb_gb "$PAC_CACHE_MB") em /var/cache/pacman/pkg (> 4G)"
+                if command -v paccache >/dev/null 2>&1; then
+                    ROOT_ACTIONS+=("sudo paccache -rk2")
+                else
+                    ROOT_ACTIONS+=("sudo pacman -Sc")
+                fi
+            elif [ -n "$PAC_CACHE_MB" ]; then
+                rec_ok "Cache pacman" "$(fmt_mb_gb "$PAC_CACHE_MB") em /var/cache/pacman/pkg"
+            fi
+        fi
+
+        PAC_DK_OUT="$(LC_ALL=C pacman -Dk 2>&1 || true)"
+        if [ -z "$PAC_DK_OUT" ] || printf '%s' "$PAC_DK_OUT" | grep -qiE 'no database errors|nenhum erro'; then
+            rec_ok "Banco pacman (-Dk)" "Consistência local sem erros"
+        else
+            rec_warn "Banco pacman (-Dk)" "$(printf '%s' "$PAC_DK_OUT" | head -n1)"
+        fi
+
+        mapfile -t PACNEW_FILES < <(find /etc /etc/pam.d /etc/greetd /etc/sudoers.d -maxdepth 2 -name '*.pacnew' 2>/dev/null | sort -u || true)
+        if [ ${#PACNEW_FILES[@]} -eq 0 ]; then
+            rec_ok "Arquivos .pacnew" "Nenhum .pacnew crítico pendente"
+        else
+            rec_warn "Arquivos .pacnew" "${#PACNEW_FILES[@]} crítico(s): ${PACNEW_FILES[*]} (revise com pacdiff)"
+        fi
+    fi
+fi
+
+# 2b. Running kernel vs installed modules & initramfs (rolling-release reboot safety)
+if [ "$PREFLIGHT_SCOPE" = "system" ] || [ "$DO_PREFLIGHT" = false ]; then
+    RUNNING_KREL="$(uname -r)"
+    if [ -d "/usr/lib/modules/${RUNNING_KREL}" ]; then
+        rec_ok "Kernel / módulos" "${RUNNING_KREL} presente em /usr/lib/modules"
+    else
+        INSTALLED_KRELS="$(ls -1 /usr/lib/modules 2>/dev/null | paste -sd, - || echo 'nenhum')"
+        rec_warn "Kernel / módulos" "Kernel ativo ${RUNNING_KREL} sem pasta em /usr/lib/modules (instalados: ${INSTALLED_KRELS}) — reinicie após o upgrade"
+    fi
+fi
+
+if [ "$DO_PREFLIGHT" = false ] && [ -r /boot ] && [ -d /usr/lib/modules ]; then
+    MISSING_INITRAMFS=()
+    for _kdir in /usr/lib/modules/*; do
+        [ -d "$_kdir" ] || continue
+        [ -f "$_kdir/pkgbase" ] || continue
+        _pkgbase="$(tr -d '[:space:]' < "$_kdir/pkgbase" 2>/dev/null || true)"
+        [ -n "$_pkgbase" ] || continue
+        if [ ! -e "/boot/initramfs-${_pkgbase}.img" ] && [ ! -e "/boot/${_pkgbase}.img" ]; then
+            MISSING_INITRAMFS+=("$_pkgbase")
+        fi
+    done
+    if [ ${#MISSING_INITRAMFS[@]} -gt 0 ]; then
+        rec_warn "Initramfs (/boot)" "Ausente para: ${MISSING_INITRAMFS[*]} (verifique mkinitcpio)"
+        ROOT_ACTIONS+=("sudo mkinitcpio -P")
+    fi
+fi
+
+# Early exit for --preflight (fast read-only gate before updates)
+if [ "$DO_PREFLIGHT" = true ]; then
+    if [ "$DO_JSON" = true ]; then
+        printf '{\n'
+        printf '  "mode": "preflight",\n'
+        printf '  "scope": "%s",\n' "$(json_escape "$PREFLIGHT_SCOPE")"
+        printf '  "version": "%s",\n' "$(json_escape "$GIT_TAG")"
+        printf '  "commit": "%s",\n' "$(json_escape "$GIT_SHA")"
+        printf '  "branch": "%s",\n' "$(json_escape "$GIT_BR")"
+        printf '  "summary": {"ok": %d, "warn": %d, "fail": %d, "fixed": %d},\n' "$PASS_CNT" "$WARN_CNT" "$FAIL_CNT" "$FIXED_CNT"
+        printf '  "checks": [\n'
+        if [ ${#JSON_ROWS[@]} -gt 0 ]; then
+            for i in "${!JSON_ROWS[@]}"; do
+                sep=","
+                [ "$i" -eq $((${#JSON_ROWS[@]} - 1)) ] && sep=""
+                printf '    %s%s\n' "${JSON_ROWS[$i]}" "$sep"
+            done
+        fi
+        printf '  ],\n'
+        printf '  "root_actions": ['
+        if [ ${#ROOT_ACTIONS[@]} -gt 0 ]; then
+            for i in "${!ROOT_ACTIONS[@]}"; do
+                sep=", "
+                [ "$i" -eq $((${#ROOT_ACTIONS[@]} - 1)) ] && sep=""
+                printf '"%s"%s' "$(json_escape "${ROOT_ACTIONS[$i]}")" "$sep"
+            done
+        fi
+        printf ']\n}\n'
+    elif [ "$DO_QUIET" = false ] || [ "$WARN_CNT" -gt 0 ] || [ "$FAIL_CNT" -gt 0 ]; then
+        printf "\nPré-voo (%s): %d OK · %d WARN · %d FAIL\n" "$PREFLIGHT_SCOPE" "$PASS_CNT" "$WARN_CNT" "$FAIL_CNT"
+        if [ ${#ROOT_ACTIONS[@]} -gt 0 ]; then
+            printf "${C_Y}Ações sugeridas (sudo):${C_0}\n"
+            for cmd in "${ROOT_ACTIONS[@]}"; do
+                printf "  %s\n" "$cmd"
+            done
+        fi
+    fi
+    [ "$FAIL_CNT" -eq 0 ]
+    exit $?
 fi
 
 # ==============================================================================
@@ -383,13 +554,21 @@ if [ "$DOC_BUILD_MODE" != "binary" ]; then
     fi
 fi
 
-# 3b. Lockscreen config + PAM + active theme self-check
+# 3b. Lockscreen & Bar config + active theme self-checks (headless)
 if [ -x "$DOTFILES_DIR/scripts/soberano-lock-rs" ]; then
     LOCK_OUT="$(WAYLAND_DISPLAY="" DISPLAY="" timeout 2 "$DOTFILES_DIR/scripts/soberano-lock-rs" --check 2>&1 || true)"
     if WAYLAND_DISPLAY="" DISPLAY="" timeout 2 "$DOTFILES_DIR/scripts/soberano-lock-rs" --check >/dev/null 2>&1; then
         rec_ok "Soberano Lock (--check)" "Config TOML, serviço PAM e tema resolvidos com sucesso"
     else
         rec_fail "Soberano Lock (--check)" "${LOCK_OUT:-falha na validação de configuração/tema}"
+    fi
+fi
+if [ -x "$DOTFILES_DIR/scripts/soberano-bar-rs" ]; then
+    BAR_OUT="$(WAYLAND_DISPLAY="" DISPLAY="" timeout 2 "$DOTFILES_DIR/scripts/soberano-bar-rs" --check 2>&1 || true)"
+    if WAYLAND_DISPLAY="" DISPLAY="" timeout 2 "$DOTFILES_DIR/scripts/soberano-bar-rs" --check >/dev/null 2>&1; then
+        rec_ok "Soberano Bar (--check)" "Config TOML e paleta Matugen validados sem Wayland"
+    else
+        rec_fail "Soberano Bar (--check)" "${BAR_OUT:-falha na validação de config/paleta}"
     fi
 fi
 
@@ -431,6 +610,9 @@ done
 
 if [ ${#MISSING_LINKS[@]} -eq 0 ] && [ ${#DANGLING_LINKS[@]} -eq 0 ] && [ ${#CFG_DRIFT[@]} -eq 0 ] \
     && [ -L "$HOME/.local/bin/soberano-doctor" ] \
+    && [ -L "$HOME/.local/bin/soberano-update" ] \
+    && [ -L "$HOME/.local/bin/soberano-sysup-run" ] \
+    && [ -L "$HOME/.local/bin/soberano-migrate" ] \
     && [ -L "$HOME/.local/bin/soberano-power" ] \
     && [ -L "$HOME/.local/bin/soberano-lock" ] \
     && [ -L "$HOME/.local/bin/soberano-greeter" ] \
@@ -476,7 +658,24 @@ else
     fi
 fi
 
-# 4b. Auto-updater unit timeout & timer
+# 4b. Auto-updater unit timeout, timer & dangling systemd user unit symlinks
+UNIT_DANGLING=()
+if [ -d "$CONFIG_DIR/systemd/user" ]; then
+    while IFS= read -r -d '' ulnk; do
+        UNIT_DANGLING+=("$(basename "$ulnk")")
+    done < <(find "$CONFIG_DIR/systemd/user" -maxdepth 1 -xtype l -print0 2>/dev/null || true)
+fi
+if [ ${#UNIT_DANGLING[@]} -gt 0 ]; then
+    rec_warn "Units systemd (symlinks)" "Links quebrados em ~/.config/systemd/user: ${UNIT_DANGLING[*]}"
+    if [ "$DO_FIX" = true ]; then
+        for ulnk in "${UNIT_DANGLING[@]}"; do
+            rm -f "$CONFIG_DIR/systemd/user/$ulnk" 2>/dev/null || true
+        done
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+        rec_fix "Units systemd (symlinks)" "Links quebrados removidos e daemon-reload executado"
+    fi
+fi
+
 AU_UNIT="$CONFIG_DIR/systemd/user/soberano-autoupdate.service"
 AU_TO="$(grep -m1 '^TimeoutStartSec=' "$AU_UNIT" 2>/dev/null | cut -d= -f2 || echo 0)"
 AU_TMR="$(systemctl --user is-enabled soberano-autoupdate.timer 2>/dev/null || echo disabled)"
@@ -529,6 +728,8 @@ if [ -x /usr/local/libexec/soberano-sysup-helper ] || [ -f /etc/soberano/sysup-a
             ROOT_ACTIONS+=("sudo ${DOTFILES_DIR}/scripts/soberano-sysup-rs --install-auto-helper --user \"${USER}\"")
         elif [ "$LAST_AUTO_ST" = "error" ]; then
             rec_warn "Modo Autônomo SysUp" "Ativo (timer: ${AUTO_TMR}), mas última execução falhou: ${LAST_AUTO_SUM:-ver /var/log/soberano-sysup-auto.log}"
+        elif [[ "$LAST_AUTO_ST" == deferred_* ]]; then
+            rec_warn "Modo Autônomo SysUp" "Ativo (timer: ${AUTO_TMR}), porém última execução foi adiada (${LAST_AUTO_ST}): ${LAST_AUTO_SUM:-ver /var/log/soberano-sysup-auto.log}"
         else
             rec_ok "Modo Autônomo SysUp" "Ativo e sincronizado via visudo (timer: ${AUTO_TMR}${LAST_AUTO_ST:+ · último: ${LAST_AUTO_ST}})"
         fi
@@ -870,14 +1071,15 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
     fi
 
     # Failed Soberano systemd user units
-    FAILED_UNITS="$(systemctl --user list-units --state=failed --no-legend --plain 2>/dev/null | awk '/^(soberano-|wayle\.|awww-daemon\.)/{print $1}' | paste -sd, - || true)"
-    if [ -n "$FAILED_UNITS" ]; then
+    mapfile -t FAILED_UNITS_ARR < <(systemctl --user list-units --state=failed --no-legend --plain 2>/dev/null | awk '/^(soberano-|wayle\.|awww-daemon\.)/{print $1}' || true)
+    if [ ${#FAILED_UNITS_ARR[@]} -gt 0 ]; then
+        FAILED_UNITS="$(printf '%s\n' "${FAILED_UNITS_ARR[@]}" | paste -sd, -)"
         rec_warn "Units systemd em falha" "$FAILED_UNITS"
         if [ "$DO_FIX" = true ]; then
-            systemctl --user reset-failed 2>/dev/null || true
+            systemctl --user reset-failed "${FAILED_UNITS_ARR[@]}" 2>/dev/null || true
             FAILED_AFTER="$(systemctl --user list-units --state=failed --no-legend --plain 2>/dev/null | awk '/^(soberano-|wayle\.|awww-daemon\.)/{print $1}' | paste -sd, - || true)"
             if [ -z "$FAILED_AFTER" ]; then
-                rec_fix "Units systemd em falha" "reset-failed executado nas units de usuário"
+                rec_fix "Units systemd em falha" "reset-failed executado nas units Soberano (${FAILED_UNITS})"
             else
                 rec_warn "Units systemd em falha" "Ainda em falha após reset-failed: ${FAILED_AFTER}"
             fi

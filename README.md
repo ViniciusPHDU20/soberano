@@ -196,7 +196,7 @@ Replaced upstream `wayle-bin` (Rust/GTK4, `173.8 MB PSS`, `23 GPU FDs`) with our
 - **`soberano-theme-hud-rs` (Per-Theme Cairo Engine)**: Unified `--hud <mode>` / `--watch <mode>` binary driving the vector decks, floating *Hanko* seal, mainframe TTY line, Swiss editorial header, corona wings, and horological, sonar, origami, PipeWire VU, and bioluminescent HUDs.
 - **`soberano-soundd-rs` (Sound Daemon + CLI)**: Pure Rust resident daemon (`0.6 MB` private / `2.6 MB` RSS, `0` idle wakeups over `.socket2.sock` + D-Bus) and integrated CLI (`--play`, `--boot`, `--ctl`, `--menu`) with zero heavy Bash or `which` dependencies, including fallback for GitHub Store themes.
 - **`soberano-power-rs` (Super + G / F2 / Shift + Q — Power, GameMode & Kill Active)**: Zero-dependency engine for power profiles (`eco`/`balanced`/`compute`), `flock`-guarded Extreme GameMode, hardened root helper (`/usr/local/libexec/soberano-power-helper`), and safe active-window termination (`--kill-active` reading `.socket.sock` in pure Rust without `jq`).
-- **`soberano-launcher-rs` (`Super + D` / `Super + V` / `Super + C` — Unified Launcher, Visual Clipboard & Calculator)**: Native Rust + GTK4 launcher featuring **13 structural layouts** (`spotlight`, `gnome-grid`, `start-tray`, `android-drawer`, `split-inspector`, `dock-rail`, `command-bar`, `bento-deck`, `terminal-deck`, `corner-pad`, `right-sheet`, `halo-search`, `stage-hero`) and **7 surface materials** (`auto`/`glass`/`matte`/`brutalist`/`neon`/`paper`/`oled`), fuzzy app search + frecency, `>` Soberano actions, visual clipboard history with thumbnails & color swatches, scientific calculator (`DEC`/`HEX`/`BIN`), open window switcher, and `--dmenu` (`836 KB`, `1–9 ms/key`, `0 MB` idle); retires `fuzzel` and `gnome-calculator`.
+- **`soberano-launcher-rs` (`Super + D` / `Super + V` / `Super + C` — Unified Launcher, Visual Clipboard & Calculator)**: Native Rust + GTK4 launcher featuring **13 structural layouts** (`spotlight`, `gnome-grid`, `start-tray`, `android-drawer`, `split-inspector`, `dock-rail`, `command-bar`, `bento-deck`, `terminal-deck`, `corner-pad`, `right-sheet`, `halo-search`, `stage-hero`) and **7 surface materials** (`auto`/`glass`/`matte`/`brutalist`/`neon`/`paper`/`oled`), fuzzy app search + frecency, `>` Soberano actions, visual clipboard history with thumbnails & color swatches, scientific calculator (`DEC`/`HEX`/`BIN`), open window switcher, and `--dmenu` (`850 KB`, `1–9 ms/key`, `0 MB` idle); retires `fuzzel` and `gnome-calculator`.
 - **`soberano-shot-rs` (`Print` / `Super + Shift + S` / `Super + P` — Screenshot, Vector Editor & 11×11 Loupe)**: Frozen `zwlr-screencopy-manager-v1` region/monitor capture, built-in Cairo annotation editor (arrows, boxes, ellipses, brush, highlighter, mosaic blur, numbered steps, text), floating pin overlay, and pixel-accurate `11×11` magnified Color Picker (`HEX`/`RGB`/`HSL`, `752 KB`, `0 MB` idle); retires `grim`, `slurp`, `swappy`, and `hyprpicker`.
 - **`soberano-polkitd` + `soberano-polkit-rs` (Split Native Polkit Agent)**: Headless pure-`gio` System D-Bus daemon (`388 KB`, `14` `.so` libs, `0` GTK/Qt/GPU, **`1.09 MB PSS`** idle — **`-95.7%` RAM (`23×` less)** than `hyprpolkitagent` Qt6/QML at `25.1 MB TotalPss`) that spawns `soberano-polkit-rs --dialog` themed across all 48 themes only when privilege elevation is requested.
 - **`soberano-session-rs` (`Super + X` / `Ctrl + Alt + Delete` — Session & S4 Overlay)**: Native GTK4 layer-shell power overlay (Lock, Suspend, S4 Hibernate with swap/`resume=` check, Reboot, Shutdown, Logout) with safe confirmation (`480 KB`, `0 MB` idle).
@@ -209,7 +209,7 @@ Replaced upstream `wayle-bin` (Rust/GTK4, `173.8 MB PSS`, `23 GPU FDs`) with our
 - **`soberano-cursors-gen-rs` (Per-Theme Cursor Compiler)**: Parallel Rust compiler (`librsvg` + Cairo + Deflate ZIP `.hlc`) that generates and applies all 48 dual cursor packs (23 native + 25 Store: vector `Hyprcursor` + multi-DPI `Xcursor`) in milliseconds.
 - **`soberano-sysup-rs` (Update Center, Scheduler, Native Builds & Autonomous Mode)**: GTK4 (`layer-shell`) update hub with full visual parity across all 48 themes via `soberano-theme-style` + live `gio::FileMonitor` (opened via left-click on the bar update button, `Super + Alt + U`, or the native Launcher) plus `--cli`, unifying the build profile in `~/.config/soberano/system.conf` (`fast`/`binary`, `aur`/`partial`, `source` via `pkgctl`/`makepkg -march=native`), supporting **Soberano Only** (no `sudo`) or **Update All**, configurable scheduling (`Manual`, `Auto (2h)`, or `Daily HH:MM`), opt-in **Headless Autonomous Mode** (1× password on enable to install `/usr/local/libexec/soberano-sysup-helper` + wildcard-free `visudo` rule + `soberano-sysup-auto.timer`, with gaming/fullscreen/battery guards and 1-click revoke), and safe legacy package retirement (`pavucontrol`/`hyprlock`/`quickshell`).
 - **Client-side optimized builds (`target-cpu=native` + `mold`/`lld` + Anti-OOM)**: During `install.sh` (**Full** or **`--minimal`** profile, binary or **`--source`** mode), packages and tools are calibrated to the client's real CPU (`x86_64`, Zen 1–5, Intel, VMs, or `aarch64`) with RAM-aware thread caps.
-- **Modular native suite layout**: Source code for all **25 Rust crates** (**25 native binaries** + internal library `soberano-theme-style` + `cdylib` shim `libsoberano_lwe_mouse.so`, totaling **`32.37 MiB`** with LTO + strip, 0% Python, 0 runtime `jq`) lives cleanly in `tools/` with a single `build.sh` and per-crate READMEs — see the full index in [`tools/README.md`](tools/README.md).
+- **Modular native suite layout**: Source code for all **25 Rust crates** (**25 native binaries** + internal library `soberano-theme-style` + `cdylib` shim `libsoberano_lwe_mouse.so`, totaling **`32.89 MiB`** with LTO + strip, 0% Python, 0 runtime `jq`) lives cleanly in `tools/` with a single `build.sh` and per-crate READMEs — see the full index in [`tools/README.md`](tools/README.md).
 - **Reproducible local benchmarks**: Run `./bench/run.sh` (or `./bench/run.sh --markdown`) to measure live Private/PSS/RSS via `/proc/<pid>/smaps_rollup`, CPU%, Hyprland socket IPC latency, and binary sizes on your own hardware.
 
 ### Proven Consumption Reduction (Measured `2026-12-22`)
@@ -222,7 +222,7 @@ Measured live via `/proc/<pid>/smaps_rollup` on `AMD Ryzen 9 9950X`, `RTX 3060 T
 | **Desktop Shell / Bar** | `wayle` (`wayle-bin` GTK4 · **173.8 MB PSS**, **23 GPU FDs**) | `soberano-bar-rs` (pure Rust `wl_shm` + Cairo · **13.8–22.4 MB PSS**, **0 GPU FDs**) | **`-87.1%` to `-92.1%` PSS · `0` GPU** |
 | **Resident Polkit Agent** | `hyprpolkitagent` (Qt6/QML/Kirigami · **25.1 MB** TotalPss) | `soberano-polkitd` (GIO headless · **0.4–1.09 MB PSS**, 0 Qt/GTK) + ephemeral GUI | **`-95.7%` RAM (`23×`)** |
 | **Theme HUDs (3×)** | GTK4 Vulkan/GL with persistent GPU context | `theme-hud` · `cockpit-bar` · `draft-ruler` (pure 2D Cairo) | **`-73%` PSS · `0` GPU FDs** |
-| **Launcher + Calc + Clipboard** | `fuzzel` + `gnome-calculator` (**11.67 MiB** + libadwaita/gtksourceview5) | `soberano-launcher-rs` (**836 KB** · 13 layouts + 7 materials · `1–9 ms`) | **`-93%` disk · `0 MB` idle** |
+| **Launcher + Calc + Clipboard** | `fuzzel` + `gnome-calculator` (**11.67 MiB** + libadwaita/gtksourceview5) | `soberano-launcher-rs` (**850 KB** · 13 layouts + 7 materials · `1–9 ms`) | **`-93%` disk · `0 MB` idle** |
 | **Screenshot + Editor + Picker** | 4 packages: `grim` + `slurp` + `swappy` (GTK3) + `hyprpicker` | `soberano-shot-rs` (**752 KB** · 1 binary, 11×11 loupe + Cairo) | **`4→1` bin · `0 MB` idle** |
 | **PipeWire Audio & Routing** | `pavucontrol` (GTK4/gtkmm-4.0 + libpulse) | `soberano-audiod` (**2.6 MB PSS**, 0 GTK) + on-demand GUI | **`0` GTK libs · `0 MB` GUI** |
 | **Overview & Visual Alt+Tab** | `quickshell` (**6.20 MiB** + resident Qt6/QML/Wayland) | `soberano-overview-rs` + `soberano-switcher` (**848 KB**) | **`0` Qt6 · `0 MB` idle** |
@@ -510,18 +510,20 @@ Both power profiles and **GameMode** live inside the same zero-dependency native
 Built in pure Bash (zero Python, zero `jq`, zero network/telemetry), `soberano-doctor` audits **9 critical domains in ~1 second**, self-heals non-root issues automatically, and generates a secret-redacted local Markdown dossier whenever you need support on Discord or GitHub Issues.
 
 ```bash
-soberano-doctor                 # read-only full audit in terminal (never edits files or prompts sudo)
-soberano-doctor --fix           # self-heals Git, ABI/binaries, symlinks, systemd units, GTK/MIME, Polkit & daemons
-soberano-doctor --report        # saves a 100% local, sanitized dossier to ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
-soberano-doctor --fix --report  # self-heals first, then writes the sanitized local dossier
-soberano-doctor --json          # structured JSON output (zero external deps, CI/script-friendly)
-soberano-doctor --quiet         # compact view showing only WARN/FAIL items and pending sudo actions
+soberano-doctor                      # read-only full audit in terminal (never edits files or prompts sudo)
+soberano-doctor --fix                # self-heals Git, ABI/binaries, symlinks, systemd units, GTK/MIME, Polkit & daemons
+soberano-doctor --preflight          # fast read-only gate before OS upgrades (/, HOME, /boot, db.lck, keyring, kernel)
+soberano-doctor --preflight-dotfiles # lightweight gate used automatically by soberano-update before git fetch
+soberano-doctor --report             # saves a 100% local, sanitized dossier to ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
+soberano-doctor --fix --report       # self-heals first, then writes the sanitized local dossier
+soberano-doctor --json               # structured JSON output (zero external deps, CI/script-friendly)
+soberano-doctor --quiet              # compact view showing only WARN/FAIL items and pending sudo actions
 ```
 
 **What it audits & protects:**
-- **Binaries & rolling ABI (`ldd`)**: probes all 25 Rust binaries on the host CPU, catches missing `.so` libraries after Arch/CachyOS rolling updates (auto-rebuilds with `tools/build.sh --if-broken` on `--fix`), verifies `libsoberano_lwe_mouse.so`, and runs `soberano-lock-rs --check`.
-- **Live Wayland session**: checks `hyprctl configerrors`, active `#version 300 es` shader, `soberano-bar-rs` (`0 GPU FDs`), `awww-daemon` (`<defunct>` zombie detector), `soberano-soundd-rs`, `soberano-audiod` IPC, `soberano-polkit.service` (auto-retires conflicting `hyprpolkitagent`), `xdg-desktop-portal-hyprland`, `0 GPU FDs` on Cairo HUDs, and stale live-wallpaper state.
-- **System hygiene & root helpers**: flags low disk space, stale `pacman`/Git locks, outdated root copies via `cmp -s` (`soberano-power-helper`, `soberano-sysup-helper`, `soberano-greeter`), last autonomous update failures, S4 hibernation readiness, and all 12 safely removable legacy packages.
+- **Binaries & rolling ABI (`ldd`)**: probes all 25 Rust binaries on the host CPU, catches missing `.so` libraries after Arch/CachyOS rolling updates (auto-rebuilds with `tools/build.sh --if-broken` on `--fix`), verifies `libsoberano_lwe_mouse.so`, and runs `soberano-lock-rs --check` + `soberano-bar-rs --check`.
+- **Live Wayland session**: checks `hyprctl configerrors`, active `#version 300 es` shader, `soberano-bar-rs` (`0 GPU FDs`), `awww-daemon` (`<defunct>` zombie detector), `soberano-soundd-rs`, `soberano-audiod` IPC & degraded fail-safe status, `soberano-polkit.service` (auto-retires conflicting `hyprpolkitagent`), `xdg-desktop-portal-hyprland`, `0 GPU FDs` on Cairo HUDs, dangling user unit symlinks, and stale live-wallpaper state (scoping `reset-failed` strictly to Soberano units).
+- **System hygiene, preflight & root helpers**: enforces MiB-accurate free-space floors on `/`, `$HOME`, and separate `/boot`/`/efi`, catches stale `pacman`/Git locks, validates `/etc/pacman.d/gnupg` (`pubring.kbx`/`pubring.gpg`), runs `pacman -Dk`, flags oversized `/var/cache/pacman/pkg`, lists critical `.pacnew` files, detects running kernel vs `/usr/lib/modules` & initramfs drift, flags outdated root copies via `cmp -s` (`soberano-power-helper`, `soberano-sysup-helper`, `soberano-greeter`), surfaces `error`/`deferred_*` autonomous updater states, checks S4 hibernation readiness, and lists safely removable legacy packages. Runs automatically in `--preflight` mode before `soberano-sysup-run` and `--preflight-dotfiles` before `soberano-update`.
 - **Zero-leak local dossier (`--report`)**: records live PSS/RSS memory via `/proc/<pid>/smaps_rollup`, hardware/S4 probes, autonomous status, and core service journals while automatically redacting `$HOME`, GitHub/Steam tokens, JWTs, and passwords.
 
 ---
@@ -548,7 +550,7 @@ soberano/
 │   └── i18n/               # Localized README translations (pt-BR, es, ru, zh-CN, ja, de, fr)
 ├── scripts/
 │   ├── soberano-update.sh        # Continuous Git sync engine
-│   ├── soberano-doctor.sh        # Forensic 9-domain audit, self-healing (--fix) & sanitized local dossier (--report/--json)
+│   ├── soberano-doctor.sh        # Forensic 9-domain audit, preflight gates (--preflight), self-healing (--fix) & sanitized local dossier (--report/--json)
 │   ├── soberano-migrate.sh       # Versioned migration runner (--list, --dry-run, --retry)
 │   ├── soberano-overview.sh      # Native overview launcher (auto-recovers binary)
 │   ├── soberano-setup-greeter.sh # Safe DM/lockscreen migration (keep/replace/remove + automatic rollback)
@@ -567,7 +569,7 @@ soberano/
 │   ├── libsoberano_lwe_mouse.so  # Rust LD_PRELOAD shim (125 Hz + eglSwapInterval(0))
 │   └── ...                       # 25 native Rust binaries total + compatibility shims
 ├── tools/                  # 25 Rust crates (25 binaries + lib + cdylib, 0% Python) + tools/README.md
-├── migrations/             # Versioned, idempotent, per-machine stateful migrations (0001–0009)
+├── migrations/             # Versioned, idempotent, per-machine stateful migrations (0001–0010)
 ├── sounds/
 │   └── themes/             # 23 packs × 10+ events (.opus 48 kHz mono, loudnorm)
 ├── wallpapers/             # Curated dynamic wallpaper vault (.webp)

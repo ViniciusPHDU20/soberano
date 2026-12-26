@@ -189,7 +189,7 @@ Mesuré en direct via `/proc/<pid>/smaps_rollup` sur `AMD Ryzen 9 9950X`, `RTX 3
 | **Shell / Barre de Bureau** | `wayle` (`wayle-bin` GTK4 · **173,8 Mo PSS**, **23 FD GPU**) | `soberano-bar-rs` (Rust pur `wl_shm` + Cairo · **13,8–22,4 Mo PSS**, **0 FD GPU**) | **`-87,1%` à `-92,1%` PSS · `0` GPU** |
 | **Agent Polkit Résident** | `hyprpolkitagent` (Qt6/QML · **25,1 Mo** TotalPss) | `soberano-polkitd` (GIO headless · **0,4–1,09 Mo PSS**, 0 Qt/GTK) | **`-95,7 %` RAM (`23×`)** |
 | **HUDs de Thème (3×)** | GTK4 Vulkan/GL avec contexte GPU permanent | `theme-hud` · `cockpit-bar` · `draft-ruler` (Cairo 2D) | **`-73 %` PSS · `0` GPU** |
-| **Lanceur + Calc + Clip** | `fuzzel` + `gnome-calculator` (**11,67 Mio** + libadwaita) | `soberano-launcher-rs` (**836 Ko** · 13 vues + 7 matériaux) | **`-93 %` disque · `0 Mo` repos** |
+| **Lanceur + Calc + Clip** | `fuzzel` + `gnome-calculator` (**11,67 Mio** + libadwaita) | `soberano-launcher-rs` (**850 Ko** · 13 vues + 7 matériaux) | **`-93 %` disque · `0 Mo` repos** |
 | **Capture + Éditeur + Loupe** | `grim` + `slurp` + `swappy` (GTK3) + `hyprpicker` | `soberano-shot-rs` (**752 Ko** · loupe 11×11 + Cairo) | **`4→1` bin · `0 Mo` repos** |
 | **Audio PipeWire** | `pavucontrol` (GTK4/gtkmm-4.0 + libpulse) | `soberano-audiod` (**2,1–2,6 Mo PSS**, 0 GTK) + GUI à la demande | **`0` GTK · `0 Mo` GUI** |
 | **Aperçu & Alt+Tab** | `quickshell` (**6,20 Mio** + Qt6/QML résident) | `soberano-overview-rs` + `soberano-switcher` (**848 Ko**) | **`0` Qt6 · `0 Mo` repos** |
@@ -361,17 +361,19 @@ soberano-power-profile.sh --menu | --eco | --balanced | --compute | --toggle-eco
 Écrit en Bash pur (zéro Python, zéro `jq`, zéro télémétrie), `soberano-doctor` audite **9 domaines critiques en ~1 seconde**, auto-répare les pannes non-root et génère un dossier Markdown 100% local et anonymisé pour Discord ou GitHub Issues.
 
 ```bash
-soberano-doctor                 # audit complet en lecture seule (ne modifie rien, aucun sudo)
-soberano-doctor --fix           # auto-répare Git, ABI/binaires, liens, systemd, GTK/MIME, Polkit et daemons
-soberano-doctor --report        # enregistre le dossier anonymisé dans ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
-soberano-doctor --fix --report  # auto-répare d'abord puis génère le dossier anonymisé
-soberano-doctor --json          # sortie JSON structurée (zéro dépendance externe, prête pour CI/scripts)
-soberano-doctor --quiet         # vue compacte affichant uniquement WARN/FAIL et actions sudo
+soberano-doctor                      # audit complet en lecture seule (ne modifie rien, aucun sudo)
+soberano-doctor --fix                # auto-répare Git, ABI/binaires, liens, systemd, GTK/MIME, Polkit et daemons
+soberano-doctor --preflight          # pré-vérification rapide avant mise à jour système (/, HOME, /boot, db.lck, keyring, noyau)
+soberano-doctor --preflight-dotfiles # pré-vérification légère exécutée par soberano-update avant git fetch
+soberano-doctor --report             # enregistre le dossier anonymisé dans ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
+soberano-doctor --fix --report       # auto-répare d'abord puis génère le dossier anonymisé
+soberano-doctor --json               # sortie JSON structurée (zéro dépendance externe, prête pour CI/scripts)
+soberano-doctor --quiet              # vue compacte affichant uniquement WARN/FAIL et actions sudo
 ```
 
-- **Binaires & ABI rolling (`ldd`)** : teste les 25 binaires Rust sur le CPU local, détecte les `.so` manquantes après mise à jour rolling, valide `libsoberano_lwe_mouse.so` et `soberano-lock-rs --check`.
-- **Session Wayland active** : vérifie `hyprctl configerrors`, shader `#version 300 es`, `soberano-bar-rs` (`0 FD GPU`), `awww-daemon` (détection des zombies `<defunct>`), `soberano-soundd-rs`, IPC `soberano-audiod`, `soberano-polkit.service`, portail d'écran et `0 GPU FDs` des HUDs Cairo.
-- **Hygiène & helpers root** : signale l'espace disque faible, les verrous `pacman`/Git orphelins, les copies root obsolètes via `cmp -s`, les erreurs autonomes, l'état S4 et les 12 anciens paquets supprimables.
+- **Binaires & ABI rolling (`ldd`)** : teste les 25 binaires Rust sur le CPU local, détecte les `.so` manquantes après mise à jour rolling, valide `libsoberano_lwe_mouse.so` ainsi que `soberano-lock-rs --check` et `soberano-bar-rs --check`.
+- **Session Wayland active** : vérifie `hyprctl configerrors`, shader `#version 300 es`, `soberano-bar-rs` (`0 FD GPU`), `awww-daemon` (détection des zombies `<defunct>`), `soberano-soundd-rs`, IPC/fail-safe `soberano-audiod`, `soberano-polkit.service`, portail d'écran, liens systemd cassés et `0 GPU FDs` des HUDs Cairo.
+- **Hygiène, preflight & helpers root** : contrôle l'espace disque en Mio sur `/`, `$HOME` et `/boot`/`/efi`, les verrous `pacman`/Git orphelins, le trousseau (`pubring.kbx`), `pacman -Dk`, le cache, les `.pacnew` critiques, la cohérence noyau/modules/initramfs, les copies root obsolètes via `cmp -s`, les états autonomes `error`/`deferred_*`, l'état S4 et les 12 anciens paquets supprimables.
 
 ---
 
@@ -385,7 +387,7 @@ soberano/
 ├── docs/i18n/              # Traductions du README (8 langues)
 ├── scripts/                # 25 binaires natifs Rust, shim LWE 125 Hz, soberano-setup-greeter.sh & wrappers
 ├── tools/                  # 25 crates Rust (25 binaires + lib + cdylib, 0 % Python) + tools/README.md
-├── migrations/             # Migrations versionnées et idempotentes (0001–0009)
+├── migrations/             # Migrations versionnées et idempotentes (0001–0010)
 ├── sounds/themes/          # 23 packs × 10+ événements (.opus 48 kHz mono, loudnorm)
 ├── wallpapers/             # Collection sélectionnée de fonds dynamiques (.webp)
 └── install.sh              # Installateur TUI avec détection matérielle

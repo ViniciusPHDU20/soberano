@@ -189,7 +189,7 @@
 | **桌面壳层 / 状态栏** | `wayle`（`wayle-bin` GTK4 · **173.8 MB PSS**、**23 GPU FD**） | `soberano-bar-rs`（纯 Rust `wl_shm` + Cairo · **13.8–22.4 MB PSS**、**0 GPU FD**） | **`-87.1%` 至 `-92.1%` PSS · `0` GPU** |
 | **常驻 Polkit 代理** | `hyprpolkitagent`（Qt6/QML · **25.1 MB** TotalPss） | `soberano-polkitd`（GIO 无头 · **0.4–1.09 MB PSS**，0 Qt/GTK） | **`-95.7%` 内存（`23×`）** |
 | **主题 HUD（3×）** | 常驻 GPU 上下文的 GTK4 Vulkan/GL | `theme-hud` · `cockpit-bar` · `draft-ruler`（纯 Cairo 2D） | **`-73%` PSS · `0` GPU** |
-| **启动器 + 计算器 + 剪贴板** | `fuzzel` + `gnome-calculator`（**11.67 MiB** + libadwaita） | `soberano-launcher-rs`（**836 KB** · 13 布局 + 7 材质） | **`-93%` 磁盘 · `0 MB` 空闲** |
+| **启动器 + 计算器 + 剪贴板** | `fuzzel` + `gnome-calculator`（**11.67 MiB** + libadwaita） | `soberano-launcher-rs`（**850 KB** · 13 布局 + 7 材质） | **`-93%` 磁盘 · `0 MB` 空闲** |
 | **截图 + 标注 + 取色** | `grim` + `slurp` + `swappy`（GTK3）+ `hyprpicker` | `soberano-shot-rs`（**752 KB** · 11×11 放大镜 + Cairo） | **`4→1` 文件 · `0 MB` 空闲** |
 | **PipeWire 音频** | `pavucontrol`（GTK4/gtkmm-4.0 + libpulse） | `soberano-audiod`（**2.1–2.6 MB PSS**，0 GTK）+ 按需 GUI | **`0` GTK · `0 MB` GUI** |
 | **总览与 Alt+Tab** | `quickshell`（**6.20 MiB** + 常驻 Qt6/QML） | `soberano-overview-rs` + `soberano-switcher`（**848 KB**） | **`0` Qt6 · `0 MB` 空闲** |
@@ -361,17 +361,19 @@ soberano-power-profile.sh --menu | --eco | --balanced | --compute | --toggle-eco
 纯 Bash 编写（零 Python、零 `jq`、零遥测），`soberano-doctor` 在 **约 1 秒内审计 9 大关键领域**，自动修复非 root 故障，并生成 100% 本地脱敏的 Markdown 排障报告用于 Discord 或 GitHub Issues。
 
 ```bash
-soberano-doctor                 # 终端只读全面审计（绝不改动文件或请求 sudo）
-soberano-doctor --fix           # 自动修复 Git、ABI/二进制、符号链接、systemd、GTK/MIME、Polkit 与后台进程
-soberano-doctor --report        # 保存本地脱敏报告至 ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
-soberano-doctor --fix --report  # 先执行自愈，再生成脱敏报告
-soberano-doctor --json          # 结构化 JSON 输出（零外部依赖，适合脚本/CI）
-soberano-doctor --quiet         # 精简模式：仅显示 WARN/FAIL 与待执行的 sudo 操作
+soberano-doctor                      # 终端只读全面审计（绝不改动文件或请求 sudo）
+soberano-doctor --fix                # 自动修复 Git、ABI/二进制、符号链接、systemd、GTK/MIME、Polkit 与后台进程
+soberano-doctor --preflight          # 系统升级前快速预检（/、HOME、/boot、db.lck、密钥环、内核模块）
+soberano-doctor --preflight-dotfiles # soberano-update 在 git fetch 前自动执行的轻量预检
+soberano-doctor --report             # 保存本地脱敏报告至 ~/soberano-diagnostico-YYYYMMDD-HHMMSS.md
+soberano-doctor --fix --report       # 先执行自愈，再生成脱敏报告
+soberano-doctor --json               # 结构化 JSON 输出（零外部依赖，适合脚本/CI）
+soberano-doctor --quiet              # 精简模式：仅显示 WARN/FAIL 与待执行的 sudo 操作
 ```
 
-- **二进制与滚动 ABI (`ldd`)**：在本地 CPU 探测全部 25 个 Rust 二进制，捕获滚动更新后缺失的 `.so`，校验 `libsoberano_lwe_mouse.so` 与 `soberano-lock-rs --check`。
-- **实时 Wayland 会话**：检查 `hyprctl configerrors`、`#version 300 es` 着色器、`soberano-bar-rs`（`0 GPU FD`）、`awww-daemon`（`<defunct>` 僵尸检测）、`soberano-soundd-rs`、`soberano-audiod` IPC、`soberano-polkit.service`、录屏门户及 Cairo HUD `0 GPU FDs`。
-- **系统卫生与 root 助手**：检查磁盘空间、残留 `pacman`/Git 锁、`cmp -s` 过期 root 副本、自主更新错误、S4 休眠就绪状态与 12 个可安全移除的旧包。
+- **二进制与滚动 ABI (`ldd`)**：在本地 CPU 探测全部 25 个 Rust 二进制，捕获滚动更新后缺失的 `.so`，校验 `libsoberano_lwe_mouse.so`、`soberano-lock-rs --check` 与 `soberano-bar-rs --check`。
+- **实时 Wayland 会话**：检查 `hyprctl configerrors`、`#version 300 es` 着色器、`soberano-bar-rs`（`0 GPU FD`）、`awww-daemon`（`<defunct>` 僵尸检测）、`soberano-soundd-rs`、`soberano-audiod` IPC 与降级保护、`soberano-polkit.service`、录屏门户、失效的 systemd 符号链接及 Cairo HUD `0 GPU FDs`。
+- **系统卫生、预检与 root 助手**：按 MiB 检查 `/`、`$HOME` 与独立 `/boot`/`/efi` 空间，检查残留 `pacman`/Git 锁、密钥环（`pubring.kbx`）、`pacman -Dk`、缓存体积、关键 `.pacnew`、运行内核与模块/initramfs 一致性、`cmp -s` 过期 root 副本、自主更新 `error`/`deferred_*` 状态、S4 休眠就绪状态与 12 个可安全移除的旧包。
 
 ---
 
@@ -385,7 +387,7 @@ soberano/
 ├── docs/i18n/              # 8 种语言 README 本地化文档
 ├── scripts/                # 25 个原生 Rust 二进制、125 Hz LWE 垫片、soberano-setup-greeter.sh 与脚本
 ├── tools/                  # 25 个 Rust crates（25 二进制 + lib + cdylib，0% Python）+ tools/README.md
-├── migrations/             # 版本化幂等迁移脚本（0001–0009）
+├── migrations/             # 版本化幂等迁移脚本（0001–0010）
 ├── sounds/themes/          # 23 套主题 × 10+ 音效（.opus 48 kHz 单声道 loudnorm）
 ├── wallpapers/             # 精选动态配色壁纸库（.webp）
 └── install.sh              # 硬件自检交互式 TUI 安装器

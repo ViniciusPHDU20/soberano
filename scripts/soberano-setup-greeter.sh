@@ -366,7 +366,8 @@ fi
 sync_cache
 sudo chmod -R a+rX "$GREETER_CACHE" 2>/dev/null || true
 
-sudo tee /etc/greetd/soberano-greeter-hyprland.conf >/dev/null << GREETER_HYPR_EOF
+_tmp_hypr="$(sudo mktemp /etc/greetd/.soberano-greeter-hyprland.conf.XXXXXX)"
+if sudo tee "$_tmp_hypr" >/dev/null << GREETER_HYPR_EOF
 # Sessão compositor isolada do Soberano Greeter (greetd)
 monitor=,preferred,auto,auto
 input {
@@ -386,8 +387,16 @@ animations {
 }
 exec-once = sh -c '/usr/local/bin/soberano-greeter --cmd "\${SOBERANO_TARGET_CMD:-${HYPR_LAUNCH_BIN}}"; rc=\$?; [ "\$rc" -eq 0 ] && touch "\${XDG_RUNTIME_DIR:-/tmp}/soberano-greeter.ok"; hyprctl dispatch exit'
 GREETER_HYPR_EOF
+then
+    sudo chmod 0644 "$_tmp_hypr"
+    sudo mv -f "$_tmp_hypr" /etc/greetd/soberano-greeter-hyprland.conf
+else
+    sudo rm -f "$_tmp_hypr"
+    exit 1
+fi
 
-sudo tee /usr/local/libexec/soberano-greeter-run >/dev/null << 'GREETER_RUN_EOF'
+_tmp_run="$(sudo mktemp /usr/local/libexec/.soberano-greeter-run.XXXXXX)"
+if sudo tee "$_tmp_run" >/dev/null << 'GREETER_RUN_EOF'
 #!/usr/bin/env bash
 TARGET_CMD="${1:-start-hyprland}"
 export SOBERANO_TARGET_CMD="$TARGET_CMD"
@@ -420,7 +429,13 @@ if command -v tuigreet >/dev/null 2>&1; then
 fi
 exec agreety --cmd "$TARGET_CMD"
 GREETER_RUN_EOF
-sudo chmod 0755 /usr/local/libexec/soberano-greeter-run
+then
+    sudo chmod 0755 "$_tmp_run"
+    sudo mv -f "$_tmp_run" /usr/local/libexec/soberano-greeter-run
+else
+    sudo rm -f "$_tmp_run"
+    exit 1
+fi
 
 GREETD_BACKUP_FILE=""
 if [ -f /etc/greetd/config.toml ] && ! grep -q 'soberano-greeter-run' /etc/greetd/config.toml 2>/dev/null; then
@@ -428,7 +443,8 @@ if [ -f /etc/greetd/config.toml ] && ! grep -q 'soberano-greeter-run' /etc/greet
     sudo cp /etc/greetd/config.toml "$GREETD_BACKUP_FILE"
 fi
 
-sudo tee /etc/greetd/config.toml >/dev/null << GREETD_EOF
+_tmp_cfg="$(sudo mktemp /etc/greetd/.config.toml.XXXXXX)"
+if sudo tee "$_tmp_cfg" >/dev/null << GREETD_EOF
 [terminal]
 vt = 1
 
@@ -436,6 +452,13 @@ vt = 1
 command = "/usr/local/libexec/soberano-greeter-run ${HYPR_LAUNCH_BIN}"
 user = "greeter"
 GREETD_EOF
+then
+    sudo chmod 0644 "$_tmp_cfg"
+    sudo mv -f "$_tmp_cfg" /etc/greetd/config.toml
+else
+    sudo rm -f "$_tmp_cfg"
+    exit 1
+fi
 
 # Atomic DM handoff: disable competing DM ONLY now, and roll back immediately if enabling greetd fails
 if [ -n "$COMPETING_DM" ] && [ "$REPLACE_DM" = true ]; then

@@ -667,15 +667,22 @@ DESKTOP_EOF
         while IFS= read -r -d '' unit; do
             local rel_unit="${unit#"$DOTFILES_DIR/config/systemd/user/"}"
             local dst="$CONFIG_DIR/systemd/user/$rel_unit"
-            local tmp_unit
-            tmp_unit="$(mktemp)"
-            sed "s|%h/dotfiles|${DOTFILES_DIR}|g" "$unit" > "$tmp_unit"
-            mkdir -p "$(dirname "$dst")"
-            if [ ! -f "$dst" ] || ! cmp -s "$tmp_unit" "$dst"; then
-                cp -f "$tmp_unit" "$dst"
-                unit_updated=true
+            local dst_dir tmp_unit
+            dst_dir="$(dirname "$dst")"
+            mkdir -p "$dst_dir"
+            tmp_unit="$(mktemp "${dst_dir}/.soberano-unit.XXXXXX")"
+            if sed "s|%h/dotfiles|${DOTFILES_DIR}|g" "$unit" > "$tmp_unit" && [ -s "$tmp_unit" ]; then
+                chmod 0644 "$tmp_unit" 2>/dev/null || true
+                # Atomic rename avoids following/overwriting symlinks into the repo
+                if [ ! -f "$dst" ] || [ -L "$dst" ] || ! cmp -s "$tmp_unit" "$dst"; then
+                    mv -f "$tmp_unit" "$dst"
+                    unit_updated=true
+                else
+                    rm -f "$tmp_unit"
+                fi
+            else
+                rm -f "$tmp_unit"
             fi
-            rm -f "$tmp_unit"
         done < <(find "$DOTFILES_DIR/config/systemd/user" -type f -print0)
     fi
 
@@ -686,11 +693,21 @@ DESKTOP_EOF
     local pw_src="$DOTFILES_DIR/config/pipewire/pipewire.conf.d/50-soberano-lowlatency.conf"
     local pw_dst="$CONFIG_DIR/pipewire/pipewire.conf.d/50-soberano-lowlatency.conf"
     if [ -f "$pw_src" ]; then
-        mkdir -p "$CONFIG_DIR/pipewire/pipewire.conf.d" 2>/dev/null || true
-        if [ ! -f "$pw_dst" ] || ! cmp -s "$pw_src" "$pw_dst"; then
-            cp -f "$pw_src" "$pw_dst"
-            if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet pipewire.service 2>/dev/null; then
-                systemctl --user try-restart pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
+        local pw_dir tmp_pw
+        pw_dir="$CONFIG_DIR/pipewire/pipewire.conf.d"
+        mkdir -p "$pw_dir" 2>/dev/null || true
+        if [ ! -f "$pw_dst" ] || [ -L "$pw_dst" ] || ! cmp -s "$pw_src" "$pw_dst"; then
+            tmp_pw="$(mktemp "${pw_dir}/.50-soberano-lowlatency.XXXXXX")"
+            if cp "$pw_src" "$tmp_pw" && [ -s "$tmp_pw" ]; then
+                chmod 0644 "$tmp_pw" 2>/dev/null || true
+                mv -f "$tmp_pw" "$pw_dst"
+                if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet pipewire.service 2>/dev/null; then
+                    systemctl --user try-restart pipewire.service >/dev/null 2>&1 || true
+                    systemctl --user try-restart pipewire-pulse.service >/dev/null 2>&1 || true
+                    systemctl --user try-restart wireplumber.service >/dev/null 2>&1 || true
+                fi
+            else
+                rm -f "$tmp_pw"
             fi
         fi
     fi
@@ -954,6 +971,14 @@ if [ -f ".git/MERGE_HEAD" ]; then
 fi
 
 recover_unmerged_tree
+
+if [ "$RESUME" = false ] && [ -x "$DOTFILES_DIR/scripts/soberano-doctor.sh" ]; then
+    if ! bash "$DOTFILES_DIR/scripts/soberano-doctor.sh" --preflight-dotfiles --quiet; then
+        log_event "ABORT preflight-dotfiles failed"
+        notify "Soberano" "Pré-voo bloqueou a atualização (espaço em disco ou lock Git). Rode 'soberano-doctor'." "critical"
+        exit 1
+    fi
+fi
 
 BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || echo "")
 if [ -z "$BRANCH" ]; then
