@@ -78,6 +78,12 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# Include optional Soberano Steam crate when enabled in features.conf or building portable release
+_STEAM_FEATURES_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/soberano/features.conf"
+if [ "$PORTABLE" = true ] || { [ -f "$_STEAM_FEATURES_CONF" ] && grep -qxE 'SOBERANO_STEAM=(enabled|true|1|on)' "$_STEAM_FEATURES_CONF" 2>/dev/null; }; then
+    ALL_CRATES+=("soberano-steam-rs")
+fi
+
 # Default mode: interactive terminal rebuilds all; non-interactive defaults to --if-stale
 if [ ${#SELECTED_CRATES[@]} -eq 0 ]; then
     SELECTED_CRATES=("${ALL_CRATES[@]}")
@@ -195,6 +201,8 @@ link_crate_binaries() {
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-session"
     elif [ "$crate" = "soberano-bar-rs" ]; then
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-bar"
+    elif [ "$crate" = "soberano-steam-rs" ]; then
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-steam"
     elif [ "$crate" = "soberano-audiod-rs" ]; then
         # *`soberano-audiod` is the headless daemon/CLI (no GTK4 in its link line);
         #  `soberano-audio` is the GTK4 GUI.*

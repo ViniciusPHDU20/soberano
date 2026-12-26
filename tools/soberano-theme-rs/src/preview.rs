@@ -2968,6 +2968,253 @@ pub fn draw_launcher_preview(
     }
 }
 
+/// Live Cairo vector miniature preview for Soberano Steam's 4 structural layouts
+/// morphed dynamically by any of the 8 100%-Matugen materials (dark & light adaptive).
+pub fn draw_steam_preview(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    layout_slug: &str,
+    mat_slug: &str,
+    pal: PreviewPalette,
+) {
+    let is_light = pal.window_bg.luminance() > 0.45;
+    let mat = soberano_theme_style::SteamMaterial::from_slug(mat_slug)
+        .unwrap_or(soberano_theme_style::SteamMaterial::Auto);
+
+    let (bg, surf, radius, border_alpha) = match mat {
+        soberano_theme_style::SteamMaterial::DeckOled => {
+            if is_light {
+                (pal.window_bg, pal.card_bg, 6.0, 0.28)
+            } else {
+                (Rgb::new(0.02, 0.03, 0.045), Rgb::new(0.06, 0.08, 0.11), 6.0, 0.42)
+            }
+        }
+        soberano_theme_style::SteamMaterial::PrismGlass => {
+            (pal.window_bg.mix(pal.accent, 0.08), pal.card_bg.mix(pal.accent, 0.10), 9.0, 0.62)
+        }
+        soberano_theme_style::SteamMaterial::CyberHud => (pal.window_bg, pal.card_bg, 1.5, 0.80),
+        soberano_theme_style::SteamMaterial::CarbonForge => {
+            (pal.window_bg.mix(pal.window_fg, 0.03), pal.card_bg, 3.0, 0.48)
+        }
+        soberano_theme_style::SteamMaterial::EditorialPaper => (pal.window_bg, pal.card_bg, 0.0, 0.35),
+        soberano_theme_style::SteamMaterial::PhosphorCrt => {
+            (pal.window_bg.mix(pal.accent, 0.05), pal.card_bg, 2.0, 0.65)
+        }
+        soberano_theme_style::SteamMaterial::MatteStudio => (pal.window_bg, pal.card_bg, 6.0, 0.16),
+        soberano_theme_style::SteamMaterial::Auto => (pal.window_bg, pal.card_bg, 6.0, 0.36),
+    };
+
+    bg.set_rgba(cr, 1.0);
+    cr.rectangle(0.0, 0.0, w, h);
+    let _ = cr.fill();
+
+    match mat {
+        soberano_theme_style::SteamMaterial::CyberHud => {
+            pal.accent.set_rgba(cr, 0.09);
+            cr.set_line_width(0.8);
+            let mut gx = 0.0;
+            while gx < w {
+                cr.move_to(gx, 0.0);
+                cr.line_to(gx, h);
+                gx += 22.0;
+            }
+            let mut gy = 0.0;
+            while gy < h {
+                cr.move_to(0.0, gy);
+                cr.line_to(w, gy);
+                gy += 22.0;
+            }
+            let _ = cr.stroke();
+        }
+        soberano_theme_style::SteamMaterial::CarbonForge => {
+            pal.window_fg.set_rgba(cr, 0.07);
+            cr.set_line_width(1.2);
+            let mut d = -h;
+            while d < w + h {
+                cr.move_to(d, 0.0);
+                cr.line_to(d + h, h);
+                d += 9.0;
+            }
+            let _ = cr.stroke();
+        }
+        soberano_theme_style::SteamMaterial::EditorialPaper => {
+            pal.accent.set_rgba(cr, 0.10);
+            cr.move_to(0.0, 0.0);
+            cr.line_to(w * 0.44, 0.0);
+            cr.line_to(w * 0.24, h);
+            cr.line_to(0.0, h);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        soberano_theme_style::SteamMaterial::PhosphorCrt => {
+            pal.accent.set_rgba(cr, 0.11);
+            cr.set_line_width(1.0);
+            let mut y = 1.5;
+            while y < h {
+                cr.move_to(0.0, y);
+                cr.line_to(w, y);
+                y += 4.0;
+            }
+            let _ = cr.stroke();
+        }
+        soberano_theme_style::SteamMaterial::PrismGlass => {
+            pal.accent.set_rgba(cr, 0.13);
+            cr.move_to(w * 0.55, 0.0);
+            cr.line_to(w, 0.0);
+            cr.line_to(w, h * 0.55);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        _ => {}
+    }
+
+    let pad = 6.0;
+    let sx = pad;
+    let sy = pad;
+    let sw = w - pad * 2.0;
+    let sh = h - pad * 2.0;
+    rounded_rect(cr, sx, sy, sw, sh, radius);
+    surf.set_rgba(cr, 0.88);
+    let _ = cr.fill_preserve();
+    pal.accent.set_rgba(cr, border_alpha);
+    cr.set_line_width(1.2);
+    let _ = cr.stroke();
+
+    let tb_h = 15.0;
+    rounded_rect(cr, sx + 1.0, sy + 1.0, sw - 2.0, tb_h, (radius - 1.0).max(0.0));
+    pal.card_bg.mix(pal.window_bg, 0.25).set_rgba(cr, 0.94);
+    let _ = cr.fill();
+    cr.new_path();
+    pal.accent.set_rgba(cr, 0.95);
+    cr.arc(sx + 9.0, sy + 8.5, 3.0, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+    rounded_rect(cr, sx + 17.0, sy + 4.5, 28.0, 8.0, (radius * 0.6).max(1.0));
+    pal.accent.set_rgba(cr, 0.90);
+    let _ = cr.fill();
+    for i in 0..3 {
+        rounded_rect(cr, sx + 49.0 + i as f64 * 22.0, sy + 5.0, 18.0, 7.0, (radius * 0.5).max(1.0));
+        pal.window_fg.set_rgba(cr, 0.20);
+        let _ = cr.fill();
+    }
+    rounded_rect(cr, sx + sw - 34.0, sy + 4.5, 28.0, 8.0, 4.0);
+    pal.accent.set_rgba(cr, 0.28);
+    let _ = cr.fill();
+
+    let body_y = sy + tb_h + 4.0;
+    let body_h = sh - tb_h - 8.0;
+
+    match layout_slug {
+        "showcase" => {
+            rounded_rect(cr, sx + 6.0, body_y, sw - 12.0, 11.0, (radius * 0.5).max(1.0));
+            pal.window_bg.set_rgba(cr, 0.72);
+            let _ = cr.fill();
+            let card_y = body_y + 16.0;
+            let card_h = body_h - 18.0;
+            let gap = 7.0;
+            let cw = (sw - 12.0 - gap * 2.0) / 3.0;
+            for i in 0..3 {
+                let cx = sx + 6.0 + i as f64 * (cw + gap);
+                rounded_rect(cr, cx, card_y, cw, card_h, radius.min(6.0));
+                pal.card_bg.mix(pal.accent, if i == 0 { 0.30 } else { 0.12 }).set_rgba(cr, 0.92);
+                let _ = cr.fill_preserve();
+                pal.accent.set_rgba(cr, if i == 0 { 0.90 } else { 0.28 });
+                cr.set_line_width(if i == 0 { 1.4 } else { 0.8 });
+                let _ = cr.stroke();
+                rounded_rect(cr, cx + 4.0, card_y + card_h - 10.0, cw * 0.65, 4.0, 1.0);
+                pal.window_fg.set_rgba(cr, 0.72);
+                let _ = cr.fill();
+            }
+        }
+        "shelf" => {
+            rounded_rect(cr, sx + 6.0, body_y, sw * 0.52, 9.0, (radius * 0.5).max(1.0));
+            pal.window_bg.set_rgba(cr, 0.72);
+            let _ = cr.fill();
+            let card_y = body_y + 13.0;
+            let card_h = body_h - 15.0;
+            let gap = 5.0;
+            let cw = (sw - 12.0 - gap * 3.0) / 4.0;
+            for i in 0..4 {
+                let cx = sx + 6.0 + i as f64 * (cw + gap);
+                rounded_rect(cr, cx, card_y, cw, card_h, radius.min(4.0));
+                pal.card_bg.mix(pal.accent, 0.14 + (i % 2) as f64 * 0.10).set_rgba(cr, 0.92);
+                let _ = cr.fill_preserve();
+                pal.window_fg.set_rgba(cr, 0.22);
+                cr.set_line_width(0.8);
+                let _ = cr.stroke();
+            }
+        }
+        "compact" => {
+            let sb_w = sw * 0.24;
+            rounded_rect(cr, sx + 4.0, body_y, sb_w, body_h, (radius * 0.5).max(0.0));
+            pal.window_bg.set_rgba(cr, 0.58);
+            let _ = cr.fill();
+            for i in 0..7 {
+                let ry = body_y + 4.0 + i as f64 * 12.0;
+                if ry + 8.0 > body_y + body_h {
+                    break;
+                }
+                rounded_rect(cr, sx + 7.0, ry, sb_w - 6.0, 8.5, 1.5);
+                if i == 0 {
+                    pal.accent.set_rgba(cr, 0.45);
+                } else {
+                    pal.window_fg.set_rgba(cr, 0.14);
+                }
+                let _ = cr.fill();
+            }
+            let rx = sx + sb_w + 9.0;
+            let rw = sw - sb_w - 13.0;
+            rounded_rect(cr, rx, body_y, rw, body_h * 0.44, radius.min(4.0));
+            pal.accent.mix(pal.card_bg, 0.62).set_rgba(cr, 0.90);
+            let _ = cr.fill();
+            let ly = body_y + body_h * 0.48;
+            let lh = body_h * 0.50;
+            rounded_rect(cr, rx, ly, rw * 0.48, lh, radius.min(4.0));
+            pal.window_bg.set_rgba(cr, 0.64);
+            let _ = cr.fill();
+            rounded_rect(cr, rx + rw * 0.52, ly, rw * 0.48, lh, radius.min(4.0));
+            pal.window_bg.set_rgba(cr, 0.64);
+            let _ = cr.fill();
+        }
+        _ => {
+            let sb_w = sw * 0.28;
+            rounded_rect(cr, sx + 4.0, body_y, sb_w, body_h, (radius * 0.5).max(0.0));
+            pal.window_bg.set_rgba(cr, 0.54);
+            let _ = cr.fill();
+            for i in 0..4 {
+                let ry = body_y + 5.0 + i as f64 * 19.0;
+                if ry + 14.0 > body_y + body_h {
+                    break;
+                }
+                rounded_rect(cr, sx + 7.0, ry, sb_w - 6.0, 14.0, radius.min(4.0));
+                if i == 0 {
+                    pal.accent.set_rgba(cr, 0.34);
+                } else {
+                    pal.card_bg.set_rgba(cr, 0.72);
+                }
+                let _ = cr.fill();
+            }
+            let rx = sx + sb_w + 10.0;
+            let rw = sw - sb_w - 15.0;
+            rounded_rect(cr, rx, body_y, rw, body_h * 0.46, radius.min(6.0));
+            pal.accent.mix(pal.card_bg, 0.52).set_rgba(cr, 0.92);
+            let _ = cr.fill();
+            let py = body_y + body_h * 0.52;
+            rounded_rect(cr, rx, py, 34.0, 11.0, radius.min(4.0));
+            pal.accent.set_rgba(cr, 0.95);
+            let _ = cr.fill();
+            for i in 0..3 {
+                rounded_rect(cr, rx + 39.0 + i as f64 * 24.0, py + 1.0, 20.0, 9.0, radius.min(4.0));
+                pal.window_fg.set_rgba(cr, 0.18);
+                let _ = cr.fill();
+            }
+            rounded_rect(cr, rx, py + 16.0, rw, body_h - (py - body_y) - 18.0, radius.min(5.0));
+            pal.window_bg.set_rgba(cr, 0.58);
+            let _ = cr.fill();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3150,6 +3397,44 @@ mod tests {
                         "Material previews '{si}' and '{sj}' ({mode_name}) look too similar ({pct:.2}% pixel delta)"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn steam_layout_previews_render_visibly_distinct_silhouettes() {
+        let pal = PreviewPalette::default();
+        let mut rendered = Vec::new();
+        for lm in soberano_theme_style::STEAM_LAYOUTS {
+            let mut surf = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 264, 132)
+                .expect("surface");
+            {
+                let cr = Context::new(&surf).expect("ctx");
+                draw_steam_preview(&cr, 264.0, 132.0, lm.slug, "auto", pal);
+            }
+            surf.flush();
+            let bytes = surf.data().expect("data").to_vec();
+            assert!(bytes.iter().any(|&b| b != 0));
+            rendered.push((lm.slug, bytes));
+        }
+        for i in 0..rendered.len() {
+            for j in (i + 1)..rendered.len() {
+                let (si, bi) = &rendered[i];
+                let (sj, bj) = &rendered[j];
+                let mut diff_px = 0usize;
+                for k in (0..bi.len()).step_by(4) {
+                    let delta = (bi[k] as i32 - bj[k] as i32).abs()
+                        + (bi[k + 1] as i32 - bj[k + 1] as i32).abs()
+                        + (bi[k + 2] as i32 - bj[k + 2] as i32).abs();
+                    if delta > 8 {
+                        diff_px += 1;
+                    }
+                }
+                let pct = diff_px as f64 * 100.0 / (264.0 * 132.0);
+                assert!(
+                    pct >= 1.5,
+                    "Steam previews '{si}' and '{sj}' look too similar ({pct:.2}%)"
+                );
             }
         }
     }

@@ -38,6 +38,10 @@ pub const LAUNCHER_LAYOUT_FILE: &str = "soberano_launcher_layout.txt";
 pub const LAUNCHER_MATERIAL_FILE: &str = "soberano_launcher_material.txt";
 pub const LAUNCHER_SOUND_FILE: &str = "soberano_launcher_sound.txt";
 pub const LAUNCHER_EXT_DEFAULTS_FILE: &str = "soberano_launcher_ext_defaults.txt";
+pub const STEAM_LAYOUT_FILE: &str = "soberano_steam_layout.txt";
+pub const STEAM_MATERIAL_FILE: &str = "soberano_steam_material.txt";
+pub const STEAM_SCALE_FILE: &str = "soberano_steam_scale.txt";
+pub const STEAM_OPACITY_FILE: &str = "soberano_steam_opacity.txt";
 
 /// Returns `true` when the currently applied theme uses Matugen light mode.
 ///
@@ -1819,6 +1823,357 @@ pub fn write_launcher_sound_enabled(enabled: bool) -> std::io::Result<()> {
     fs::write(path, if enabled { "true\n" } else { "false\n" })
 }
 
+// ============================================================================
+// Soberano Steam — Shared Layouts & 100% Matugen Adaptive Materials
+// ============================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SteamLayoutMeta {
+    pub slug: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+    pub icon: &'static str,
+}
+
+pub const STEAM_LAYOUTS: &[SteamLayoutMeta] = &[
+    SteamLayoutMeta {
+        slug: "classic",
+        title: "Steam Clássico",
+        summary: "Barra lateral completa + Hero detalhado, notícias, conquistas e Proton.",
+        icon: "󰍺",
+    },
+    SteamLayoutMeta {
+        slug: "showcase",
+        title: "Vitrine / Big Picture",
+        summary: "Estilo console com capas grandes em destaque e barra lateral recolhida.",
+        icon: "󰊴",
+    },
+    SteamLayoutMeta {
+        slug: "compact",
+        title: "Compacto Hacker",
+        summary: "Lista lateral enxuta, máxima densidade de jogos e espaçamentos curtos.",
+        icon: "󰘳",
+    },
+    SteamLayoutMeta {
+        slug: "shelf",
+        title: "Estante Fullscreen",
+        summary: "Grade vertical de capas em tela cheia com busca e coleções no topo.",
+        icon: "󰉋",
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteamMaterial {
+    Auto,
+    DeckOled,
+    PrismGlass,
+    CyberHud,
+    CarbonForge,
+    EditorialPaper,
+    PhosphorCrt,
+    MatteStudio,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SteamMaterialMeta {
+    pub material: SteamMaterial,
+    pub slug: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+}
+
+pub const STEAM_MATERIALS: &[SteamMaterialMeta] = &[
+    SteamMaterialMeta {
+        material: SteamMaterial::Auto,
+        slug: "auto",
+        title: "Herda do Tema",
+        summary: "Segue exatamente os raios, fonte e textura do tema Soberano ativo.",
+    },
+    SteamMaterialMeta {
+        material: SteamMaterial::DeckOled,
+        slug: "deck-oled",
+        title: "Deck OLED",
+        summary: "Alto contraste profundo com cards limpos e foco estilo console OLED.",
+    },
+    SteamMaterialMeta {
+        material: SteamMaterial::PrismGlass,
+        slug: "prism-glass",
+        title: "Vidro Prismático",
+        summary: "Painéis translúcidos com brilho diagonal sutil e bordas cristalinas.",
+    },
+    SteamMaterialMeta {
+        material: SteamMaterial::CyberHud,
+        slug: "cyber-hud",
+        title: "Cyber HUD",
+        summary: "Cantos 2px afiados, moldura dupla tática e títulos técnicos.",
+    },
+    SteamMaterialMeta {
+        material: SteamMaterial::CarbonForge,
+        slug: "carbon-forge",
+        title: "Carbono Forjado",
+        summary: "Trama geométrica de fibra de carbono 100% Matugen e borda rígida.",
+    },
+    SteamMaterialMeta {
+        material: SteamMaterial::EditorialPaper,
+        slug: "editorial-paper",
+        title: "Editorial / Origami",
+        summary: "Cantos 0px retos, dobras suaves e contraste de catálogo impresso.",
+    },
+    SteamMaterialMeta {
+        material: SteamMaterial::PhosphorCrt,
+        slug: "phosphor-crt",
+        title: "Phosphor CRT",
+        summary: "Scanlines discretas e estética terminal retrô com fonte monoespaçada.",
+    },
+    SteamMaterialMeta {
+        material: SteamMaterial::MatteStudio,
+        slug: "matte-studio",
+        title: "Fosco Minimal",
+        summary: "Superfícies serenas sem ruído visual e contornos suaves.",
+    },
+];
+
+impl SteamMaterial {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::DeckOled => "deck-oled",
+            Self::PrismGlass => "prism-glass",
+            Self::CyberHud => "cyber-hud",
+            Self::CarbonForge => "carbon-forge",
+            Self::EditorialPaper => "editorial-paper",
+            Self::PhosphorCrt => "phosphor-crt",
+            Self::MatteStudio => "matte-studio",
+        }
+    }
+
+    pub fn from_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" | "inherit" | "tema" => Some(Self::Auto),
+            "deck-oled" | "oled" | "deck" => Some(Self::DeckOled),
+            "prism-glass" | "glass" | "vidro" => Some(Self::PrismGlass),
+            "cyber-hud" | "cyber" | "hud" => Some(Self::CyberHud),
+            "carbon-forge" | "carbon" | "carbono" => Some(Self::CarbonForge),
+            "editorial-paper" | "editorial" | "origami" | "paper" => Some(Self::EditorialPaper),
+            "phosphor-crt" | "crt" | "phosphor" | "terminal" => Some(Self::PhosphorCrt),
+            "matte-studio" | "matte" | "minimal" | "fosco" => Some(Self::MatteStudio),
+            _ => None,
+        }
+    }
+
+    /// Returns a morphed `ThemeUiStyle` plus extra 100%-Matugen CSS rules (zero hardcoded hex)
+    /// adapted cleanly for both dark and light active Soberano themes with unmistakable 1-second identity.
+    pub fn apply_to_steam_style(
+        self,
+        mut st: ThemeUiStyle,
+        is_light: bool,
+    ) -> (ThemeUiStyle, String) {
+        match self {
+            Self::Auto => (st, String::new()),
+            Self::DeckOled => {
+                st.shell_radius = 16;
+                st.card_radius = 12;
+                st.control_radius = 10;
+                st.pill_radius = 999;
+                st.shell_bw = 1;
+                let css = if is_light {
+                    ".steam-root { background-image: radial-gradient(ellipse at 50% 0%, alpha(@accent_color, 0.14), transparent 64%); }\n\
+                     .steam-topbar { background-color: alpha(@card_bg_color, 0.98); border-bottom: 2px solid alpha(@accent_color, 0.55); }\n\
+                     .steam-card, .steam-hero-card { background-color: alpha(@card_bg_color, 0.98); border: 1px solid alpha(@window_fg_color, 0.16); }\n"
+                } else {
+                    "window.steam-window, .steam-root { background-color: rgba(2, 3, 5, 1.0); background-image: radial-gradient(ellipse at 50% 0%, alpha(@accent_color, 0.16), transparent 58%); }\n\
+                     .steam-topbar { background-color: rgba(6, 8, 12, 0.98); border-bottom: 2px solid alpha(@accent_color, 0.52); }\n\
+                     .steam-sidebar { background-color: rgba(5, 7, 10, 0.98); border-right: 1px solid alpha(@accent_color, 0.28); }\n\
+                     .steam-card, .steam-hero-card { background-color: rgba(10, 12, 17, 0.97); border: 1px solid alpha(@accent_color, 0.34); }\n\
+                     button.steam-poster-btn { background-color: rgba(10, 12, 17, 0.96); border: 1px solid alpha(@window_fg_color, 0.16); }\n\
+                     .steam-list-row { background-color: rgba(14, 17, 24, 0.92); }\n"
+                };
+                (st, css.to_string())
+            }
+            Self::PrismGlass => {
+                st.shell_radius = 22;
+                st.card_radius = 18;
+                st.control_radius = 14;
+                st.pill_radius = 999;
+                st.shell_bw = 1;
+                let sheen = if is_light { "0.22" } else { "0.18" };
+                let gloss = if is_light { "rgba(255,255,255,0.45)" } else { "rgba(255,255,255,0.09)" };
+                let css = format!(
+                    ".steam-root {{ background-image: linear-gradient(135deg, alpha(@accent_color, {sheen}) 0%, transparent 45%, alpha(@accent_color, 0.12) 100%); }}\n\
+                     .steam-topbar {{ background-color: alpha(@card_bg_color, 0.68); background-image: linear-gradient(90deg, alpha(@accent_color, 0.14), transparent 50%, alpha(@accent_color, 0.10)); border-bottom: 1px solid alpha(@accent_color, 0.65); }}\n\
+                     .steam-sidebar {{ background-color: alpha(@card_bg_color, 0.52); border-right: 1px solid alpha(@accent_color, 0.35); }}\n\
+                     .steam-card, .steam-hero-card {{ background-color: alpha(@card_bg_color, 0.62); background-image: linear-gradient(150deg, {gloss} 0%, transparent 52%, alpha(@accent_color, 0.08) 100%); border: 1px solid alpha(@accent_color, 0.52); }}\n\
+                     button.steam-poster-btn {{ background-color: alpha(@card_bg_color, 0.60); border: 1px solid alpha(@accent_color, 0.36); }}\n"
+                );
+                (st, css)
+            }
+            Self::CyberHud => {
+                st.shell_radius = 0;
+                st.card_radius = 0;
+                st.control_radius = 0;
+                st.pill_radius = 2;
+                st.shell_bw = 2;
+                st.font_family = "'SpaceMono Nerd Font', 'JetBrainsMono Nerd Font', monospace";
+                st.letter_spacing = "1.1px";
+                let grid = if is_light { "0.10" } else { "0.11" };
+                let css = format!(
+                    ".steam-root {{ background-image: repeating-linear-gradient(90deg, transparent, transparent 35px, alpha(@accent_color, {grid}) 36px), repeating-linear-gradient(0deg, transparent, transparent 35px, alpha(@accent_color, {grid}) 36px); }}\n\
+                     .steam-topbar {{ background-color: alpha(@window_bg_color, 0.92); border-bottom: 2px solid @accent_color; }}\n\
+                     .steam-sidebar {{ background-color: alpha(@window_bg_color, 0.84); border-right: 2px solid alpha(@accent_color, 0.65); }}\n\
+                     .steam-hero-card {{ background-color: alpha(@card_bg_color, 0.86); border: 2px solid @accent_color; border-left: 6px solid @accent_color; }}\n\
+                     .steam-card {{ background-color: alpha(@card_bg_color, 0.82); border: 1px solid alpha(@accent_color, 0.50); border-left: 4px solid @accent_color; }}\n\
+                     button.steam-poster-btn {{ border: 1px solid alpha(@accent_color, 0.45); border-top: 3px solid alpha(@accent_color, 0.78); }}\n\
+                     .steam-h2, .steam-brand {{ color: @accent_color; letter-spacing: 1.3px; }}\n"
+                );
+                (st, css)
+            }
+            Self::CarbonForge => {
+                st.shell_radius = 6;
+                st.card_radius = 6;
+                st.control_radius = 4;
+                st.pill_radius = 4;
+                st.shell_bw = 2;
+                let w1 = if is_light { "0.09" } else { "0.11" };
+                let w2 = if is_light { "0.07" } else { "0.09" };
+                let css = format!(
+                    ".steam-root {{ background-image: repeating-linear-gradient(45deg, alpha(@window_fg_color, {w1}) 0px, alpha(@window_fg_color, {w1}) 3px, transparent 3px, transparent 10px), repeating-linear-gradient(-45deg, alpha(@accent_color, {w2}) 0px, alpha(@accent_color, {w2}) 3px, transparent 3px, transparent 10px); }}\n\
+                     .steam-topbar {{ background-color: alpha(@card_bg_color, 0.94); border-bottom: 3px solid @accent_color; }}\n\
+                     .steam-card, .steam-hero-card {{ background-color: alpha(@card_bg_color, 0.88); border: 1px solid alpha(@window_fg_color, 0.28); border-top: 3px solid @accent_color; }}\n\
+                     button.steam-poster-btn {{ border-top: 2px solid alpha(@accent_color, 0.65); }}\n"
+                );
+                (st, css)
+            }
+            Self::EditorialPaper => {
+                st.shell_radius = 0;
+                st.card_radius = 0;
+                st.control_radius = 0;
+                st.pill_radius = 0;
+                st.shell_bw = 1;
+                st.font_family = "'Source Serif 4', 'Noto Serif', serif";
+                let fold = if is_light { "0.13" } else { "0.11" };
+                let css = format!(
+                    ".steam-root {{ background-image: linear-gradient(124deg, alpha(@accent_color, {fold}) 0%, transparent 36%, alpha(@window_fg_color, 0.06) 36.2%, transparent 66%); }}\n\
+                     .steam-topbar {{ border-bottom: 2px solid alpha(@window_fg_color, 0.34); }}\n\
+                     .steam-sidebar {{ border-right: 2px solid alpha(@window_fg_color, 0.24); }}\n\
+                     .steam-card, .steam-hero-card, button.steam-poster-btn {{ border-radius: 0px; border: 1px solid alpha(@window_fg_color, 0.32); }}\n"
+                );
+                (st, css)
+            }
+            Self::PhosphorCrt => {
+                st.shell_radius = 4;
+                st.card_radius = 4;
+                st.control_radius = 2;
+                st.pill_radius = 2;
+                st.shell_bw = 2;
+                st.font_family = "'JetBrainsMono Nerd Font', 'Fira Code', monospace";
+                let scan = if is_light { "0.08" } else { "0.14" };
+                let css = format!(
+                    ".steam-root {{ background-image: repeating-linear-gradient(0deg, transparent 0px, transparent 2px, alpha(@accent_color, {scan}) 2px, alpha(@accent_color, {scan}) 4px); }}\n\
+                     .steam-topbar {{ background-color: alpha(@window_bg_color, 0.90); border-bottom: 2px solid @accent_color; }}\n\
+                     .steam-sidebar {{ background-color: alpha(@window_bg_color, 0.86); border-right: 1px solid alpha(@accent_color, 0.55); }}\n\
+                     .steam-card, .steam-hero-card {{ background-color: alpha(@window_bg_color, 0.84); border: 1px solid alpha(@accent_color, 0.72); }}\n\
+                     .steam-list-row {{ border: 1px solid alpha(@accent_color, 0.35); }}\n\
+                     .steam-title, .steam-h2, .steam-card-title {{ color: @accent_color; }}\n"
+                );
+                (st, css)
+            }
+            Self::MatteStudio => {
+                st.shell_radius = 16;
+                st.card_radius = 14;
+                st.control_radius = 10;
+                st.pill_radius = 999;
+                st.shell_bw = 1;
+                let css = ".steam-root { background-image: none; }\n\
+                     .steam-topbar { background-color: @window_bg_color; border-bottom: 1px solid alpha(@window_fg_color, 0.08); }\n\
+                     .steam-sidebar { background-color: @window_bg_color; border-right: 1px solid alpha(@window_fg_color, 0.08); }\n\
+                     .steam-card, .steam-hero-card { background-color: alpha(@card_bg_color, 0.92); background-image: none; border: 1px solid alpha(@window_fg_color, 0.08); }\n\
+                     button.steam-poster-btn { background-color: alpha(@card_bg_color, 0.92); border: 1px solid alpha(@window_fg_color, 0.08); }\n";
+                (st, css.to_string())
+            }
+        }
+    }
+}
+
+pub fn normalize_steam_layout_slug(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "showcase" | "vitrine" | "bigpicture" => "showcase",
+        "compact" | "compacto" | "hacker" => "compact",
+        "shelf" | "estante" | "fullscreen" => "shelf",
+        _ => "classic",
+    }
+}
+
+pub fn read_steam_layout_setting() -> Option<String> {
+    let raw = fs::read_to_string(cache_dir().join(STEAM_LAYOUT_FILE)).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(normalize_steam_layout_slug(trimmed).to_string())
+}
+
+pub fn write_steam_layout_setting(slug: &str) -> std::io::Result<()> {
+    let norm = normalize_steam_layout_slug(slug);
+    let path = cache_dir().join(STEAM_LAYOUT_FILE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, format!("{norm}\n"))
+}
+
+pub fn read_steam_material_setting() -> Option<String> {
+    let raw = fs::read_to_string(cache_dir().join(STEAM_MATERIAL_FILE)).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let m = SteamMaterial::from_slug(trimmed).unwrap_or(SteamMaterial::Auto);
+    Some(m.slug().to_string())
+}
+
+pub fn write_steam_material_setting(slug: &str) -> std::io::Result<()> {
+    let m = SteamMaterial::from_slug(slug).unwrap_or(SteamMaterial::Auto);
+    let path = cache_dir().join(STEAM_MATERIAL_FILE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, format!("{}\n", m.slug()))
+}
+
+pub fn read_steam_scale_setting() -> Option<u32> {
+    fs::read_to_string(cache_dir().join(STEAM_SCALE_FILE))
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .map(|v| v.clamp(85, 140))
+}
+
+pub fn write_steam_scale_setting(scale: u32) -> std::io::Result<()> {
+    let path = cache_dir().join(STEAM_SCALE_FILE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, format!("{}\n", scale.clamp(85, 140)))
+}
+
+pub fn read_steam_opacity_setting() -> Option<u32> {
+    fs::read_to_string(cache_dir().join(STEAM_OPACITY_FILE))
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .map(|v| v.clamp(60, 100))
+}
+
+pub fn write_steam_opacity_setting(opacity: u32) -> std::io::Result<()> {
+    let path = cache_dir().join(STEAM_OPACITY_FILE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, format!("{}\n", opacity.clamp(60, 100)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1998,6 +2353,24 @@ mod tests {
         );
         assert!(dark_css.contains("rgba(0, 0, 0, 0.97)"));
         assert!(dark_css.contains("rgba(12, 12, 14, 0.94)"));
+    }
+
+    #[test]
+    fn steam_layouts_and_materials_have_zero_hex_in_light_and_dark() {
+        assert_eq!(STEAM_LAYOUTS.len(), 4);
+        assert_eq!(STEAM_MATERIALS.len(), 8);
+        let base = ThemeUiStyle::for_theme(1);
+        for m in STEAM_MATERIALS {
+            assert_eq!(SteamMaterial::from_slug(m.slug), Some(m.material));
+            for is_light in [false, true] {
+                let (_, css) = m.material.apply_to_steam_style(base, is_light);
+                assert!(
+                    !css.contains('#'),
+                    "steam material {} (light={is_light}) leaked hex: {css}",
+                    m.slug
+                );
+            }
+        }
     }
 
     #[test]

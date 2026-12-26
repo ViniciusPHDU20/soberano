@@ -1,0 +1,265 @@
+mod cm;
+mod depot;
+mod library;
+mod proto;
+mod runner;
+mod store_api;
+mod style;
+mod ui;
+mod ui_customize;
+mod ui_store;
+mod vdf;
+
+use std::env;
+use std::process;
+
+fn print_help() {
+    println!(
+        "soberano-steam-rs {} — Soberano Steam (Cliente Linux Nativo em Rust + GTK4, 0% CEF)\n\
+         \n\
+         Uso:\n\
+           soberano-steam-rs                        Abre a interface GTK4 adaptativa ao tema Soberano\n\
+           soberano-steam-rs --store                Abre direto na Loja Steam Nativa (144k+ jogos)\n\
+           soberano-steam-rs --store-app <appid>    Abre direto na página nativa do jogo na Loja\n\
+           soberano-steam-rs --customize            Abre direto na aba Personalizar & Layouts\n\
+           soberano-steam-rs --layout <modo>        Abre usando layout: classic | showcase | compact | shelf\n\
+           soberano-steam-rs --material <slug>      Abre usando material: auto | deck-oled | prism-glass | cyber-hud | carbon-forge | editorial-paper | phosphor-crt | matte-studio\n\
+           soberano-steam-rs --scan                 Exibe diagnóstico das bibliotecas, Protons, Runtimes e ABI\n\
+           soberano-steam-rs --launch <appid>       Inicia um jogo instalado usando a estratégia híbrida\n\
+           soberano-steam-rs --verify <appid>       Verifica integridade SHA-1 local dos arquivos do jogo\n\
+           soberano-steam-rs -h, --help             Exibe esta ajuda\n\
+           soberano-steam-rs -V, --version          Exibe a versão",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn cmd_scan() {
+    let cfg = library::SoberanoSteamConfig::load();
+    let env = library::scan_local_environment(&cfg);
+    let probe = runner::probe_steamclient_so(env.steam_root.as_deref());
+
+    println!("=== SOBERANO STEAM — DIAGNÓSTICO LINUX ===");
+    println!(
+        "Steam root: {}",
+        env.steam_root
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "não encontrado".to_string())
+    );
+    println!(
+        "steamclient.so: {} | loaded={} | {}",
+        probe
+            .path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "ausente".to_string()),
+        probe.loaded,
+        probe.detail
+    );
+    println!("\nBibliotecas ({}):", env.libraries.len());
+    for l in &env.libraries {
+        println!(
+            "  {}  |  {} apps  |  {} livres / {}",
+            l.root.display(),
+            l.game_count,
+            library::format_bytes(l.free_bytes),
+            library::format_bytes(l.total_bytes)
+        );
+    }
+    println!("\nProtons ({}):", env.protons.len());
+    for p in &env.protons {
+        println!(
+            "  [{}] {} -> {}",
+            if p.is_custom { "custom" } else { "steam " },
+            p.name,
+            p.proton_script.display()
+        );
+    }
+    println!("\nSteam Linux Runtimes ({}):", env.runtimes.len());
+    for r in &env.runtimes {
+        println!("  {} -> {}", r.name, r.entry_point.display());
+    }
+    let installed_games: Vec<_> = env
+        .games
+        .iter()
+        .filter(|g| g.installed && !g.is_runtime_tool)
+        .collect();
+    let owned_uninstalled = env
+        .games
+        .iter()
+        .filter(|g| !g.installed && !g.is_runtime_tool)
+        .count();
+    println!(
+        "\nJogos na biblioteca: {} instalados · {} na conta (cache local appinfo={} / pkg={}):",
+        installed_games.len(),
+        owned_uninstalled,
+        env.app_catalog.len(),
+        env.package_apps.len()
+    );
+    for g in installed_games {
+        let gcfg = cfg.game_cfg(g.app_id);
+        println!(
+            "  {:>7} | {:<32} | {:>10} | {:?} | ac={:?} | drm={} | api={} | mode={:?}",
+            g.app_id,
+            g.name.chars().take(32).collect::<String>(),
+            library::format_bytes(g.size_on_disk),
+            g.platform,
+            g.anti_cheat,
+            g.has_steam_drm,
+            g.has_steam_api,
+            g.effective_mode(&gcfg)
+        );
+    }
+}
+
+fn cmd_verify(app_id: u32) {
+    let cfg = library::SoberanoSteamConfig::load();
+    let env = library::scan_local_environment(&cfg);
+    let Some(g) = env.games.iter().find(|g| g.app_id == app_id) else {
+        eprintln!("AppID {app_id} não encontrado nas bibliotecas locais.");
+        process::exit(1);
+    };
+    let (Some(lr), Some(id)) = (g.library_root.as_deref(), g.install_dir.as_deref()) else {
+        eprintln!("AppID {app_id} não está instalado localmente.");
+        process::exit(1);
+    };
+    match depot::verify_installed_game(lr, id, &g.installed_depots) {
+        Ok(rep) => {
+            println!(
+                "✓ {} ({}): {}/{} arquivos OK | {} ausentes | {} corrompidos",
+                g.name,
+                app_id,
+                rep.ok_files,
+                rep.checked_files,
+                rep.missing_files.len(),
+                rep.corrupt_files.len()
+            );
+            if !rep.missing_files.is_empty() || !rep.corrupt_files.is_empty() {
+                process::exit(2);
+            }
+        }
+        Err(e) => {
+            eprintln!("Erro verificando {app_id}: {e}");
+            process::exit(1);
+        }
+    }
+}
+
+fn cmd_launch(app_id: u32) {
+    let cfg = library::SoberanoSteamConfig::load();
+    let env = library::scan_local_environment(&cfg);
+    let Some(g) = env.games.iter().find(|g| g.app_id == app_id) else {
+        eprintln!("AppID {app_id} não encontrado nas bibliotecas locais.");
+        process::exit(1);
+    };
+    let gcfg = cfg.game_cfg(app_id);
+    match runner::launch_game(
+        g,
+        &env,
+        &gcfg,
+        &cfg.default_proton_id,
+        cfg.auto_shutdown_steam_bridge,
+    ) {
+        Ok(rg) => {
+            println!(
+                "▶ {} ({}) iniciado (PID {} · modo {:?})",
+                rg.name,
+                rg.app_id,
+                rg.pid(),
+                rg.mode
+            );
+        }
+        Err(e) => {
+            eprintln!("Erro ao iniciar {app_id}: {e}");
+            process::exit(1);
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut start_page = ui::StartPage::Library;
+    let mut start_layout: Option<library::SteamLayoutMode> = None;
+    let mut start_material: Option<String> = None;
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return;
+            }
+            "-V" | "--version" => {
+                println!("soberano-steam-rs {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--scan" => {
+                cmd_scan();
+                return;
+            }
+            "--verify" => {
+                let id = args
+                    .get(idx + 1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or_else(|| {
+                        eprintln!("Uso: soberano-steam-rs --verify <appid>");
+                        process::exit(2);
+                    });
+                cmd_verify(id);
+                return;
+            }
+            "--launch" => {
+                let id = args
+                    .get(idx + 1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or_else(|| {
+                        eprintln!("Uso: soberano-steam-rs --launch <appid>");
+                        process::exit(2);
+                    });
+                cmd_launch(id);
+                return;
+            }
+            "--store" => {
+                start_page = ui::StartPage::Store;
+                idx += 1;
+            }
+            "--store-app" => {
+                let id = args
+                    .get(idx + 1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or_else(|| {
+                        eprintln!("Uso: soberano-steam-rs --store-app <appid>");
+                        process::exit(2);
+                    });
+                start_page = ui::StartPage::StoreApp(id);
+                idx += 2;
+            }
+            "--customize" => {
+                start_page = ui::StartPage::Customize;
+                idx += 1;
+            }
+            "--layout" => {
+                let val = args.get(idx + 1).map(String::as_str).unwrap_or("");
+                start_layout = Some(library::SteamLayoutMode::from_slug(val));
+                idx += 2;
+            }
+            "--material" => {
+                let val = args.get(idx + 1).map(String::as_str).unwrap_or("auto");
+                start_material = Some(
+                    soberano_theme_style::SteamMaterial::from_slug(val)
+                        .unwrap_or(soberano_theme_style::SteamMaterial::Auto)
+                        .slug()
+                        .to_string(),
+                );
+                idx += 2;
+            }
+            other => {
+                eprintln!("Opção desconhecida: {other}");
+                print_help();
+                process::exit(2);
+            }
+        }
+    }
+
+    let code = ui::run_gui(start_page, start_layout, start_material);
+    process::exit(code.into());
+}

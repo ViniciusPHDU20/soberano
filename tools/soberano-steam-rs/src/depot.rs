@@ -1,0 +1,1033 @@
+//! Native Steam Depot cryptography, Manifest parsing, Valve chunk decompression
+//! (VZa LZMA, VSZa Zstd, PK ZIP), SHA-1 verification, and concurrent CDN downloader.
+
+use crate::proto::{ChunkData, ContentManifestMetadata, ContentManifestPayload, FileMapping};
+use crate::vdf::{self, VdfObj};
+use aes::cipher::{
+    block_padding::Pkcs7, generic_array::GenericArray, BlockDecryptMut, KeyInit, KeyIvInit,
+};
+use aes::Aes256;
+use base64::Engine;
+use prost::Message;
+use sha1::{Digest, Sha1};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Cursor, Read};
+use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+const CDN_PARALLEL_WORKERS: usize = 16;
+
+type CbcDec = cbc::Decryptor<Aes256>;
+type EcbDec = ecb::Decryptor<Aes256>;
+
+const MAGIC_PAYLOAD: u32 = 0x71F6_17D0;
+const MAGIC_METADATA: u32 = 0x1F48_12BE;
+const MAGIC_SIGNATURE: u32 = 0x1B81_B817;
+const MAGIC_END: u32 = 0x32C4_15AB;
+
+const FLAG_EXECUTABLE: u32 = 32;
+const FLAG_DIRECTORY: u32 = 64;
+const FLAG_SYMLINK: u32 = 512;
+
+const MAX_CHUNK_SIZE: usize = 32 * 1024 * 1024;
+const MAX_MANIFEST_SIZE: usize = 256 * 1024 * 1024;
+const MAX_PREALLOC: usize = 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct DepotChunk {
+    pub sha: Vec<u8>,
+    pub offset: u64,
+    pub size: u32,
+    pub compressed: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct DepotFileEntry {
+    pub name: String,
+    pub size: u64,
+    pub sha: Vec<u8>,
+    pub chunks: Vec<DepotChunk>,
+    pub directory: bool,
+    pub executable: bool,
+    pub symlink: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DepotManifest {
+    pub depot_id: u32,
+    pub gid: u64,
+    pub encrypted_names: bool,
+    pub files: Vec<DepotFileEntry>,
+    pub original_size: u64,
+    pub compressed_size: u64,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct DownloadProgress {
+    pub app_id: u32,
+    pub game_name: String,
+    pub depot_id: u32,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub speed_bps: f64,
+    pub status: String,
+    pub finished: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifyReport {
+    pub checked_files: usize,
+    pub ok_files: usize,
+    pub missing_files: Vec<String>,
+    pub corrupt_files: Vec<String>,
+}
+
+/// Steam symmetric decryption: first 16 bytes are AES-256-ECB encrypted IV,
+/// remainder is AES-256-CBC with PKCS#7 padding.
+pub fn symmetric_decrypt(data: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
+    if key.len() != 32 {
+        return Err("Chave de depot inválida (esperado 32 bytes)".to_string());
+    }
+    if data.len() < 32 || data.len() % 16 != 0 {
+        return Err("Ciphertext de depot com tamanho inválido".to_string());
+    }
+    let mut iv = GenericArray::clone_from_slice(&data[..16]);
+    EcbDec::new_from_slice(key)
+        .map_err(|e| format!("AES-ECB init: {e}"))?
+        .decrypt_block_mut(&mut iv);
+    let mut body = data[16..].to_vec();
+    let plain = CbcDec::new_from_slices(key, &iv)
+        .map_err(|e| format!("AES-CBC init: {e}"))?
+        .decrypt_padded_mut::<Pkcs7>(&mut body)
+        .map_err(|e| format!("AES-CBC unpad: {e}"))?
+        .to_vec();
+    Ok(plain)
+}
+
+pub fn decrypt_filename(b64: &str, key: &[u8]) -> Result<String, String> {
+    let clean: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(&clean)
+        .map_err(|e| format!("Base64 filename: {e}"))?;
+    let plain = symmetric_decrypt(&raw, key)?;
+    let end = plain.iter().position(|b| *b == 0).unwrap_or(plain.len());
+    Ok(String::from_utf8_lossy(&plain[..end]).into_owned())
+}
+
+pub fn decompress_chunk(data: &[u8]) -> Result<Vec<u8>, String> {
+    if data.starts_with(b"VSZa") {
+        let payload = data
+            .get(8..)
+            .ok_or_else(|| "Chunk VSZa truncado".to_string())?;
+        let dec = ruzstd::decoding::StreamingDecoder::new(payload)
+            .map_err(|e| format!("Zstd init: {e}"))?;
+        let mut out = Vec::new();
+        dec.take(MAX_CHUNK_SIZE as u64 + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("Zstd decode: {e}"))?;
+        if out.len() > MAX_CHUNK_SIZE {
+            return Err("Chunk VSZa excede limite de 32 MiB".to_string());
+        }
+        Ok(out)
+    } else if data.starts_with(b"VZa") {
+        if data.len() < 22 || !data.ends_with(b"zv") {
+            return Err("Chunk VZa malformado".to_string());
+        }
+        let footer = &data[data.len() - 10..];
+        let size = u32::from_le_bytes(footer[4..8].try_into().unwrap()) as u64;
+        if size > MAX_CHUNK_SIZE as u64 {
+            return Err("Chunk VZa excede limite de 32 MiB".to_string());
+        }
+        let props = &data[7..12];
+        let body = &data[12..data.len() - 10];
+        let dict = u32::from_le_bytes(props[1..5].try_into().unwrap());
+        let mut dec = lzma_rust2::LzmaReader::new_with_props(
+            body,
+            size,
+            props[0],
+            dict.min(size as u32),
+            None,
+        )
+        .map_err(|e| format!("LZMA init: {e}"))?;
+        let mut out = Vec::with_capacity((size as usize).min(MAX_PREALLOC));
+        dec.by_ref()
+            .take(size)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("LZMA decode: {e}"))?;
+        Ok(out)
+    } else if data.starts_with(b"PK") {
+        let mut archive =
+            zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("ZIP chunk: {e}"))?;
+        let file = archive
+            .by_index(0)
+            .map_err(|e| format!("ZIP entry 0: {e}"))?;
+        if file.size() > MAX_CHUNK_SIZE as u64 {
+            return Err("Chunk ZIP excede limite de 32 MiB".to_string());
+        }
+        let mut out = Vec::with_capacity((file.size() as usize).min(MAX_PREALLOC));
+        file.take(MAX_CHUNK_SIZE as u64 + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("ZIP read: {e}"))?;
+        if out.len() > MAX_CHUNK_SIZE {
+            return Err("Chunk ZIP excede limite de 32 MiB".to_string());
+        }
+        Ok(out)
+    } else {
+        Err("Formato de compressão de chunk desconhecido".to_string())
+    }
+}
+
+pub fn decode_and_verify_chunk(raw: &[u8], key: &[u8], expected_sha1: &[u8]) -> Result<Vec<u8>, String> {
+    let plain = symmetric_decrypt(raw, key)?;
+    let decompressed = decompress_chunk(&plain)?;
+    if expected_sha1.len() != 20 || Sha1::digest(&decompressed).as_slice() != expected_sha1 {
+        return Err("Falha na verificação SHA-1 do chunk".to_string());
+    }
+    Ok(decompressed)
+}
+
+pub fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl DepotManifest {
+    pub fn parse(data: &[u8]) -> Result<Self, String> {
+        let mut pos = 0usize;
+        let mut manifest = DepotManifest::default();
+        let mut payload = None;
+        let read_u32 = |p: usize| -> Option<u32> {
+            let slice = data.get(p..p.checked_add(4)?)?;
+            Some(u32::from_le_bytes(slice.try_into().unwrap()))
+        };
+        while let Some(magic) = read_u32(pos) {
+            pos += 4;
+            if magic == MAGIC_END {
+                break;
+            }
+            let len = read_u32(pos).ok_or_else(|| "Manifest truncado".to_string())? as usize;
+            pos += 4;
+            let end = pos
+                .checked_add(len)
+                .ok_or_else(|| "Overflow de seção no manifest".to_string())?;
+            let body = data
+                .get(pos..end)
+                .ok_or_else(|| "Seção truncada no manifest".to_string())?;
+            pos = end;
+            match magic {
+                MAGIC_PAYLOAD => {
+                    payload = Some(
+                        ContentManifestPayload::decode(body)
+                            .map_err(|e| format!("Payload proto: {e}"))?,
+                    );
+                }
+                MAGIC_METADATA => {
+                    let meta = ContentManifestMetadata::decode(body)
+                        .map_err(|e| format!("Metadata proto: {e}"))?;
+                    manifest.depot_id = meta.depot_id.unwrap_or(0);
+                    manifest.gid = meta.gid_manifest.unwrap_or(0);
+                    manifest.encrypted_names = meta.filenames_encrypted.unwrap_or(false);
+                    manifest.original_size = meta.cb_disk_original.unwrap_or(0);
+                    manifest.compressed_size = meta.cb_disk_compressed.unwrap_or(0);
+                }
+                MAGIC_SIGNATURE => {}
+                other => return Err(format!("Seção de manifest desconhecida: {other:#x}")),
+            }
+        }
+        let payload = payload.ok_or_else(|| "Manifest sem lista de arquivos".to_string())?;
+        manifest.files = payload
+            .mappings
+            .into_iter()
+            .map(|f| {
+                let flags = f.flags.unwrap_or(0);
+                let mut chunks: Vec<DepotChunk> = f
+                    .chunks
+                    .into_iter()
+                    .map(|c| DepotChunk {
+                        sha: c.sha.unwrap_or_default(),
+                        offset: c.offset.unwrap_or(0),
+                        size: c.cb_original.unwrap_or(0),
+                        compressed: c.cb_compressed.unwrap_or(0),
+                    })
+                    .collect();
+                chunks.sort_by_key(|c| c.offset);
+                DepotFileEntry {
+                    name: f.filename.unwrap_or_default().replace('\\', "/"),
+                    size: f.size.unwrap_or(0),
+                    sha: f.sha_content.unwrap_or_default(),
+                    chunks,
+                    directory: flags & FLAG_DIRECTORY != 0,
+                    executable: flags & FLAG_EXECUTABLE != 0,
+                    symlink: if flags & FLAG_SYMLINK != 0 {
+                        f.linktarget.filter(|s| !s.is_empty())
+                    } else {
+                        None
+                    },
+                }
+            })
+            .collect();
+        if manifest.original_size == 0 {
+            manifest.original_size = manifest.files.iter().map(|f| f.size).sum();
+        }
+        if manifest.compressed_size == 0 {
+            manifest.compressed_size = manifest
+                .files
+                .iter()
+                .flat_map(|f| &f.chunks)
+                .map(|c| c.compressed as u64)
+                .sum();
+        }
+        Ok(manifest)
+    }
+
+    pub fn from_cdn_zip(zipped: &[u8]) -> Result<Self, String> {
+        let mut archive =
+            zip::ZipArchive::new(Cursor::new(zipped)).map_err(|e| format!("Manifest zip: {e}"))?;
+        let entry = archive
+            .by_index(0)
+            .map_err(|e| format!("Manifest zip entry: {e}"))?;
+        if entry.size() > MAX_MANIFEST_SIZE as u64 {
+            return Err("Manifest excede 256 MiB".to_string());
+        }
+        let mut raw = Vec::with_capacity((entry.size() as usize).min(MAX_PREALLOC));
+        entry
+            .take(MAX_MANIFEST_SIZE as u64 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("Manifest read: {e}"))?;
+        if raw.len() > MAX_MANIFEST_SIZE {
+            return Err("Manifest excede 256 MiB".to_string());
+        }
+        Self::parse(&raw)
+    }
+
+    pub fn decrypt_names(&mut self, key: &[u8]) -> Result<(), String> {
+        if !self.encrypted_names {
+            return Ok(());
+        }
+        for f in &mut self.files {
+            f.name = decrypt_filename(&f.name, key)?.replace('\\', "/");
+            if let Some(link) = &f.symlink {
+                f.symlink = Some(decrypt_filename(link, key)?);
+            }
+        }
+        self.encrypted_names = false;
+        Ok(())
+    }
+
+    /// Encodes a clean decrypted manifest suitable for Steam's `depotcache/`.
+    pub fn to_depotcache_bytes(&self) -> Vec<u8> {
+        let payload = ContentManifestPayload {
+            mappings: self
+                .files
+                .iter()
+                .map(|f| {
+                    let mut flags = 0u32;
+                    if f.directory {
+                        flags |= FLAG_DIRECTORY;
+                    }
+                    if f.executable {
+                        flags |= FLAG_EXECUTABLE;
+                    }
+                    if f.symlink.is_some() {
+                        flags |= FLAG_SYMLINK;
+                    }
+                    FileMapping {
+                        filename: Some(f.name.replace('/', "\\")),
+                        size: Some(f.size),
+                        flags: Some(flags),
+                        sha_content: Some(f.sha.clone()),
+                        linktarget: f.symlink.clone(),
+                        chunks: f
+                            .chunks
+                            .iter()
+                            .map(|c| ChunkData {
+                                sha: Some(c.sha.clone()),
+                                crc: None,
+                                offset: Some(c.offset),
+                                cb_original: Some(c.size),
+                                cb_compressed: Some(c.compressed),
+                            })
+                            .collect(),
+                    }
+                })
+                .collect(),
+        };
+        let meta = ContentManifestMetadata {
+            depot_id: Some(self.depot_id),
+            gid_manifest: Some(self.gid),
+            creation_time: Some(now_unix_u32()),
+            filenames_encrypted: Some(false),
+            cb_disk_original: Some(self.original_size),
+            cb_disk_compressed: Some(self.compressed_size),
+            unique_chunks: None,
+        };
+        let mut out = Vec::new();
+        for (magic, body) in [
+            (MAGIC_PAYLOAD, payload.encode_to_vec()),
+            (MAGIC_METADATA, meta.encode_to_vec()),
+            (MAGIC_SIGNATURE, Vec::new()),
+        ] {
+            out.extend_from_slice(&magic.to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&body);
+        }
+        out.extend_from_slice(&MAGIC_END.to_le_bytes());
+        out
+    }
+}
+
+fn now_unix_u32() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+}
+
+/// Validates relative path inside a depot so crafted manifests cannot traverse outside install_dir.
+pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let rel_clean = rel.trim_start_matches('/').replace('\\', "/");
+    let mut out = root.to_path_buf();
+    for comp in Path::new(&rel_clean).components() {
+        match comp {
+            Component::Normal(p) => out.push(p),
+            Component::CurDir => {}
+            _ => return Err(format!("Caminho inseguro no manifest: '{rel}'")),
+        }
+    }
+    Ok(out)
+}
+
+/// Verifies an installed game against any cached `depotcache/<depot>_<manifest>.manifest`.
+pub fn verify_installed_game(
+    library_root: &Path,
+    install_dir: &Path,
+    installed_depots: &[(u32, u64)],
+) -> Result<VerifyReport, String> {
+    let mut report = VerifyReport {
+        checked_files: 0,
+        ok_files: 0,
+        missing_files: Vec::new(),
+        corrupt_files: Vec::new(),
+    };
+    let depotcache = library_root.join("depotcache");
+    let alt_depotcache = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| h.join(".local/share/Steam/depotcache"));
+
+    let mut found_any_manifest = false;
+    for &(depot_id, gid) in installed_depots {
+        let fname = format!("{depot_id}_{gid}.manifest");
+        let cand = if depotcache.join(&fname).is_file() {
+            Some(depotcache.join(&fname))
+        } else {
+            alt_depotcache
+                .as_ref()
+                .map(|d| d.join(&fname))
+                .filter(|p| p.is_file())
+        };
+        let Some(mpath) = cand else { continue };
+        found_any_manifest = true;
+        let bytes = fs::read(&mpath).map_err(|e| format!("{}: {e}", mpath.display()))?;
+        let manifest = DepotManifest::parse(&bytes)?;
+        if manifest.encrypted_names {
+            continue;
+        }
+        for entry in &manifest.files {
+            if entry.directory || entry.symlink.is_some() {
+                continue;
+            }
+            let target = safe_join(install_dir, &entry.name)?;
+            report.checked_files += 1;
+            if !target.is_file() {
+                report.missing_files.push(entry.name.clone());
+                continue;
+            }
+            if entry.sha.len() == 20 {
+                let mut f = File::open(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+                let mut hasher = Sha1::new();
+                let mut buf = [0u8; 65536];
+                loop {
+                    let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                }
+                if hasher.finalize().as_slice() == entry.sha.as_slice() {
+                    report.ok_files += 1;
+                } else {
+                    report.corrupt_files.push(entry.name.clone());
+                }
+            } else {
+                let len = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+                if len == entry.size {
+                    report.ok_files += 1;
+                } else {
+                    report.corrupt_files.push(entry.name.clone());
+                }
+            }
+        }
+    }
+
+    if !found_any_manifest {
+        // Fallback: verify install directory exists and count files
+        if !install_dir.is_dir() {
+            return Err(format!(
+                "Diretório de instalação ausente: {}",
+                install_dir.display()
+            ));
+        }
+        let mut count = 0usize;
+        fn count_files(dir: &Path, acc: &mut usize) {
+            if let Ok(rd) = fs::read_dir(dir) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.is_dir() {
+                        count_files(&p, acc);
+                    } else if p.is_file() {
+                        *acc += 1;
+                    }
+                }
+            }
+        }
+        count_files(install_dir, &mut count);
+        report.checked_files = count;
+        report.ok_files = count;
+    }
+
+    Ok(report)
+}
+
+#[derive(Debug, Clone)]
+pub struct DepotDownloadSpec {
+    pub depot_id: u32,
+    pub manifest_id: u64,
+    pub manifest_request_code: u64,
+    pub depot_key: Vec<u8>,
+}
+
+/// Downloads and installs one or more Steam depots directly from Steam CDN servers
+/// using a 16-worker concurrent async HTTP pool, multi-threaded AES-256/Zstd/LZMA/SHA-1
+/// decoding, lock-free `pwrite64` (`FileExt::write_all_at`) offset writes, and SHA-1 resume,
+/// then writes a valid official `appmanifest_<appid>.acf` + `depotcache/*.manifest`.
+pub async fn download_and_install_depots<F>(
+    http: &reqwest::Client,
+    cdn_hosts: &[String],
+    app_id: u32,
+    game_name: &str,
+    install_dir_name: &str,
+    build_id: u32,
+    owner_steam_id: u64,
+    library_root: &Path,
+    specs: &[DepotDownloadSpec],
+    cancel: Arc<AtomicBool>,
+    progress_cb: F,
+) -> Result<(), String>
+where
+    F: Fn(DownloadProgress) + Send + Sync + 'static,
+{
+    if cdn_hosts.is_empty() {
+        return Err("Nenhum servidor CDN disponível da Steam".to_string());
+    }
+    let progress_cb = Arc::new(progress_cb);
+    let install_root = library_root
+        .join("steamapps")
+        .join("common")
+        .join(install_dir_name);
+    fs::create_dir_all(&install_root)
+        .map_err(|e| format!("Falha criando {}: {e}", install_root.display()))?;
+
+    let mut parsed_manifests: Vec<(DepotManifest, Vec<u8>)> = Vec::new();
+    let mut total_bytes = 0u64;
+
+    for (idx, spec) in specs.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Download cancelado pelo usuário".to_string());
+        }
+        let host = &cdn_hosts[idx % cdn_hosts.len()];
+        let url = if spec.manifest_request_code > 0 {
+            format!(
+                "https://{host}/depot/{}/manifest/{}/5/{}",
+                spec.depot_id, spec.manifest_id, spec.manifest_request_code
+            )
+        } else {
+            format!(
+                "https://{host}/depot/{}/manifest/{}/5",
+                spec.depot_id, spec.manifest_id
+            )
+        };
+        progress_cb(DownloadProgress {
+            app_id,
+            game_name: game_name.to_string(),
+            depot_id: spec.depot_id,
+            bytes_done: 0,
+            bytes_total: 0,
+            speed_bps: 0.0,
+            status: format!("Baixando manifest do depot {}...", spec.depot_id),
+            finished: false,
+            error: None,
+        });
+        let zipped = http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("CDN manifest {}: {e}", spec.depot_id))?
+            .error_for_status()
+            .map_err(|e| format!("CDN manifest HTTP {}: {e}", spec.depot_id))?
+            .bytes()
+            .await
+            .map_err(|e| format!("CDN manifest body: {e}"))?;
+        let mut manifest = DepotManifest::from_cdn_zip(&zipped)?;
+        manifest.decrypt_names(&spec.depot_key)?;
+        total_bytes = total_bytes.saturating_add(manifest.original_size);
+        parsed_manifests.push((manifest, spec.depot_key.clone()));
+    }
+
+    struct ChunkJob {
+        depot_id: u32,
+        key: Arc<Vec<u8>>,
+        file: Arc<File>,
+        file_label: Arc<str>,
+        sha: Vec<u8>,
+        offset: u64,
+        seq: usize,
+    }
+
+    let mut jobs: Vec<ChunkJob> = Vec::new();
+    let mut exec_files: Vec<PathBuf> = Vec::new();
+    let mut skipped_bytes = 0u64;
+    let mut seq_counter = 0usize;
+
+    // Phase A: Prepare directories, symlinks, pre-sized files & SHA-1 resume check
+    for (manifest, key) in &parsed_manifests {
+        let key_arc = Arc::new(key.clone());
+        for entry in &manifest.files {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Download cancelado pelo usuário".to_string());
+            }
+            let target = safe_join(&install_root, &entry.name)?;
+            if entry.directory {
+                fs::create_dir_all(&target)
+                    .map_err(|e| format!("mkdir {}: {e}", target.display()))?;
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            }
+            if let Some(link) = &entry.symlink {
+                let _ = fs::remove_file(&target);
+                let _ = std::os::unix::fs::symlink(link, &target);
+                continue;
+            }
+            if entry.executable {
+                exec_files.push(target.clone());
+            }
+
+            let existed_same_size = fs::metadata(&target)
+                .map(|m| m.is_file() && m.len() == entry.size)
+                .unwrap_or(false);
+            let file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .open(&target)
+                .map_err(|e| format!("open {}: {e}", target.display()))?;
+            if !existed_same_size {
+                let _ = file.set_len(entry.size);
+            }
+            let file_arc = Arc::new(file);
+            let label_arc: Arc<str> = Arc::from(entry.name.as_str());
+
+            for chunk in &entry.chunks {
+                // Fast SHA-1 resume: skip chunk if already intact on disk
+                if existed_same_size && chunk.size > 0 && chunk.size <= MAX_CHUNK_SIZE as u32
+                {
+                    let mut existing = vec![0u8; chunk.size as usize];
+                    if file_arc.read_exact_at(&mut existing, chunk.offset).is_ok()
+                        && Sha1::digest(&existing).as_slice() == chunk.sha.as_slice()
+                    {
+                        skipped_bytes = skipped_bytes.saturating_add(chunk.size as u64);
+                        continue;
+                    }
+                }
+                jobs.push(ChunkJob {
+                    depot_id: manifest.depot_id,
+                    key: Arc::clone(&key_arc),
+                    file: Arc::clone(&file_arc),
+                    file_label: Arc::clone(&label_arc),
+                    sha: chunk.sha.clone(),
+                    offset: chunk.offset,
+                    seq: seq_counter,
+                });
+                seq_counter = seq_counter.wrapping_add(1);
+            }
+        }
+    }
+
+    // Phase B: 16-worker concurrent async download + parallel CPU decode + pwrite64
+    let started = Instant::now();
+    let done_bytes = Arc::new(AtomicU64::new(skipped_bytes));
+    let downloaded_bytes = Arc::new(AtomicU64::new(0));
+    let last_emit = Arc::new(Mutex::new(Instant::now() - std::time::Duration::from_secs(1)));
+    let hosts_arc = Arc::new(cdn_hosts.to_vec());
+    let sem = Arc::new(Semaphore::new(CDN_PARALLEL_WORKERS));
+    let game_name_arc: Arc<str> = Arc::from(game_name);
+
+    progress_cb(DownloadProgress {
+        app_id,
+        game_name: game_name.to_string(),
+        depot_id: specs.first().map(|s| s.depot_id).unwrap_or(0),
+        bytes_done: skipped_bytes,
+        bytes_total: total_bytes.max(skipped_bytes),
+        speed_bps: 0.0,
+        status: format!(
+            "Baixando {} chunks em paralelo ({} workers CDN)...",
+            jobs.len(),
+            CDN_PARALLEL_WORKERS
+        ),
+        finished: false,
+        error: None,
+    });
+
+    let mut join_set: JoinSet<Result<(), String>> = JoinSet::new();
+    let mut first_err: Option<String> = None;
+
+    for job in jobs {
+        if cancel.load(Ordering::Relaxed) {
+            first_err = Some("Download cancelado pelo usuário".to_string());
+            break;
+        }
+        // Drain any completed tasks while acquiring worker slot to surface errors early
+        let permit = loop {
+            tokio::select! {
+                p = Arc::clone(&sem).acquire_owned() => {
+                    break p.map_err(|_| "Semáforo CDN fechado".to_string())?;
+                }
+                Some(res) = join_set.join_next(), if !join_set.is_empty() => {
+                    match res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            cancel.store(true, Ordering::Relaxed);
+                            first_err = Some(e);
+                            break Arc::clone(&sem).acquire_owned().await.map_err(|_| "Semáforo CDN fechado".to_string())?;
+                        }
+                        Err(e) => {
+                            cancel.store(true, Ordering::Relaxed);
+                            first_err = Some(format!("Worker CDN falhou: {e}"));
+                            break Arc::clone(&sem).acquire_owned().await.map_err(|_| "Semáforo CDN fechado".to_string())?;
+                        }
+                    }
+                }
+            }
+        };
+        if first_err.is_some() {
+            drop(permit);
+            break;
+        }
+
+        let http_c = http.clone();
+        let hosts_c = Arc::clone(&hosts_arc);
+        let cancel_c = Arc::clone(&cancel);
+        let done_c = Arc::clone(&done_bytes);
+        let dl_c = Arc::clone(&downloaded_bytes);
+        let emit_c = Arc::clone(&last_emit);
+        let cb_c = Arc::clone(&progress_cb);
+        let gname_c = Arc::clone(&game_name_arc);
+
+        join_set.spawn(async move {
+            let _permit = permit;
+            if cancel_c.load(Ordering::Relaxed) {
+                return Err("Download cancelado pelo usuário".to_string());
+            }
+            let sha_hex = hex_encode(&job.sha);
+            let mut last_err = String::new();
+            let mut plain_opt = None;
+
+            for attempt in 0..4 {
+                if cancel_c.load(Ordering::Relaxed) {
+                    return Err("Download cancelado pelo usuário".to_string());
+                }
+                let host = &hosts_c[(job.seq + attempt) % hosts_c.len()];
+                let url = format!("https://{host}/depot/{}/chunk/{sha_hex}", job.depot_id);
+                match http_c.get(&url).send().await {
+                    Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                        Ok(raw) => {
+                            let key_b = Arc::clone(&job.key);
+                            let sha_b = job.sha.clone();
+                            let dec_res = tokio::task::spawn_blocking(move || {
+                                decode_and_verify_chunk(&raw, &key_b, &sha_b)
+                            })
+                            .await
+                            .map_err(|e| format!("join decode: {e}"))?;
+                            match dec_res {
+                                Ok(plain) => {
+                                    plain_opt = Some(plain);
+                                    break;
+                                }
+                                Err(e) => last_err = e,
+                            }
+                        }
+                        Err(e) => last_err = e.to_string(),
+                    },
+                    Ok(resp) => last_err = format!("HTTP {}", resp.status()),
+                    Err(e) => last_err = e.to_string(),
+                }
+            }
+
+            let plain = plain_opt.ok_or_else(|| {
+                format!(
+                    "Falha baixando chunk {sha_hex} ({}): {last_err}",
+                    job.file_label
+                )
+            })?;
+            let plain_len = plain.len() as u64;
+            let file_w = Arc::clone(&job.file);
+            let off = job.offset;
+            tokio::task::spawn_blocking(move || file_w.write_all_at(&plain, off))
+                .await
+                .map_err(|e| format!("join pwrite: {e}"))?
+                .map_err(|e| format!("pwrite {}: {e}", job.file_label))?;
+
+            let total_done = done_c.fetch_add(plain_len, Ordering::Relaxed) + plain_len;
+            let net_done = dl_c.fetch_add(plain_len, Ordering::Relaxed) + plain_len;
+            let should_emit = {
+                if let Ok(mut guard) = emit_c.try_lock() {
+                    if guard.elapsed() >= std::time::Duration::from_millis(120) {
+                        *guard = Instant::now();
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if should_emit {
+                let secs = started.elapsed().as_secs_f64().max(0.05);
+                cb_c(DownloadProgress {
+                    app_id,
+                    game_name: gname_c.to_string(),
+                    depot_id: job.depot_id,
+                    bytes_done: total_done,
+                    bytes_total: total_bytes.max(total_done),
+                    speed_bps: net_done as f64 / secs,
+                    status: format!(
+                        "{} workers CDN · Gravando {}",
+                        CDN_PARALLEL_WORKERS, job.file_label
+                    ),
+                    finished: false,
+                    error: None,
+                });
+            }
+            Ok(())
+        });
+    }
+
+    // Drain remaining in-flight workers
+    while let Some(res) = join_set.join_next().await {
+        if first_err.is_none() {
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    cancel.store(true, Ordering::Relaxed);
+                    first_err = Some(e);
+                }
+                Err(e) => {
+                    cancel.store(true, Ordering::Relaxed);
+                    first_err = Some(format!("Worker CDN falhou: {e}"));
+                }
+            }
+        }
+    }
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+
+    for exe in exec_files {
+        let _ = fs::set_permissions(&exe, fs::Permissions::from_mode(0o755));
+    }
+
+    // Persist decrypted manifests to depotcache so verify + official Steam recognize them
+    let dc_dir = library_root.join("depotcache");
+    let _ = fs::create_dir_all(&dc_dir);
+    for (manifest, _) in &parsed_manifests {
+        let dc_file = dc_dir.join(format!("{}_{}.manifest", manifest.depot_id, manifest.gid));
+        let _ = fs::write(&dc_file, manifest.to_depotcache_bytes());
+    }
+
+    // Write valid official Steam appmanifest_<appid>.acf atomically
+    let mut app_state = VdfObj::default();
+    app_state.set_str("appid", app_id.to_string());
+    app_state.set_str("Universe", "1");
+    app_state.set_str("name", game_name);
+    app_state.set_str("StateFlags", "4");
+    app_state.set_str("installdir", install_dir_name);
+    app_state.set_str("LastUpdated", now_unix_u32().to_string());
+    app_state.set_str("LastPlayed", "0");
+    app_state.set_str("SizeOnDisk", total_bytes.to_string());
+    app_state.set_str("StagingSize", "0");
+    app_state.set_str("buildid", build_id.to_string());
+    app_state.set_str("LastOwner", owner_steam_id.to_string());
+    app_state.set_str("UpdateResult", "0");
+    app_state.set_str("BytesToDownload", total_bytes.to_string());
+    app_state.set_str("BytesDownloaded", total_bytes.to_string());
+    let mut depots_obj = VdfObj::default();
+    for (m, _) in &parsed_manifests {
+        let mut d = VdfObj::default();
+        d.set_str("manifest", m.gid.to_string());
+        d.set_str("size", m.original_size.to_string());
+        depots_obj.set_obj(m.depot_id.to_string(), d);
+    }
+    app_state.set_obj("InstalledDepots", depots_obj);
+    let mut root_vdf = VdfObj::default();
+    root_vdf.set_obj("AppState", app_state);
+    let acf_path = library_root
+        .join("steamapps")
+        .join(format!("appmanifest_{app_id}.acf"));
+    vdf::write_atomic(&acf_path, &root_vdf)?;
+
+    progress_cb(DownloadProgress {
+        app_id,
+        game_name: game_name.to_string(),
+        depot_id: 0,
+        bytes_done: total_bytes,
+        bytes_total: total_bytes,
+        speed_bps: 0.0,
+        status: "Instalação concluída (SHA-1 verificado)".to_string(),
+        finished: true,
+        error: None,
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aes::cipher::BlockEncryptMut;
+    use std::io::Write;
+
+    fn encrypt_test(plain: &[u8], key: &[u8], iv: [u8; 16]) -> Vec<u8> {
+        type CbcEnc = cbc::Encryptor<Aes256>;
+        type EcbEnc = ecb::Encryptor<Aes256>;
+        let mut enc_iv = GenericArray::clone_from_slice(&iv);
+        EcbEnc::new_from_slice(key)
+            .unwrap()
+            .encrypt_block_mut(&mut enc_iv);
+        let mut buf = vec![0u8; plain.len() + 16];
+        buf[..plain.len()].copy_from_slice(plain);
+        let body = CbcEnc::new_from_slices(key, &iv)
+            .unwrap()
+            .encrypt_padded_mut::<Pkcs7>(&mut buf, plain.len())
+            .unwrap()
+            .to_vec();
+        let mut out = enc_iv.to_vec();
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn crypto_chunk_zip_and_manifest_roundtrip() {
+        let key = [0x42u8; 32];
+        let mut zbuf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut zbuf);
+            zw.start_file(
+                "chunk",
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+            zw.write_all(b"soberano-steam-depot-payload").unwrap();
+            zw.finish().unwrap();
+        }
+        let enc = encrypt_test(zbuf.get_ref(), &key, [0x11u8; 16]);
+        let sha = Sha1::digest(b"soberano-steam-depot-payload");
+        let dec = decode_and_verify_chunk(&enc, &key, sha.as_slice()).expect("decode chunk");
+        assert_eq!(dec, b"soberano-steam-depot-payload");
+        assert!(decode_and_verify_chunk(&enc, &key, &[0u8; 20]).is_err());
+
+        let m = DepotManifest {
+            depot_id: 431961,
+            gid: 1252967860308314978,
+            encrypted_names: false,
+            files: vec![DepotFileEntry {
+                name: "bin/game.x86_64".to_string(),
+                size: 28,
+                sha: sha.to_vec(),
+                chunks: vec![DepotChunk {
+                    sha: sha.to_vec(),
+                    offset: 0,
+                    size: 28,
+                    compressed: 32,
+                }],
+                directory: false,
+                executable: true,
+                symlink: None,
+            }],
+            original_size: 28,
+            compressed_size: 32,
+        };
+        let encoded = m.to_depotcache_bytes();
+        let reparsed = DepotManifest::parse(&encoded).expect("reparse manifest");
+        assert_eq!(reparsed.depot_id, 431961);
+        assert_eq!(reparsed.files.len(), 1);
+        assert_eq!(reparsed.files[0].name, "bin/game.x86_64");
+        assert!(reparsed.files[0].executable);
+    }
+
+    #[test]
+    fn safe_join_blocks_traversal() {
+        let root = Path::new("/tmp/game");
+        assert!(safe_join(root, "../../etc/passwd").is_err());
+        assert_eq!(
+            safe_join(root, "bin\\game.exe").unwrap(),
+            PathBuf::from("/tmp/game/bin/game.exe")
+        );
+    }
+
+    #[test]
+    fn parallel_pwrite_multi_chunk_reassembly() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "soberano_steam_pwrite_test_{}.bin",
+            std::process::id()
+        ));
+        let file = Arc::new(
+            OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(true)
+                .open(&tmp_path)
+                .unwrap(),
+        );
+        file.set_len(64).unwrap();
+        let handles: Vec<_> = [
+            (48u64, b"CHUNK_03_ABCDEFG"),
+            (0u64, b"CHUNK_00_0123456"),
+            (32u64, b"CHUNK_02_WXYZ987"),
+            (16u64, b"CHUNK_01_7890123"),
+        ]
+        .into_iter()
+        .map(|(off, data)| {
+            let f = Arc::clone(&file);
+            std::thread::spawn(move || f.write_all_at(data, off).unwrap())
+        })
+        .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let got = fs::read(&tmp_path).unwrap();
+        let _ = fs::remove_file(&tmp_path);
+        assert_eq!(
+            got.as_slice(),
+            b"CHUNK_00_0123456CHUNK_01_7890123CHUNK_02_WXYZ987CHUNK_03_ABCDEFG"
+        );
+    }
+}

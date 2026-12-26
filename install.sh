@@ -52,6 +52,7 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
 # Check dry-run / test mode & options
 DRY_RUN=false
 CLI_LIVEWALLPAPER=""
+CLI_SOBERANO_STEAM=""
 CLI_PROFILE=""
 CLI_BUILD_MODE=""
 CLI_CLEAN_CACHYOS=false
@@ -71,6 +72,8 @@ Usage: ./install.sh [OPTIONS]
   --partial, --hybrid       Parcial / Híbrido (pacotes binários + compila as 24 tools Rust na CPU)
   --source                  Compilação máxima (núcleo ABS/PKGBUILD, AUR e 24 tools Rust na CPU)
   --live / --no-live        Ativar ou desativar Wallpaper Engine
+  --with-soberano-steam     Ativar cliente nativo Soberano Steam (opcional, 0% CEF)
+  --no-soberano-steam       Não ativar Soberano Steam no menu (salvo em features.conf)
   --enable-hibernate        Configurar hibernação em disco segura (swap/bootloader/NVIDIA)
   --clean-cachyos           Remover apps GUI redundantes do CachyOS (preserva base/kernel)
   --auto, -y                Instalação não interativa com padrões detectados
@@ -89,6 +92,12 @@ EOF
             ;;
         --with-wallpaper-engine|--live)
             CLI_LIVEWALLPAPER="on"
+            ;;
+        --with-soberano-steam)
+            CLI_SOBERANO_STEAM="on"
+            ;;
+        --no-soberano-steam)
+            CLI_SOBERANO_STEAM="off"
             ;;
         --minimal)
             CLI_PROFILE="minimal"
@@ -307,6 +316,10 @@ CHOSEN_GPU="AUTO"
 INSTALL_PROFILE="${CLI_PROFILE:-full}"
 BUILD_MODE="${CLI_BUILD_MODE:-binary}"
 INSTALL_GAMING=false
+INSTALL_SOBERANO_STEAM=false
+if command -v steam >/dev/null 2>&1 || [ -d "$HOME/.local/share/Steam" ]; then
+    INSTALL_SOBERANO_STEAM=true
+fi
 INSTALL_SHADERS=true
 INSTALL_OPTIMIZE=true
 INSTALL_AUTOUPDATE=true
@@ -322,11 +335,17 @@ fi
 if [ "$INSTALL_PROFILE" = "minimal" ]; then
     INSTALL_LIVEWALLPAPER=false
     INSTALL_SHADERS=false
+    INSTALL_SOBERANO_STEAM=false
 fi
 if [ "$CLI_LIVEWALLPAPER" = "off" ]; then
     INSTALL_LIVEWALLPAPER=false
 elif [ "$CLI_LIVEWALLPAPER" = "on" ]; then
     INSTALL_LIVEWALLPAPER=true
+fi
+if [ "$CLI_SOBERANO_STEAM" = "off" ]; then
+    INSTALL_SOBERANO_STEAM=false
+elif [ "$CLI_SOBERANO_STEAM" = "on" ]; then
+    INSTALL_SOBERANO_STEAM=true
 fi
 ENABLE_TOUCHPAD="$IS_LAPTOP"
 CHOSEN_THEME="1"
@@ -479,6 +498,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
         "LIVEWALLPAPER" "Wallpaper Engine Steam (Opcional • requer app Steam; compila do GitHub)" "$([ "$INSTALL_LIVEWALLPAPER" = true ] && echo "on" || echo "off")"
         "SHADERS"       "Shaders GLSL para Hyprland (Super + Alt + S)" "$([ "$INSTALL_SHADERS" = true ] && echo "on" || echo "off")"
         "GAMING"        "Stack Gamer (Steam, Gamemode, MangoHud, Wine)" "$([ "$INSTALL_GAMING" = true ] && echo "on" || echo "off")"
+        "SOBERANO_STEAM" "Soberano Steam Nativo (Opcional • Cliente Rust 0% CEF + Loja + 8 temas)" "$([ "$INSTALL_SOBERANO_STEAM" = true ] && echo "on" || echo "off")"
     )
     if [ -z "$EXISTING_DM" ]; then
         CHECKLIST_ITEMS+=("LOGIN_MGR" "Login gráfico 60 FPS (Soberano Greeter WGSL + fallback tuigreet)" "$([ "$INSTALL_GREETD" = true ] && echo "on" || echo "off")")
@@ -500,6 +520,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
         3>&1 1>&2 2>&3) || true
 
     if echo "$COMPONENTS" | grep -qw "GAMING"; then INSTALL_GAMING=true; fi
+    if echo "$COMPONENTS" | grep -qw "SOBERANO_STEAM"; then INSTALL_SOBERANO_STEAM=true; else INSTALL_SOBERANO_STEAM=false; fi
     if echo "$COMPONENTS" | grep -qw "LIVEWALLPAPER"; then INSTALL_LIVEWALLPAPER=true; else INSTALL_LIVEWALLPAPER=false; fi
     if echo "$COMPONENTS" | grep -qw "SHADERS"; then INSTALL_SHADERS=true; else INSTALL_SHADERS=false; fi
     if echo "$COMPONENTS" | grep -qw "OPTIMIZE"; then INSTALL_OPTIMIZE=true; else INSTALL_OPTIMIZE=false; fi
@@ -1162,6 +1183,16 @@ fi
 
 success "hardware.lua gerado com sucesso!"
 
+# 9.9 Persist optional module choices BEFORE tools/build.sh so disabled modules are never built
+if [ "$DRY_RUN" != true ] && [ -f "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" ]; then
+    chmod +x "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" 2>/dev/null || true
+    if [ "$INSTALL_SOBERANO_STEAM" = true ]; then
+        bash "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" enable || true
+    else
+        bash "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" disable || true
+    fi
+fi
+
 # 10. Native Tool Suite Compilation (Rust + GTK4 Layer-Shell)
 if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
     if [ "$BUILD_MODE" = "source" ] || [ "$BUILD_MODE" = "partial" ]; then
@@ -1330,6 +1361,10 @@ ln -sfn "$DOTFILES_DIR/scripts/ScreenShot.sh" "$HOME/.local/bin/screenshot" 2>/d
 ln -sfn "$DOTFILES_DIR/scripts/soberano-overview.sh" "$HOME/.local/bin/soberano-overview" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-cleanup-quickshell.sh" "$HOME/.local/bin/soberano-cleanup-quickshell" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-migrate.sh" "$HOME/.local/bin/soberano-migrate" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" "$HOME/.local/bin/soberano-steam-feature" 2>/dev/null || true
+if [ "$DRY_RUN" != true ] && [ -x "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" ]; then
+    bash "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" apply 2>/dev/null || true
+fi
 while IFS= read -r -d '' unit; do
     rel_unit="${unit#"$DOTFILES_DIR/config/systemd/user/"}"
     dst_unit="$CONFIG_DIR/systemd/user/$rel_unit"
@@ -1429,7 +1464,11 @@ fi
 
 # 10.2 Precompiled Binaries Architecture Compatibility Check
 info "Verificando compatibilidade dos binários compilados na CPU..."
-for bin_name in wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd soberano-session-rs; do
+_CHECK_BINS=(wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd soberano-session-rs soberano-bar-rs)
+if [ "$INSTALL_SOBERANO_STEAM" = true ]; then
+    _CHECK_BINS+=(soberano-steam-rs)
+fi
+for bin_name in "${_CHECK_BINS[@]}"; do
     bin_path="$DOTFILES_DIR/scripts/$bin_name"
     if [ -x "$bin_path" ]; then
         rc=0

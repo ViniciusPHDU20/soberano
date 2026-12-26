@@ -1,0 +1,44 @@
+[package]
+name = "soberano-steam-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Soberano Steam — Cliente Steam nativo em Rust + GTK4 (0% CEF, protocolo CM/CDN, Proton/SteamLinuxRuntime e ponte híbrida steamclient.so)"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_12"] }
+glib = "0.22"
+soberano-theme-style = { path = "../soberano-theme-style" }
+
+# Async runtime & networking (Steam CM WebSocket + Store/CDN HTTPS)
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "gzip", "cookies"] }
+
+# Steam Protobuf wire encoding & Depot/Auth cryptography
+prost = "0.14"
+flate2 = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+aes = "0.8"
+cbc = "0.1"
+ecb = "0.1"
+sha1 = "0.10"
+base64 = "0.22"
+rsa = "0.9"
+rand = "0.8"
+lzma-rust2 = "0.15"
+ruzstd = "0.8"
+
+# Serialization, QR Code & POSIX / Linux runtime integration
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "0.8"
+qrcode = { version = "0.15.0", default-features = false }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

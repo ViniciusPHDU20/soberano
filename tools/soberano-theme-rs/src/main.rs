@@ -39,6 +39,8 @@ fn print_help() {
            soberano-theme-rs menu <auto|layout> [auto|material] Define layout e material do launcher\n\
            soberano-theme-rs lock                  Abre o Soberano Studio (aba Bloqueio · 23)\n\
            soberano-theme-rs lock <auto|1..23|slug> Define o tema exclusivo da tela de bloqueio\n\
+           soberano-theme-rs steam                 Abre o Soberano Studio (aba Steam · 8 materiais)\n\
+           soberano-theme-rs steam <layout> [mat]  Define layout e material do Soberano Steam ao vivo\n\
            soberano-theme-rs store                 Abre o Soberano Studio (aba Loja GitHub)\n\
            soberano-theme-rs store list            Lista os temas disponíveis no catálogo remoto\n\
            soberano-theme-rs store install <slug> [--apply] Baixa, valida SHA-256 e instala tema\n\
@@ -468,6 +470,47 @@ fn main() {
                             "{:2} — {:20} [{:<19}] {} ({})",
                             lp.id, name, lp.style, lp.architecture, lp.fx_badge
                         );
+                    }
+                }
+                return;
+            }
+            "steam" | "--steam" => {
+                if let Some(layout_arg) = args.get(1) {
+                    let norm_l = soberano_theme_style::normalize_steam_layout_slug(layout_arg);
+                    if let Err(e) = soberano_theme_style::write_steam_layout_setting(norm_l) {
+                        eprintln!("Erro ao salvar layout do Soberano Steam: {e}");
+                        process::exit(1);
+                    }
+                    if let Some(mat_arg) = args.get(2) {
+                        let mat = soberano_theme_style::SteamMaterial::from_slug(mat_arg)
+                            .unwrap_or(soberano_theme_style::SteamMaterial::Auto);
+                        if let Err(e) = soberano_theme_style::write_steam_material_setting(mat.slug()) {
+                            eprintln!("Erro ao salvar material do Soberano Steam: {e}");
+                            process::exit(1);
+                        }
+                        println!(
+                            "✓ Soberano Steam configurado: layout='{norm_l}' material='{}' (hot-reload ao vivo)",
+                            mat.slug()
+                        );
+                    } else {
+                        println!("✓ Soberano Steam configurado: layout='{norm_l}' (hot-reload ao vivo)");
+                    }
+                } else if has_wayland() {
+                    let code = launch_picker(PickerTab::Steam);
+                    process::exit(code.into());
+                } else {
+                    let cur_l = soberano_theme_style::read_steam_layout_setting()
+                        .unwrap_or_else(|| "classic".to_string());
+                    let cur_m = soberano_theme_style::read_steam_material_setting()
+                        .unwrap_or_else(|| "auto".to_string());
+                    println!("Soberano Steam atual: layout='{cur_l}' material='{cur_m}'");
+                    println!("\nLayouts ({}):", soberano_theme_style::STEAM_LAYOUTS.len());
+                    for l in soberano_theme_style::STEAM_LAYOUTS {
+                        println!("  {:<12} — {:<22} {}", l.slug, l.title, l.summary);
+                    }
+                    println!("\nMateriais 100% Matugen ({}):", soberano_theme_style::STEAM_MATERIALS.len());
+                    for m in soberano_theme_style::STEAM_MATERIALS {
+                        println!("  {:<16} — {:<20} {}", m.slug, m.title, m.summary);
                     }
                 }
                 return;

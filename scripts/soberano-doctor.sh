@@ -443,8 +443,13 @@ if [ "$DO_PREFLIGHT" = true ]; then
 fi
 
 # ==============================================================================
-# 3. All 25 Rust executables (24 crates), CPU ISA compatibility, shared library ABI (ldd) & shim
+# 3. All 25 Rust executables (24 core crates) + optional Soberano Steam, ISA & ABI (ldd)
 # ==============================================================================
+STEAM_FEATURE_STATE="unset"
+if [ -x "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" ]; then
+    STEAM_FEATURE_STATE="$(bash "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" status 2>/dev/null || true)"
+fi
+
 BINARIES=(
     wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs
     soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs
@@ -454,6 +459,9 @@ BINARIES=(
     soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd
     soberano-session-rs soberano-bar-rs
 )
+if [ "$STEAM_FEATURE_STATE" = "enabled" ]; then
+    BINARIES+=(soberano-steam-rs)
+fi
 BAD_BINS=()
 MISSING_LINKS=()
 BIN_PATHS=()
@@ -572,7 +580,24 @@ if [ -x "$DOTFILES_DIR/scripts/soberano-bar-rs" ]; then
     fi
 fi
 
-# 3c. Hyprland live-wallpaper cursor shim (.so) health check
+# 3c. Optional Soberano Steam integration check
+if [ "$STEAM_FEATURE_STATE" = "enabled" ]; then
+    if [ -L "$HOME/.local/bin/soberano-steam" ] && [ -f "$HOME/.local/share/applications/soberano-steam.desktop" ]; then
+        rec_ok "Soberano Steam (opcional)" "Ativado em features.conf · link ~/.local/bin/soberano-steam e atalho .desktop OK"
+    else
+        rec_warn "Soberano Steam (opcional)" "Ativado em features.conf, mas link ou soberano-steam.desktop ausente"
+        if [ "$DO_FIX" = true ] && [ -x "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" ]; then
+            if bash "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" apply >/dev/null 2>&1 \
+                && [ -L "$HOME/.local/bin/soberano-steam" ] && [ -f "$HOME/.local/share/applications/soberano-steam.desktop" ]; then
+                rec_fix "Soberano Steam (opcional)" "Links e soberano-steam.desktop restaurados"
+            fi
+        fi
+    fi
+else
+    rec_ok "Soberano Steam (opcional)" "Desativado (${STEAM_FEATURE_STATE} em features.conf — ative quando quiser em Soberano Themes -> aba Steam)"
+fi
+
+# 3d. Hyprland live-wallpaper cursor shim (.so) health check
 LWE_SHIM="$DOTFILES_DIR/scripts/libsoberano_lwe_mouse.so"
 if [ -d "$DOTFILES_DIR/tools/soberano-lwe-mouse-shim" ]; then
     if [ -s "$LWE_SHIM" ] && { ! command -v file >/dev/null 2>&1 || file "$LWE_SHIM" 2>/dev/null | grep -q 'ELF.*shared object'; }; then

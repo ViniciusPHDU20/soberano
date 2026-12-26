@@ -35,7 +35,8 @@ use crate::lock_cfg::{
     spawn_lock_test_detached, LockScreenSettings,
 };
 use crate::preview::{
-    draw_launcher_preview, draw_lock_preview, draw_preset_preview, PreviewPalette,
+    draw_launcher_preview, draw_lock_preview, draw_preset_preview, draw_steam_preview,
+    PreviewPalette,
 };
 use crate::specs::{resolve_preset, PRESETS, THEMES};
 use crate::store::{
@@ -55,7 +56,19 @@ pub enum PickerTab {
     Presets,
     Menu,
     Lock,
+    Steam,
     Store,
+}
+
+fn spawn_steam_detached() {
+    let bin = dotfiles_dir().join("scripts/soberano-steam-rs");
+    let _ = std::process::Command::new("setsid")
+        .arg("-f")
+        .arg(bin)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn spawn_launcher_test_detached() {
@@ -1101,6 +1114,11 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     tab_menu.add_css_class("ts-tab-btn");
     let tab_lock = Button::with_label("Bloqueio · 23");
     tab_lock.add_css_class("ts-tab-btn");
+    let tab_steam = Button::with_label(&format!(
+        "Steam · {}",
+        soberano_theme_style::STEAM_MATERIALS.len()
+    ));
+    tab_steam.add_css_class("ts-tab-btn");
     let tab_store = Button::with_label("Loja");
     tab_store.add_css_class("ts-tab-btn");
 
@@ -1113,6 +1131,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     hdr.append(&tab_presets);
     hdr.append(&tab_menu);
     hdr.append(&tab_lock);
+    hdr.append(&tab_steam);
     hdr.append(&tab_store);
     hdr.append(&btn_close);
     shell.append(&hdr);
@@ -2127,6 +2146,364 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     lock_page.append(&lock_scroll);
     stack.add_named(&lock_page, Some("lock"));
 
+    // --- Tab 5: Soberano Steam Layouts & 8 Matugen Materials (Live Hot-Reload Sync) ---
+    let steam_page = GtkBox::new(Orientation::Vertical, 8);
+    let steam_layout_state = Rc::new(RefCell::new(
+        soberano_theme_style::read_steam_layout_setting().unwrap_or_else(|| "classic".to_string()),
+    ));
+    let steam_material_state = Rc::new(RefCell::new(
+        soberano_theme_style::read_steam_material_setting().unwrap_or_else(|| "auto".to_string()),
+    ));
+    let steam_scale_state = Rc::new(Cell::new(
+        soberano_theme_style::read_steam_scale_setting().unwrap_or(100),
+    ));
+    let steam_opacity_state = Rc::new(Cell::new(
+        soberano_theme_style::read_steam_opacity_setting().unwrap_or(86),
+    ));
+
+    let describe_steam = |l_key: &str, m_key: &str, sc: u32, op: u32| -> String {
+        let l_title = soberano_theme_style::STEAM_LAYOUTS
+            .iter()
+            .find(|x| x.slug == l_key)
+            .map(|x| x.title)
+            .unwrap_or("Steam Clássico");
+        let m_title = soberano_theme_style::STEAM_MATERIALS
+            .iter()
+            .find(|x| x.slug == m_key)
+            .map(|x| x.title)
+            .unwrap_or("Herda do Tema");
+        format!(
+            "✓ Soberano Steam · Layout: {l_title}  •  Material: {m_title}  •  Capas {sc}% · Vidro {op}% (hot-reload ao vivo)"
+        )
+    };
+
+    let steam_bar = GtkBox::new(Orientation::Horizontal, 6);
+    steam_bar.add_css_class("ts-store-bar");
+    let steam_status_lbl = Label::new(Some(&describe_steam(
+        &steam_layout_state.borrow(),
+        &steam_material_state.borrow(),
+        steam_scale_state.get(),
+        steam_opacity_state.get(),
+    )));
+    steam_status_lbl.add_css_class("ts-store-status");
+    steam_status_lbl.set_halign(gtk4::Align::Start);
+    steam_status_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    steam_status_lbl.set_hexpand(true);
+
+    let read_steam_optin = || -> bool {
+        let cfg_home = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        fs::read_to_string(cfg_home.join("soberano/features.conf"))
+            .map(|raw| {
+                raw.lines().any(|line| {
+                    let l = line.trim();
+                    matches!(
+                        l,
+                        "SOBERANO_STEAM=enabled"
+                            | "SOBERANO_STEAM=true"
+                            | "SOBERANO_STEAM=1"
+                            | "SOBERANO_STEAM=on"
+                    )
+                })
+            })
+            .unwrap_or(false)
+    };
+    let steam_optin_state = Rc::new(Cell::new(read_steam_optin()));
+    let btn_steam_optin = Button::with_label(if steam_optin_state.get() {
+        "✓ No Menu: ON"
+    } else {
+        "Ativar no Menu"
+    });
+    btn_steam_optin.add_css_class("ts-action-secondary");
+    btn_steam_optin.set_tooltip_text(Some(
+        "Ativa ou remove o Soberano Steam do menu e das compilações nativas (~/.config/soberano/features.conf)",
+    ));
+
+    let btn_open_steam = Button::with_label("Abrir Soberano Steam");
+    btn_open_steam.add_css_class("ts-action-primary");
+    steam_bar.append(&steam_status_lbl);
+    steam_bar.append(&btn_steam_optin);
+    steam_bar.append(&btn_open_steam);
+    steam_page.append(&steam_bar);
+
+    let steam_mat_bar = GtkBox::new(Orientation::Horizontal, 10);
+    steam_mat_bar.add_css_class("ts-store-bar");
+    let steam_mat_title = Label::new(Some("Material:"));
+    steam_mat_title.add_css_class("ts-store-status");
+    steam_mat_title.set_valign(gtk4::Align::Start);
+    steam_mat_title.set_margin_top(5);
+    steam_mat_bar.append(&steam_mat_title);
+
+    let steam_mat_flow = FlowBox::new();
+    steam_mat_flow.add_css_class("ts-mat-flow");
+    steam_mat_flow.set_hexpand(true);
+    steam_mat_flow.set_valign(gtk4::Align::Start);
+    steam_mat_flow.set_selection_mode(gtk4::SelectionMode::None);
+    steam_mat_flow.set_homogeneous(false);
+    steam_mat_flow.set_min_children_per_line(4);
+    steam_mat_flow.set_max_children_per_line(8);
+    steam_mat_flow.set_column_spacing(6);
+    steam_mat_flow.set_row_spacing(6);
+
+    let steam_mat_handles: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    let steam_scale_handles: Rc<RefCell<Vec<(u32, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    let steam_op_handles: Rc<RefCell<Vec<(u32, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    let steam_canvases: Rc<RefCell<Vec<gtk4::DrawingArea>>> = Rc::new(RefCell::new(Vec::new()));
+    let steam_card_handles: Rc<RefCell<Vec<(String, Button, Label)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+
+    let refresh_steam_ui: Rc<dyn Fn()> = {
+        let l_st = Rc::clone(&steam_layout_state);
+        let m_st = Rc::clone(&steam_material_state);
+        let sc_st = Rc::clone(&steam_scale_state);
+        let op_st = Rc::clone(&steam_opacity_state);
+        let st_lbl = steam_status_lbl.clone();
+        let l_handles = Rc::clone(&steam_card_handles);
+        let m_handles = Rc::clone(&steam_mat_handles);
+        let sc_handles = Rc::clone(&steam_scale_handles);
+        let op_handles = Rc::clone(&steam_op_handles);
+        let canvases = Rc::clone(&steam_canvases);
+        Rc::new(move || {
+            let l_key = l_st.borrow().clone();
+            let m_key = m_st.borrow().clone();
+            let sc = sc_st.get();
+            let op = op_st.get();
+            let _ = soberano_theme_style::write_steam_layout_setting(&l_key);
+            let _ = soberano_theme_style::write_steam_material_setting(&m_key);
+            let _ = soberano_theme_style::write_steam_scale_setting(sc);
+            let _ = soberano_theme_style::write_steam_opacity_setting(op);
+            st_lbl.set_text(&describe_steam(&l_key, &m_key, sc, op));
+            for (key, btn, badge) in l_handles.borrow().iter() {
+                let sel = *key == l_key;
+                if sel {
+                    btn.add_css_class("ts-preset-active");
+                } else {
+                    btn.remove_css_class("ts-preset-active");
+                }
+                badge.set_visible(sel);
+            }
+            for (key, btn) in m_handles.borrow().iter() {
+                if *key == m_key {
+                    btn.add_css_class("ts-tab-active");
+                } else {
+                    btn.remove_css_class("ts-tab-active");
+                }
+            }
+            for (val, btn) in sc_handles.borrow().iter() {
+                if *val == sc {
+                    btn.add_css_class("ts-tab-active");
+                } else {
+                    btn.remove_css_class("ts-tab-active");
+                }
+            }
+            for (val, btn) in op_handles.borrow().iter() {
+                if *val == op {
+                    btn.add_css_class("ts-tab-active");
+                } else {
+                    btn.remove_css_class("ts-tab-active");
+                }
+            }
+            for cv in canvases.borrow().iter() {
+                cv.queue_draw();
+            }
+        })
+    };
+
+    for mm in soberano_theme_style::STEAM_MATERIALS {
+        let b = Button::with_label(mm.title);
+        b.add_css_class("ts-tab-btn");
+        b.add_css_class("ts-mat-btn");
+        if *steam_material_state.borrow() == mm.slug {
+            b.add_css_class("ts-tab-active");
+        }
+        let sl = mm.slug.to_string();
+        let m_st = Rc::clone(&steam_material_state);
+        let ref_fn = Rc::clone(&refresh_steam_ui);
+        b.connect_clicked(move |_| {
+            *m_st.borrow_mut() = sl.clone();
+            ref_fn();
+        });
+        let cell = gtk4::FlowBoxChild::new();
+        cell.set_focusable(false);
+        cell.set_child(Some(&b));
+        steam_mat_flow.insert(&cell, -1);
+        steam_mat_handles.borrow_mut().push((mm.slug.to_string(), b));
+    }
+    steam_mat_bar.append(&steam_mat_flow);
+    steam_page.append(&steam_mat_bar);
+
+    // Quick Scale & Glass Opacity bar
+    let steam_tune_bar = GtkBox::new(Orientation::Horizontal, 6);
+    steam_tune_bar.add_css_class("ts-store-bar");
+    let sc_lbl = Label::new(Some("Capas:"));
+    sc_lbl.add_css_class("ts-store-status");
+    steam_tune_bar.append(&sc_lbl);
+    for (val, txt) in [(85u32, "85%"), (100, "100%"), (115, "115%"), (130, "130%")] {
+        let b = Button::with_label(txt);
+        b.add_css_class("ts-tab-btn");
+        if steam_scale_state.get() == val {
+            b.add_css_class("ts-tab-active");
+        }
+        let sc_st = Rc::clone(&steam_scale_state);
+        let ref_fn = Rc::clone(&refresh_steam_ui);
+        b.connect_clicked(move |_| {
+            sc_st.set(val);
+            ref_fn();
+        });
+        steam_tune_bar.append(&b);
+        steam_scale_handles.borrow_mut().push((val, b));
+    }
+    let op_lbl = Label::new(Some("  •  Superfície:"));
+    op_lbl.add_css_class("ts-store-status");
+    steam_tune_bar.append(&op_lbl);
+    for (val, txt) in [(70u32, "70% Vidro"), (86, "86% Equil."), (94, "94% Fosco"), (100, "100% Sólido")] {
+        let b = Button::with_label(txt);
+        b.add_css_class("ts-tab-btn");
+        if steam_opacity_state.get() == val {
+            b.add_css_class("ts-tab-active");
+        }
+        let op_st = Rc::clone(&steam_opacity_state);
+        let ref_fn = Rc::clone(&refresh_steam_ui);
+        b.connect_clicked(move |_| {
+            op_st.set(val);
+            ref_fn();
+        });
+        steam_tune_bar.append(&b);
+        steam_op_handles.borrow_mut().push((val, b));
+    }
+    steam_page.append(&steam_tune_bar);
+
+    {
+        let opt_st = Rc::clone(&steam_optin_state);
+        let b_opt = btn_steam_optin.clone();
+        let st_lbl = steam_status_lbl.clone();
+        btn_steam_optin.connect_clicked(move |_| {
+            let next = !opt_st.get();
+            let script = dotfiles_dir().join("scripts/soberano-steam-feature.sh");
+            let arg = if next { "enable" } else { "disable" };
+            let ok = std::process::Command::new("bash")
+                .arg(&script)
+                .arg(arg)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                opt_st.set(next);
+                b_opt.set_label(if next {
+                    "✓ No Menu: ON"
+                } else {
+                    "Ativar no Menu"
+                });
+                st_lbl.set_text(if next {
+                    "✓ Soberano Steam ativado no menu (.desktop + soberano-steam no PATH)."
+                } else {
+                    "• Soberano Steam removido do menu (salvo em features.conf — não perguntará novamente)."
+                });
+            } else {
+                st_lbl.set_text("✗ Falha ao atualizar ~/.config/soberano/features.conf");
+            }
+        });
+    }
+
+    {
+        let closer = Rc::clone(&close_window);
+        btn_open_steam.connect_clicked(move |_| {
+            closer();
+            spawn_steam_detached();
+        });
+    }
+
+    let steam_flow = FlowBox::new();
+    steam_flow.set_valign(gtk4::Align::Start);
+    steam_flow.set_max_children_per_line(2);
+    steam_flow.set_min_children_per_line(2);
+    steam_flow.set_homogeneous(true);
+    steam_flow.set_column_spacing(10);
+    steam_flow.set_row_spacing(10);
+    steam_flow.set_selection_mode(gtk4::SelectionMode::None);
+
+    let mut steam_cards: Vec<(String, gtk4::FlowBoxChild)> =
+        Vec::with_capacity(soberano_theme_style::STEAM_LAYOUTS.len());
+
+    for lm in soberano_theme_style::STEAM_LAYOUTS {
+        let is_selected = *steam_layout_state.borrow() == lm.slug;
+        let btn = Button::new();
+        btn.add_css_class("ts-preset-card");
+        if is_selected {
+            btn.add_css_class("ts-preset-active");
+        }
+        let col = GtkBox::new(Orientation::Vertical, 6);
+        let thumb_wrap = GtkBox::new(Orientation::Vertical, 0);
+        thumb_wrap.add_css_class("ts-thumb-wrap");
+        thumb_wrap.set_overflow(gtk4::Overflow::Hidden);
+        let canvas = gtk4::DrawingArea::new();
+        canvas.set_content_width(THUMB_W);
+        canvas.set_content_height(THUMB_H + 18);
+        canvas.set_hexpand(true);
+        let k_draw = lm.slug.to_string();
+        let m_draw = Rc::clone(&steam_material_state);
+        canvas.set_draw_func(move |_area, cr, w, h| {
+            let mat_key = m_draw.borrow().clone();
+            draw_steam_preview(cr, w as f64, h as f64, &k_draw, &mat_key, preview_palette);
+        });
+        steam_canvases.borrow_mut().push(canvas.clone());
+        thumb_wrap.append(&canvas);
+        col.append(&thumb_wrap);
+
+        let row1 = GtkBox::new(Orientation::Horizontal, 6);
+        let lbl = Label::new(Some(&format!("{}  {}", lm.icon, lm.title)));
+        lbl.add_css_class("ts-card-name");
+        lbl.set_halign(gtk4::Align::Start);
+        lbl.set_hexpand(true);
+        let active_badge = make_chip("ATIVO", true);
+        active_badge.set_visible(is_selected);
+        row1.append(&lbl);
+        row1.append(&active_badge);
+        col.append(&row1);
+
+        let desc = Label::new(Some(lm.summary));
+        desc.add_css_class("ts-card-sub");
+        desc.set_halign(gtk4::Align::Start);
+        desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        col.append(&desc);
+
+        let chips = GtkBox::new(Orientation::Horizontal, 4);
+        chips.append(&make_chip("0% CEF", true));
+        chips.append(&make_chip("100% Matugen", false));
+        chips.append(&make_chip("Hot-Reload", false));
+        col.append(&chips);
+
+        btn.set_child(Some(&col));
+        let k_click = lm.slug.to_string();
+        let l_st = Rc::clone(&steam_layout_state);
+        let ref_fn = Rc::clone(&refresh_steam_ui);
+        btn.connect_clicked(move |_| {
+            *l_st.borrow_mut() = k_click.clone();
+            ref_fn();
+        });
+        steam_card_handles
+            .borrow_mut()
+            .push((lm.slug.to_string(), btn.clone(), active_badge));
+
+        let child = gtk4::FlowBoxChild::new();
+        child.set_child(Some(&btn));
+        steam_flow.insert(&child, -1);
+        steam_cards.push((
+            format!("steam {} {} {}", lm.slug, lm.title, lm.summary).to_ascii_lowercase(),
+            child,
+        ));
+    }
+
+    let steam_scroll = ScrolledWindow::new();
+    steam_scroll.set_vexpand(true);
+    steam_scroll.set_hexpand(true);
+    steam_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    steam_scroll.set_child(Some(&steam_flow));
+    steam_page.append(&steam_scroll);
+    stack.add_named(&steam_page, Some("steam"));
+
     // --- Tab 3: GitHub Theme Store (Sob demanda, SHA-256 verificado) ---
     enum StoreMsg {
         Registry(Result<(StoreRegistry, bool), String>),
@@ -2689,13 +3066,14 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
 
     shell.append(&stack);
 
-    // Tab switching state (5 tabs: Temas / Barras / Menu / Bloqueio / Loja)
+    // Tab switching state (6 tabs: Temas / Barras / Menu / Bloqueio / Steam / Loja)
     let set_tab = {
         let st = stack.clone();
         let b1 = tab_themes.clone();
         let b2 = tab_presets.clone();
         let b_menu = tab_menu.clone();
         let b3 = tab_lock.clone();
+        let b_steam = tab_steam.clone();
         let b4 = tab_store.clone();
         let loaded_flag = Rc::clone(&store_loaded);
         let fetcher = Rc::clone(&trigger_store_fetch);
@@ -2704,6 +3082,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
             b2.remove_css_class("ts-tab-active");
             b_menu.remove_css_class("ts-tab-active");
             b3.remove_css_class("ts-tab-active");
+            b_steam.remove_css_class("ts-tab-active");
             b4.remove_css_class("ts-tab-active");
             match tab {
                 PickerTab::Themes => {
@@ -2721,6 +3100,10 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 PickerTab::Lock => {
                     st.set_visible_child_name("lock");
                     b3.add_css_class("ts-tab-active");
+                }
+                PickerTab::Steam => {
+                    st.set_visible_child_name("steam");
+                    b_steam.add_css_class("ts-tab-active");
                 }
                 PickerTab::Store => {
                     st.set_visible_child_name("store");
@@ -2751,6 +3134,10 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     }
     {
         let f = Rc::clone(&set_tab);
+        tab_steam.connect_clicked(move |_| f(PickerTab::Steam));
+    }
+    {
+        let f = Rc::clone(&set_tab);
         tab_store.connect_clicked(move |_| f(PickerTab::Store));
     }
     {
@@ -2764,6 +3151,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let pc = Rc::new(preset_cards);
         let mc = Rc::new(menu_cards);
         let lc = Rc::new(lock_cards);
+        let stc = Rc::new(steam_cards);
         let sc = Rc::clone(&store_cards_rc);
         search.connect_search_changed(move |entry| {
             let q = entry.text().trim().to_ascii_lowercase();
@@ -2777,6 +3165,9 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 child.set_visible(q.is_empty() || hay.contains(&q));
             }
             for (hay, child) in lc.iter() {
+                child.set_visible(q.is_empty() || hay.contains(&q));
+            }
+            for (hay, child) in stc.iter() {
                 child.set_visible(q.is_empty() || hay.contains(&q));
             }
             for (hay, child) in sc.borrow().iter() {
