@@ -1996,3 +1996,201 @@ enabled = true
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pinned_usb_target_survives_numeric_suffix_renumbering() {
+    let scene = r#"
+id = "usb_renum"
+name = "USB Renum"
+[[channels]]
+id = "mix"
+name = "Principal"
+target = "alsa_output.usb-Jieli_Captain_400-00.analog-stereo.99"
+volume = 1.0
+mute = false
+"#;
+    let h = setup_full(
+        |paths| {
+            fs::write(paths.scenes_dir.join("usb_renum.toml"), scene).unwrap();
+        },
+        |fake| {
+            // Replugged USB headset arrives without the old `.99` suffix.
+            fake.add_physical_sink(
+                "alsa_output.usb-Jieli_Captain_400-00.analog-stereo",
+                "Captain 400 USB",
+                900,
+            );
+        },
+    )
+    .await;
+    ok(&h.socket, "scene.load", json!({"id": "usb_renum"})).await;
+    let list = wait_for(&h.socket, "channel.list", json!({}), |v| {
+        channel(v, "mix")
+            .map(|c| c["routed"] == json!(true))
+            .unwrap_or(false)
+    })
+    .await;
+    let mix = channel(&list, "mix").unwrap();
+    assert_eq!(
+        mix["resolved_target"],
+        json!("alsa_output.usb-Jieli_Captain_400-00.analog-stereo")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multi_stream_app_assign_and_unassign_moves_all_sibling_streams() {
+    let h = setup().await;
+    let _ = wait_for(&h.socket, "channel.list", json!({}), |v| {
+        channel(v, "mix")
+            .map(|c| c["routed"] == json!(true))
+            .unwrap_or(false)
+    })
+    .await;
+    let s1 = h.fake.push_output_stream("Smite 2", None);
+    let s2 = h.fake.push_output_stream("Smite 2", None);
+
+    let assigned = ok(
+        &h.socket,
+        "app.assign",
+        json!({"stream_id": s1, "channel": "mix"}),
+    )
+    .await;
+    assert_eq!(assigned["channel_routed"], json!(true));
+    let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| {
+                a.iter().any(|s| s["id"] == json!(s1) && s["channel"] == "mix")
+                    && a.iter().any(|s| s["id"] == json!(s2) && s["channel"] == "mix")
+            })
+            .unwrap_or(false)
+    })
+    .await;
+
+    // Unassigning via stream_id moves BOTH sibling streams off the virtual channel and
+    // clears their metadata targets cleanly.
+    ok(&h.socket, "app.unassign", json!({"stream_id": s1})).await;
+    let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .any(|s| s["id"] == json!(s1) && s["channel"].is_null())
+                    && a.iter()
+                        .any(|s| s["id"] == json!(s2) && s["channel"].is_null())
+            })
+            .unwrap_or(false)
+    })
+    .await;
+    let snap = h.fake.snapshot().await.unwrap();
+    assert!(!snap.metadata_targets.contains_key(&s1));
+    assert!(!snap.metadata_targets.contains_key(&s2));
+    assert!(!snap.metadata_object_targets.contains_key(&s1));
+    assert!(!snap.metadata_object_targets.contains_key(&s2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn channel_remove_rescues_streams_and_clears_overrides_and_metadata() {
+    let h = setup().await;
+    ok(
+        &h.socket,
+        "channel.create",
+        json!({"id": "jogos", "name": "Jogos"}),
+    )
+    .await;
+    let _ = wait_for(&h.socket, "channel.list", json!({}), |v| {
+        channel(v, "jogos")
+            .map(|c| c["routed"] == json!(true))
+            .unwrap_or(false)
+    })
+    .await;
+    let game = h.fake.push_output_stream("Game", Some("wine64-preloader"));
+    ok(
+        &h.socket,
+        "app.override",
+        json!({"stream_id": game, "channel": "jogos"}),
+    )
+    .await;
+    let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| a.iter().any(|s| s["id"] == json!(game) && s["channel"] == "jogos"))
+            .unwrap_or(false)
+    })
+    .await;
+
+    ok(&h.socket, "channel.remove", json!({"id": "jogos"})).await;
+    let status = ok(&h.socket, "status.get", json!({})).await;
+    assert_eq!(status["overrides"].as_object().unwrap().len(), 0);
+    let snap = h.fake.snapshot().await.unwrap();
+    assert!(!snap.metadata_targets.contains_key(&game));
+    assert!(!snap.metadata_object_targets.contains_key(&game));
+    assert!(snap
+        .links
+        .iter()
+        .filter(|l| l.output_node == game)
+        .all(|l| l.input_node == 50));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_rescues_streams_and_clears_all_virtual_metadata() {
+    let h = setup().await;
+    let _ = wait_for(&h.socket, "channel.list", json!({}), |v| {
+        channel(v, "mix")
+            .map(|c| c["routed"] == json!(true))
+            .unwrap_or(false)
+    })
+    .await;
+    let game = h.fake.push_output_stream("Discord", Some("discord"));
+    ok(
+        &h.socket,
+        "app.assign",
+        json!({"stream_id": game, "channel": "mix"}),
+    )
+    .await;
+    let _ = wait_for(&h.socket, "streams.list", json!({}), |v| {
+        v["streams"]
+            .as_array()
+            .map(|a| a.iter().any(|s| s["id"] == json!(game) && s["channel"] == "mix"))
+            .unwrap_or(false)
+    })
+    .await;
+
+    // Trigger clean shutdown and assert WirePlumber target metadata was wiped before exit.
+    let _ = h.shutdown.send(true);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let snap = h.fake.snapshot().await.unwrap();
+    assert!(!snap.metadata_targets.contains_key(&game));
+    assert!(!snap.metadata_object_targets.contains_key(&game));
+    assert!(snap.nodes.iter().all(|n| !n.is_channel() && !n.is_mic()));
+    let _ = &h.coord_handle;
+    let _ = &h.ipc_handle;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn autosave_scene_persists_channel_and_rule_edits_to_disk() {
+    let h = setup_full(
+        |paths| {
+            fs::write(
+                &paths.config_file,
+                "[general]\nautosave_scene = true\n",
+            )
+            .unwrap();
+        },
+        |_| {},
+    )
+    .await;
+    ok(
+        &h.socket,
+        "channel.create",
+        json!({"id": "voz", "name": "Voz"}),
+    )
+    .await;
+    let status = ok(&h.socket, "status.get", json!({})).await;
+    assert_eq!(status["scene_dirty"], json!(false));
+    let saved_toml = fs::read_to_string(h.paths.scenes_dir.join("default.toml")).unwrap();
+    assert!(
+        saved_toml.contains("id = \"voz\""),
+        "autosave_scene=true must persist created channel to default.toml: {saved_toml}"
+    );
+}

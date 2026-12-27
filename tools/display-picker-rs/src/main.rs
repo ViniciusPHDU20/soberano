@@ -338,18 +338,23 @@ fn setup_css(colors: &SystemColors) -> gtk4::CssProvider {
         );
     }
     let provider = gtk4::CssProvider::new();
-    let st = soberano_theme_style::ThemeUiStyle::active();
     let accent = &colors.accent;
     let window_bg = &colors.window_bg;
     let card_bg = &colors.card_bg;
     let window_fg = &colors.window_fg;
 
+    let (st, texture) = soberano_theme_style::ThemeUiStyle::resolve_for_app_with_tokens(
+        "displays",
+        ".modal-card",
+        ".mode-card",
+        accent,
+        window_fg,
+    );
     let bg_rgba = hex_to_rgba(window_bg, st.shell_bg_alpha);
     let card_bg_rgba = hex_to_rgba(card_bg, 0.70);
     let card_hover_bg = hex_to_rgba(card_bg, 0.95);
     let accent_border = st.shell_border_css(accent, window_fg);
     let accent_glow = hex_to_rgba(accent, 0.25);
-    let texture = st.texture_css_with_tokens(".modal-card", ".mode-card", accent, window_fg);
     let entry_sb = st.entry_and_scrollbar_css(accent, window_fg);
     let shell_bw = st.shell_bw;
     let shell_radius = st.shell_radius;
@@ -652,6 +657,7 @@ fn watch_theme_changes(
                 soberano_theme_style::ACTIVE_EXT_SLUG_FILE,
                 soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE,
                 soberano_theme_style::MATUGEN_LIGHT_FILE,
+                soberano_theme_style::APP_THEMES_FILE,
             ],
         ),
     ];
@@ -712,11 +718,24 @@ fn build_ui(app: &Application) {
     }
     let states = Rc::new(RefCell::new(initial_states));
 
+    let disp_layout = soberano_theme_style::read_tool_layout("displays");
+    let is_split = matches!(disp_layout.as_str(), "split" | "split-right");
+    let (win_w, win_h, card_w, card_h, mode_cols) = match disp_layout.as_str() {
+        "split" | "split-right" => (1140, 700, 1120, 670, 3u32),
+        "wide" => (1180, 730, 1160, 700, 5u32),
+        "ultra" => (1360, 750, 1340, 720, 6u32),
+        "compact" => (640, 700, 620, 670, 2u32),
+        "list" => (760, 740, 740, 710, 1u32),
+        "dock-right" | "dock-left" => (520, 880, 500, 850, 2u32),
+        "focused" => (960, 730, 940, 700, 3u32),
+        _ => (900, 730, 880, 700, 4u32),
+    };
+
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Soberano Display Manager")
-        .default_width(900)
-        .default_height(730)
+        .default_width(win_w)
+        .default_height(win_h)
         .resizable(false)
         .decorated(false)
         .build();
@@ -728,8 +747,8 @@ fn build_ui(app: &Application) {
 
     let card = GtkBox::new(Orientation::Vertical, 8);
     card.add_css_class("modal-card");
-    card.set_width_request(880);
-    card.set_height_request(700);
+    card.set_width_request(card_w);
+    card.set_height_request(card_h);
     window.set_child(Some(&card));
 
     // Header
@@ -768,12 +787,14 @@ fn build_ui(app: &Application) {
 
     // Monitor Selector Chips (Tabs)
     let mon_chips_box = GtkBox::new(Orientation::Horizontal, 8);
-    card.append(&mon_chips_box);
 
     // Quick Status Bar for Current Monitor (Status Toggle + VRR)
     let status_row = GtkBox::new(Orientation::Horizontal, 10);
     status_row.set_margin_top(4);
-    card.append(&status_row);
+    if !is_split && disp_layout != "focused" {
+        card.append(&mon_chips_box);
+        card.append(&status_row);
+    }
 
     // Dynamic containers
     let modes_container = GtkBox::new(Orientation::Vertical, 0);
@@ -916,7 +937,8 @@ fn build_ui(app: &Application) {
 
             let flow = FlowBox::new();
             flow.set_valign(gtk4::Align::Start);
-            flow.set_max_children_per_line(4);
+            flow.set_max_children_per_line(mode_cols);
+            flow.set_min_children_per_line(mode_cols.min(2));
             flow.set_selection_mode(gtk4::SelectionMode::None);
             flow.set_row_spacing(5);
             flow.set_column_spacing(5);
@@ -1154,40 +1176,118 @@ fn build_ui(app: &Application) {
     let lbl_modes = Label::new(Some("Taxa de Atualização e Resoluções"));
     lbl_modes.add_css_class("section-label");
     lbl_modes.set_halign(gtk4::Align::Start);
-    card.append(&lbl_modes);
-    card.append(&modes_container);
 
     // Orientation / Rotation Row
-    let rot_row = GtkBox::new(Orientation::Horizontal, 8);
+    let rot_row = GtkBox::new(
+        if is_split || disp_layout == "focused" {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        },
+        6,
+    );
     let lbl_rot = Label::new(Some("Orientação:"));
     lbl_rot.add_css_class("section-label");
+    lbl_rot.set_halign(gtk4::Align::Start);
     lbl_rot.set_margin_top(0);
     lbl_rot.set_margin_bottom(0);
     rot_row.append(&lbl_rot);
     rot_row.append(&rotation_btn_box);
-    card.append(&rot_row);
 
     // Position Section (if multiple displays)
-    if monitors.len() > 1 {
-        let pos_box = GtkBox::new(Orientation::Horizontal, 8);
+    let pos_box_opt = if monitors.len() > 1 {
+        let pos_box = GtkBox::new(
+            if is_split || disp_layout == "focused" {
+                Orientation::Vertical
+            } else {
+                Orientation::Horizontal
+            },
+            6,
+        );
         let lbl_pos = Label::new(Some("Posição:"));
         lbl_pos.add_css_class("section-label");
+        lbl_pos.set_halign(gtk4::Align::Start);
         lbl_pos.set_margin_top(0);
         lbl_pos.set_margin_bottom(0);
         pos_box.append(&lbl_pos);
         pos_box.append(&pos_btn_box);
-        card.append(&pos_box);
-    }
+        Some(pos_box)
+    } else {
+        None
+    };
 
     // Scale Section
-    let scale_box = GtkBox::new(Orientation::Horizontal, 8);
+    let scale_box = GtkBox::new(
+        if is_split || disp_layout == "focused" {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        },
+        6,
+    );
     let lbl_scale = Label::new(Some("Escala:"));
     lbl_scale.add_css_class("section-label");
+    lbl_scale.set_halign(gtk4::Align::Start);
     lbl_scale.set_margin_top(0);
     lbl_scale.set_margin_bottom(0);
     scale_box.append(&lbl_scale);
     scale_box.append(&scale_btn_box);
-    card.append(&scale_box);
+
+    if is_split {
+        let split_body = GtkBox::new(Orientation::Horizontal, 16);
+        split_body.set_vexpand(true);
+        let ctrl_panel = GtkBox::new(Orientation::Vertical, 10);
+        ctrl_panel.set_width_request(360);
+        mon_chips_box.set_orientation(Orientation::Vertical);
+        status_row.set_orientation(Orientation::Vertical);
+        ctrl_panel.append(&mon_chips_box);
+        ctrl_panel.append(&status_row);
+        ctrl_panel.append(&rot_row);
+        if let Some(pb) = pos_box_opt {
+            ctrl_panel.append(&pb);
+        }
+        ctrl_panel.append(&scale_box);
+
+        let modes_panel = GtkBox::new(Orientation::Vertical, 6);
+        modes_panel.set_hexpand(true);
+        modes_panel.set_vexpand(true);
+        modes_panel.append(&lbl_modes);
+        modes_panel.append(&modes_container);
+
+        if disp_layout == "split-right" {
+            split_body.append(&modes_panel);
+            split_body.append(&ctrl_panel);
+        } else {
+            split_body.append(&ctrl_panel);
+            split_body.append(&modes_panel);
+        }
+        card.append(&split_body);
+    } else if disp_layout == "focused" {
+        let top_desk = GtkBox::new(Orientation::Horizontal, 16);
+        top_desk.set_homogeneous(true);
+        let c1 = GtkBox::new(Orientation::Vertical, 8);
+        c1.append(&mon_chips_box);
+        c1.append(&status_row);
+        let c2 = GtkBox::new(Orientation::Vertical, 8);
+        c2.append(&rot_row);
+        if let Some(pb) = pos_box_opt {
+            c2.append(&pb);
+        }
+        c2.append(&scale_box);
+        top_desk.append(&c1);
+        top_desk.append(&c2);
+        card.append(&top_desk);
+        card.append(&lbl_modes);
+        card.append(&modes_container);
+    } else {
+        card.append(&lbl_modes);
+        card.append(&modes_container);
+        card.append(&rot_row);
+        if let Some(pb) = pos_box_opt {
+            card.append(&pb);
+        }
+        card.append(&scale_box);
+    }
 
     // Footer Action Buttons
     let footer = GtkBox::new(Orientation::Horizontal, 10);

@@ -40,6 +40,79 @@ const GAP: i32 = 10;
 const PADDING: i32 = 14;
 const PANEL_TOP: i32 = 110;
 
+#[derive(Clone, Copy)]
+struct OverviewLayoutSpec {
+    cols: i64,
+    rows: i64,
+    scale: f64,
+    top_margin: i32,
+}
+
+fn overview_layout_spec() -> OverviewLayoutSpec {
+    match soberano_theme_style::read_tool_layout("overview").as_str() {
+        "strip" => OverviewLayoutSpec {
+            cols: 5,
+            rows: 1,
+            scale: 0.17,
+            top_margin: 260,
+        },
+        "focus" => OverviewLayoutSpec {
+            cols: 3,
+            rows: 2,
+            scale: 0.22,
+            top_margin: 76,
+        },
+        "dock-top" => OverviewLayoutSpec {
+            cols: 6,
+            rows: 1,
+            scale: 0.145,
+            top_margin: 50,
+        },
+        "dock-bottom" => OverviewLayoutSpec {
+            cols: 6,
+            rows: 1,
+            scale: 0.145,
+            top_margin: 760,
+        },
+        "cinema" => OverviewLayoutSpec {
+            cols: 4,
+            rows: 2,
+            scale: 0.195,
+            top_margin: 86,
+        },
+        "quad" => OverviewLayoutSpec {
+            cols: 2,
+            rows: 2,
+            scale: 0.28,
+            top_margin: 64,
+        },
+        "tower" => OverviewLayoutSpec {
+            cols: 2,
+            rows: 5,
+            scale: 0.115,
+            top_margin: 54,
+        },
+        "panorama" => OverviewLayoutSpec {
+            cols: 8,
+            rows: 1,
+            scale: 0.11,
+            top_margin: 310,
+        },
+        "compact" => OverviewLayoutSpec {
+            cols: 5,
+            rows: 2,
+            scale: 0.125,
+            top_margin: 190,
+        },
+        _ => OverviewLayoutSpec {
+            cols: COLUMNS,
+            rows: ROWS,
+            scale: SCALE,
+            top_margin: PANEL_TOP,
+        },
+    }
+}
+
 fn socket_path() -> PathBuf {
     let runtime = env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".to_string());
     PathBuf::from(runtime).join("soberano-overview-rs.sock")
@@ -181,15 +254,15 @@ fn mix(first: &str, second: &str, p: f64) -> String {
 }
 
 fn stylesheet(palette: &Palette) -> String {
-    let st = soberano_theme_style::ThemeUiStyle::active();
-    let panel_bg = rgba(&palette.background, st.shell_bg_alpha as f64);
-    let panel_border = st.shell_border_css(&palette.primary, &palette.on_surface_variant);
-    let texture = st.texture_css_with_tokens(
+    let (st, texture) = soberano_theme_style::ThemeUiStyle::resolve_for_app_with_tokens(
+        "overview",
         ".panel",
         ".tile",
         &palette.primary,
         &palette.on_surface_variant,
     );
+    let panel_bg = rgba(&palette.background, st.shell_bg_alpha as f64);
+    let panel_border = st.shell_border_css(&palette.primary, &palette.on_surface_variant);
     let tooltip_r = st.pill_radius.min(12);
     let (bg_r, bg_g, bg_b) = rgb(&palette.background);
     let is_light = (0.299 * bg_r as f64 + 0.587 * bg_g as f64 + 0.114 * bg_b as f64) / 255.0 > 0.45;
@@ -413,6 +486,7 @@ impl Universe {
 
 struct Panel {
     window: ApplicationWindow,
+    panel_box: GtkBox,
     fixed: Fixed,
     monitor: MonitorData,
     active: i64,
@@ -488,26 +562,30 @@ impl AppState {
                 else {
                     continue;
                 };
+                let spec = overview_layout_spec();
+                panel.panel_box.set_margin_top(spec.top_margin);
                 panel.monitor = monitor.clone();
-                panel.group = (monitor.active.max(1) - 1) / (COLUMNS * ROWS);
+                panel.group = (monitor.active.max(1) - 1) / (spec.cols * spec.rows);
                 panel.active = monitor.active;
                 panel.tile_w =
-                    (((monitor.width - monitor.reserved[0] - monitor.reserved[2]) * SCALE) as i32)
-                        .max(1);
+                    (((monitor.width - monitor.reserved[0] - monitor.reserved[2]) * spec.scale)
+                        as i32)
+                    .max(1);
                 panel.tile_h =
-                    (((monitor.height - monitor.reserved[1] - monitor.reserved[3]) * SCALE) as i32)
-                        .max(1);
+                    (((monitor.height - monitor.reserved[1] - monitor.reserved[3]) * spec.scale)
+                        as i32)
+                    .max(1);
 
-                self.rebuild(panel, &snapshot);
+                self.rebuild(panel, &snapshot, spec);
 
                 for window in snapshot.windows.iter() {
-                    let index = window.workspace - panel.group * COLUMNS * ROWS - 1;
-                    if !(0..COLUMNS * ROWS).contains(&index) {
+                    let index = window.workspace - panel.group * spec.cols * spec.rows - 1;
+                    if !(0..spec.cols * spec.rows).contains(&index) {
                         continue;
                     }
                     if seen.insert(window.address.clone(), ()).is_none() {
                         let (width, height) =
-                            preview_size(window, panel.tile_w, panel.tile_h);
+                            preview_size(window, panel.tile_w, panel.tile_h, spec.scale);
                         targets.push(Target {
                             address: window.address.clone(),
                             stable_id: window.stable_id.clone(),
@@ -598,21 +676,21 @@ impl AppState {
         let _ = self.capture_tx.send(job);
     }
 
-    fn rebuild(&self, panel: &mut Panel, snapshot: &Snapshot) {
+    fn rebuild(&self, panel: &mut Panel, snapshot: &Snapshot, spec: OverviewLayoutSpec) {
         while let Some(child) = panel.fixed.first_child() {
             panel.fixed.remove(&child);
         }
         panel.numbers.clear();
         panel.outline = None;
 
-        let tile_count = COLUMNS * ROWS;
-        let grid_width = COLUMNS as i32 * panel.tile_w + (COLUMNS as i32 - 1) * GAP;
-        let grid_height = ROWS as i32 * panel.tile_h + (ROWS as i32 - 1) * GAP;
+        let tile_count = spec.cols * spec.rows;
+        let grid_width = spec.cols as i32 * panel.tile_w + (spec.cols as i32 - 1) * GAP;
+        let grid_height = spec.rows as i32 * panel.tile_h + (spec.rows as i32 - 1) * GAP;
         panel.fixed.set_size_request(grid_width, grid_height);
 
         for index in 0..tile_count {
-            let column = index % COLUMNS;
-            let row = index / COLUMNS;
+            let column = index % spec.cols;
+            let row = index / spec.cols;
             let workspace = panel.group * tile_count + index + 1;
             let tile = GtkBox::new(Orientation::Vertical, 0);
             tile.add_css_class("tile");
@@ -666,15 +744,15 @@ impl AppState {
             if !(0..tile_count).contains(&index) {
                 continue;
             }
-            let column = index % COLUMNS;
-            let row = index / COLUMNS;
+            let column = index % spec.cols;
+            let row = index / spec.cols;
             let tile_x = column as i32 * (panel.tile_w + GAP);
             let tile_y = row as i32 * (panel.tile_h + GAP);
 
-            let (width, height) = preview_size(window, panel.tile_w, panel.tile_h);
-            let offset_x = ((window.x - panel.monitor.x - panel.monitor.reserved[0]) * SCALE)
+            let (width, height) = preview_size(window, panel.tile_w, panel.tile_h, spec.scale);
+            let offset_x = ((window.x - panel.monitor.x - panel.monitor.reserved[0]) * spec.scale)
                 .round() as i32;
-            let offset_y = ((window.y - panel.monitor.y - panel.monitor.reserved[1]) * SCALE)
+            let offset_y = ((window.y - panel.monitor.y - panel.monitor.reserved[1]) * spec.scale)
                 .round() as i32;
             let x = (tile_x + offset_x).clamp(tile_x, tile_x + panel.tile_w - width);
             let y = (tile_y + offset_y).clamp(tile_y, tile_y + panel.tile_h - height);
@@ -718,16 +796,16 @@ impl AppState {
             outline.set_can_target(false);
             panel.fixed.put(
                 &outline,
-                ((active_index % COLUMNS) as i32 * (panel.tile_w + GAP)) as f64,
-                ((active_index / COLUMNS) as i32 * (panel.tile_h + GAP)) as f64,
+                ((active_index % spec.cols) as i32 * (panel.tile_w + GAP)) as f64,
+                ((active_index / spec.cols) as i32 * (panel.tile_h + GAP)) as f64,
             );
             panel.outline = Some(outline);
         }
 
-        self.install_keys(panel);
+        self.install_keys(panel, spec);
     }
 
-    fn install_keys(&self, panel: &mut Panel) {
+    fn install_keys(&self, panel: &mut Panel, spec: OverviewLayoutSpec) {
         if let Some(keys) = panel.keys.take() {
             panel.window.remove_controller(&keys);
         }
@@ -740,7 +818,7 @@ impl AppState {
         let group = panel.group;
         let tile_w = panel.tile_w;
         let tile_h = panel.tile_h;
-        let tile_count = COLUMNS * ROWS;
+        let tile_count = spec.cols * spec.rows;
         let active = Rc::new(Cell::new(panel.active));
 
         keys.connect_key_pressed(move |_, key, _, _| {
@@ -764,11 +842,11 @@ impl AppState {
                             if next > max { min } else { next }
                         }
                         Key::Up => {
-                            let next = current - COLUMNS;
+                            let next = current - spec.cols;
                             if next < min { next + tile_count } else { next }
                         }
                         _ => {
-                            let next = current + COLUMNS;
+                            let next = current + spec.cols;
                             if next > max { next - tile_count } else { next }
                         }
                     };
@@ -786,8 +864,8 @@ impl AppState {
                     if let Some(outline) = outline.as_ref() {
                         fixed.move_(
                             outline,
-                            ((index % COLUMNS) as i32 * (tile_w + GAP)) as f64,
-                            ((index / COLUMNS) as i32 * (tile_h + GAP)) as f64,
+                            ((index % spec.cols) as i32 * (tile_w + GAP)) as f64,
+                            ((index / spec.cols) as i32 * (tile_h + GAP)) as f64,
                         );
                     }
                     glib::Propagation::Stop
@@ -811,9 +889,9 @@ struct Target {
     height: i32,
 }
 
-fn preview_size(window: &WindowData, tile_w: i32, tile_h: i32) -> (i32, i32) {
-    let width = ((window.width * SCALE).round() as i32).clamp(1, tile_w);
-    let height = ((window.height * SCALE).round() as i32).clamp(1, tile_h);
+fn preview_size(window: &WindowData, tile_w: i32, tile_h: i32, scale: f64) -> (i32, i32) {
+    let width = ((window.width * scale).round() as i32).clamp(1, tile_w);
+    let height = ((window.height * scale).round() as i32).clamp(1, tile_h);
     (width, height)
 }
 
@@ -929,7 +1007,7 @@ fn attach_gestures(
 ) {
     let address = window.address.clone();
     let workspace = window.workspace;
-    let (width, height) = preview_size(window, tile_w, tile_h);
+    let (width, height) = preview_size(window, tile_w, tile_h, overview_layout_spec().scale);
     let origin = (origin_x as f64, origin_y as f64);
 
     // Um único gesto manual: press guarda o ponto agarrado, motion desloca,
@@ -1018,8 +1096,9 @@ fn attach_gestures(
                     return;
                 }
 
-                let grid_w = COLUMNS as i32 * (tile_w + GAP) - GAP;
-                let grid_h = ROWS as i32 * (tile_h + GAP) - GAP;
+                let spec = overview_layout_spec();
+                let grid_w = spec.cols as i32 * (tile_w + GAP) - GAP;
+                let grid_h = spec.rows as i32 * (tile_h + GAP) - GAP;
                 let inside = pointer_x >= 0.0
                     && pointer_y >= 0.0
                     && pointer_x < grid_w as f64
@@ -1031,9 +1110,9 @@ fn attach_gestures(
                 }
 
                 let column =
-                    (pointer_x as i32 / (tile_w + GAP)).clamp(0, COLUMNS as i32 - 1);
-                let row = (pointer_y as i32 / (tile_h + GAP)).clamp(0, ROWS as i32 - 1);
-                let target = group * COLUMNS * ROWS + row as i64 * COLUMNS + column as i64 + 1;
+                    (pointer_x as i32 / (tile_w + GAP)).clamp(0, spec.cols as i32 - 1);
+                let row = (pointer_y as i32 / (tile_h + GAP)).clamp(0, spec.rows as i32 - 1);
+                let target = group * spec.cols * spec.rows + row as i64 * spec.cols + column as i64 + 1;
 
                 if target == workspace {
                     fixed_release.move_(&preview_release, start_x, start_y);
@@ -1125,7 +1204,7 @@ fn capture_worker(jobs: mpsc::Receiver<CaptureJob>) {
     }
 }
 
-fn build_ui(app: &Application) {
+fn build_ui(app: &Application, open_immediately: bool) {
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(
             !soberano_theme_style::is_light_theme_active(),
@@ -1193,6 +1272,7 @@ fn build_ui(app: &Application) {
             windows.push(window.clone());
             panels.push(Panel {
                 window,
+                panel_box,
                 fixed,
                 monitor: MonitorData {
                     name,
@@ -1266,6 +1346,13 @@ fn build_ui(app: &Application) {
 
     listen_for_toggle();
 
+    if open_immediately {
+        let st_open = state.clone();
+        glib::idle_add_local_once(move || {
+            st_open.toggle();
+        });
+    }
+
     // Daemon ocioso custa ~79 MB. Depois de SOBERANO_OVERVIEW_IDLE segundos
     // fechado (padrão 120, 0 desliga), encerra; o launcher sobe de novo no
     // próximo Super + A, com partida fria de poucos milissegundos.
@@ -1321,11 +1408,14 @@ fn main() {
              Uso:\n\
                soberano-overview-rs                 Daemon do overview (Super + A)\n\
                soberano-overview-rs --toggle        Alterna visibilidade do overview\n\
+               soberano-overview-rs --open          Abre o overview (sobe o daemon se preciso)\n\
                soberano-overview-rs --switcher      Abre switcher Alt+Tab visual (MRU)\n\
                soberano-overview-rs --switcher-prev Abre switcher Alt+Tab reverso"
         );
         return;
     }
+
+    let open_mode = args.iter().any(|argument| argument == "--open");
 
     if args.iter().any(|argument| argument == "--toggle") {
         match UnixStream::connect(socket_path()) {
@@ -1337,8 +1427,11 @@ fn main() {
         return;
     }
 
-    // Daemon já vivo: não rouba o socket nem duplica a UI.
-    if UnixStream::connect(socket_path()).is_ok() {
+    // Daemon já vivo: se --open, alterna a UI imediatamente; caso contrário não duplica.
+    if let Ok(mut stream) = UnixStream::connect(socket_path()) {
+        if open_mode {
+            let _ = stream.write_all(b"toggle");
+        }
         return;
     }
 
@@ -1346,6 +1439,6 @@ fn main() {
         .application_id(APP_ID)
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(build_ui);
+    app.connect_activate(move |app| build_ui(app, open_mode));
     app.run_with_args(&["soberano-overview-rs"]);
 }

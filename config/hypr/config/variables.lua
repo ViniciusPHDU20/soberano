@@ -3,7 +3,7 @@
 local _scripts = (os.getenv("HOME") or "") .. "/dotfiles/scripts"
 
 TERMINAL     = "kitty"
-FILE_MANAGER = "nemo"
+FILE_MANAGER = _scripts .. "/soberano-files-rs"
 BROWSER      = "firefox"
 EDITOR       = "gnome-text-editor --new-window"
 CALCULATOR   = _scripts .. "/soberano-launcher-rs --calc"

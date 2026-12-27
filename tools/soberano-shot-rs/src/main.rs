@@ -746,7 +746,19 @@ fn open_editor_window(app: &Application, frame: Rc<CapturedFrame>) {
         .build();
     win.add_css_class("shot-editor");
 
-    let root = GtkBox::new(Orientation::Vertical, 8);
+    let shot_layout = soberano_theme_style::read_tool_layout("shot");
+    let is_rail = matches!(shot_layout.as_str(), "rail" | "rail-right");
+    let is_dual_studio = matches!(shot_layout.as_str(), "studio-split" | "flipped-studio");
+    let is_pill = matches!(shot_layout.as_str(), "compact" | "bottom-pill" | "minimal");
+
+    let root = GtkBox::new(
+        if is_rail || is_dual_studio {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        },
+        if is_pill { 6 } else { 8 },
+    );
     root.add_css_class("shot-shell");
     root.set_margin_top(8);
     root.set_margin_bottom(8);
@@ -763,9 +775,33 @@ fn open_editor_window(app: &Application, frame: Rc<CapturedFrame>) {
     let live_preview: Rc<RefCell<Option<Annotation>>> = Rc::new(RefCell::new(None));
     let step_counter = Rc::new(Cell::new(1u32));
 
-    // Toolbar
-    let toolbar = GtkBox::new(Orientation::Horizontal, 4);
+    // Primary Toolbar (or Left/Right Tools Rail in rail / dual-studio modes)
+    let toolbar = GtkBox::new(
+        if is_rail || is_dual_studio {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        },
+        if is_pill {
+            2
+        } else if shot_layout == "wide-dock" {
+            8
+        } else {
+            4
+        },
+    );
     toolbar.add_css_class("shot-toolbar");
+    if is_pill {
+        toolbar.set_halign(Align::Center);
+    } else if is_rail || is_dual_studio {
+        toolbar.set_width_request(132);
+        toolbar.set_valign(Align::Fill);
+    }
+
+    // Secondary Actions/Colors Bar (used in studio-split & flipped-studio dual-bar modes!)
+    let action_bar = GtkBox::new(Orientation::Horizontal, 6);
+    action_bar.add_css_class("shot-toolbar");
+    let actions_target: &GtkBox = if is_dual_studio { &action_bar } else { &toolbar };
 
     let tool_defs = [
         (Tool::Arrow, "↗ Seta"),
@@ -793,11 +829,22 @@ fn open_editor_window(app: &Application, frame: Rc<CapturedFrame>) {
     text_entry.set_placeholder_text(Some("Texto da etiqueta (clique no canvas)..."));
     text_entry.set_width_chars(22);
     text_entry.set_visible(false);
-    toolbar.append(&text_entry);
+    actions_target.append(&text_entry);
 
-    let spacer = GtkBox::new(Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    toolbar.append(&spacer);
+    let spacer = GtkBox::new(
+        if is_rail && !is_dual_studio {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        },
+        0,
+    );
+    if is_rail && !is_dual_studio {
+        spacer.set_vexpand(true);
+    } else if !is_pill {
+        spacer.set_hexpand(true);
+    }
+    actions_target.append(&spacer);
 
     // Palette buttons
     let palette = [
@@ -825,7 +872,7 @@ fn open_editor_window(app: &Application, frame: Rc<CapturedFrame>) {
         b.connect_clicked(move |_| {
             active_color.set(col);
         });
-        toolbar.append(&b);
+        actions_target.append(&b);
     }
 
     // Width toggle S/M/L
@@ -848,7 +895,7 @@ fn open_editor_window(app: &Application, frame: Rc<CapturedFrame>) {
             btn_ref.set_label(lbl);
         });
     }
-    toolbar.append(&btn_size);
+    actions_target.append(&btn_size);
 
     let btn_undo = Button::with_label("↶");
     btn_undo.add_css_class("shot-tool");
@@ -864,16 +911,14 @@ fn open_editor_window(app: &Application, frame: Rc<CapturedFrame>) {
     btn_copy.add_css_class("shot-primary");
 
     for b in [&btn_undo, &btn_redo, &btn_pin, &btn_save, &btn_copy] {
-        toolbar.append(b);
+        actions_target.append(b);
     }
-    root.append(&toolbar);
 
     // Canvas
     let canvas_area = DrawingArea::new();
     canvas_area.set_hexpand(true);
     canvas_area.set_vexpand(true);
     canvas_area.set_cursor_from_name(Some("crosshair"));
-    root.append(&canvas_area);
 
     // Status bar
     let status_lbl = Label::new(Some(&format!(
@@ -882,7 +927,61 @@ fn open_editor_window(app: &Application, frame: Rc<CapturedFrame>) {
     )));
     status_lbl.add_css_class("shot-status");
     status_lbl.set_halign(Align::Start);
-    root.append(&status_lbl);
+
+    if shot_layout == "minimal" {
+        status_lbl.set_visible(false);
+    }
+
+    match shot_layout.as_str() {
+        "bottom" | "bottom-pill" => {
+            root.append(&canvas_area);
+            root.append(&toolbar);
+            root.append(&status_lbl);
+        }
+        "rail" => {
+            let right_col = GtkBox::new(Orientation::Vertical, 6);
+            right_col.set_hexpand(true);
+            right_col.set_vexpand(true);
+            right_col.append(&canvas_area);
+            right_col.append(&status_lbl);
+            root.append(&toolbar);
+            root.append(&right_col);
+        }
+        "rail-right" => {
+            let left_col = GtkBox::new(Orientation::Vertical, 6);
+            left_col.set_hexpand(true);
+            left_col.set_vexpand(true);
+            left_col.append(&canvas_area);
+            left_col.append(&status_lbl);
+            root.append(&left_col);
+            root.append(&toolbar);
+        }
+        "studio-split" => {
+            let right_col = GtkBox::new(Orientation::Vertical, 6);
+            right_col.set_hexpand(true);
+            right_col.set_vexpand(true);
+            right_col.append(&action_bar);
+            right_col.append(&canvas_area);
+            right_col.append(&status_lbl);
+            root.append(&toolbar);
+            root.append(&right_col);
+        }
+        "flipped-studio" => {
+            let left_col = GtkBox::new(Orientation::Vertical, 6);
+            left_col.set_hexpand(true);
+            left_col.set_vexpand(true);
+            left_col.append(&canvas_area);
+            left_col.append(&action_bar);
+            left_col.append(&status_lbl);
+            root.append(&left_col);
+            root.append(&toolbar);
+        }
+        _ => {
+            root.append(&toolbar);
+            root.append(&canvas_area);
+            root.append(&status_lbl);
+        }
+    }
 
     win.set_child(Some(&root));
 

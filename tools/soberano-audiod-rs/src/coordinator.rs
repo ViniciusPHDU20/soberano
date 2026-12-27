@@ -24,8 +24,10 @@ const RECONCILE_DEBOUNCE: Duration = Duration::from_millis(50);
 const RECONCILE_RETRY: Duration = Duration::from_millis(250);
 /// How long a virtual node may stay in PipeWire `error` state before being recreated.
 const NODE_HEAL_GRACE: Duration = Duration::from_secs(1);
-/// Minimum delay between recreate attempts for a virtual node stuck in PipeWire `error` state.
+/// Base delay between recreate attempts for a virtual node stuck in PipeWire `error` state
+/// (doubles per consecutive failure up to `NODE_HEAL_MAX_COOLDOWN`).
 const NODE_HEAL_COOLDOWN: Duration = Duration::from_secs(3);
+const NODE_HEAL_MAX_COOLDOWN: Duration = Duration::from_secs(60);
 
 pub struct CoordRequest {
     pub method: String,
@@ -71,6 +73,8 @@ pub struct Coordinator {
     node_failed_since: HashMap<String, Instant>,
     /// node.name -> last recreate attempt for a virtual channel/mic node in `error` state.
     node_heal_attempts: HashMap<String, Instant>,
+    /// node.name -> consecutive recreate attempt count for exponential backoff.
+    node_heal_counts: HashMap<String, u32>,
     last_fingerprint: Option<Value>,
     revision: u64,
 }
@@ -242,6 +246,7 @@ impl Coordinator {
             applying_profile: false,
             node_failed_since: HashMap::new(),
             node_heal_attempts: HashMap::new(),
+            node_heal_counts: HashMap::new(),
             last_fingerprint: None,
             revision: 0,
         })
@@ -351,6 +356,74 @@ impl Coordinator {
         }
     }
 
+    fn maybe_autosave_scene(&mut self) {
+        if !self.config.general.autosave_scene {
+            return;
+        }
+        if let Err(e) = validate_scene(&self.active_scene) {
+            log::warn!("autosave scene {:?}: {e}", self.active_scene.id);
+            return;
+        }
+        let path = scene_path(&self.paths.scenes_dir, &self.active_scene.id);
+        match save_scene_file(&path, &self.active_scene) {
+            Ok(()) => {
+                self.scenes
+                    .insert(self.active_scene.id.clone(), self.active_scene.clone());
+            }
+            Err(e) => log::warn!("autosave scene {:?}: {e:#}", self.active_scene.id),
+        }
+    }
+
+    /// Rescue live streams away from a virtual channel (or from all Soberano virtual
+    /// channels/mics when `only_channel_id` is `None`, e.g. on graceful shutdown).
+    /// Moves output streams explicitly to the hardware fallback sink before clearing
+    /// `target.object`/`target.node` so WirePlumber both detaches the live stream
+    /// immediately and drops any persisted `soberano.channel.*` route in `stream-properties`.
+    async fn rescue_streams_from_channels(&mut self, only_channel_id: Option<&str>) {
+        let fallback_id = self
+            .hardware_fallback_sink_name()
+            .and_then(|name| self.snapshot.node_by_name(&name).map(|n| n.id));
+        let streams: Vec<BackendNode> = self
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.is_output_stream() || n.is_input_stream())
+            .cloned()
+            .collect();
+        for stream in streams {
+            let linked_ch = if stream.is_output_stream() {
+                self.stream_channel_id(stream.id)
+            } else {
+                None
+            };
+            let meta_target = self
+                .snapshot
+                .metadata_target_node(stream.id)
+                .and_then(|nid| self.snapshot.node(nid));
+            let matches_linked = match (only_channel_id, linked_ch.as_deref()) {
+                (Some(want), Some(cur)) => cur == want,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            let matches_meta = match (only_channel_id, meta_target) {
+                (Some(want), Some(node)) => node.channel_id() == Some(want),
+                (None, Some(node)) => node.is_channel() || node.is_mic(),
+                _ => false,
+            };
+            if !(matches_linked || matches_meta) {
+                continue;
+            }
+            if stream.is_output_stream() && matches_linked {
+                if let Some(hw_id) = fallback_id {
+                    let _ = self.backend.move_stream(stream.id, hw_id).await;
+                }
+            }
+            let _ = self.backend.clear_stream_target(stream.id).await;
+            self.pending_moves.remove(&stream.id);
+            self.stream_tracks.remove(&stream.id);
+        }
+    }
+
     fn first_physical_sink_name(&self) -> Option<String> {
         self.snapshot
             .nodes
@@ -386,7 +459,7 @@ impl Coordinator {
             && self
                 .snapshot
                 .channel_node(channel_id)
-                .map(|n| !n.is_failed())
+                .map(|n| !n.is_failed() && n.state != "creating")
                 .unwrap_or(false)
             && self.channel_routed(channel_id)
     }
@@ -538,12 +611,28 @@ impl Coordinator {
                     .max_by_key(|n| n.priority)
             })
         } else {
-            self.snapshot.nodes.iter().find(|n| {
-                (n.is_source() && !n.is_mic() && !n.is_failed() && n.node_name == source)
-                    || (n.is_channel()
-                        && !n.is_failed()
-                        && (n.node_name == source || n.channel_id() == Some(source)))
-            })
+            self.snapshot
+                .nodes
+                .iter()
+                .find(|n| {
+                    (n.is_source() && !n.is_mic() && !n.is_failed() && n.node_name == source)
+                        || (n.is_channel()
+                            && !n.is_failed()
+                            && (n.node_name == source || n.channel_id() == Some(source)))
+                })
+                .or_else(|| {
+                    let want = strip_pw_node_suffix(source);
+                    self.snapshot
+                        .nodes
+                        .iter()
+                        .filter(|n| {
+                            n.is_source()
+                                && !n.is_mic()
+                                && !n.is_failed()
+                                && strip_pw_node_suffix(&n.node_name) == want
+                        })
+                        .max_by_key(|n| n.priority)
+                })
         }
     }
 
@@ -616,6 +705,16 @@ impl Coordinator {
                 .nodes
                 .iter()
                 .find(|n| is_physical_sink(n) && n.node_name == target)
+                .or_else(|| {
+                    let want = strip_pw_node_suffix(target);
+                    self.snapshot
+                        .nodes
+                        .iter()
+                        .filter(|n| {
+                            is_physical_sink(n) && strip_pw_node_suffix(&n.node_name) == want
+                        })
+                        .max_by_key(|n| n.priority)
+                })
         }
     }
 
@@ -752,6 +851,7 @@ impl Coordinator {
             .collect();
         self.snapshot.links.iter().any(|l| {
             out_ports.contains(&l.output_port)
+                && !l.state.starts_with("error")
                 && self
                     .snapshot
                     .node(l.input_node)
@@ -1151,25 +1251,76 @@ impl Coordinator {
         // looked healthy briefly; a quick healthy→error flap must respect the cooldown.
         self.node_heal_attempts
             .retain(|name, _| active_names.contains(name));
+        self.node_heal_counts
+            .retain(|name, _| active_names.contains(name));
+        for name in &healthy_names {
+            // Reset exponential backoff once a node is running outside error state with links.
+            let id_routed = name
+                .strip_prefix(CHANNEL_NODE_PREFIX)
+                .map(|id| self.channel_routed(id))
+                .or_else(|| {
+                    name.strip_prefix(MIC_NODE_PREFIX)
+                        .map(|id| self.mic_linked(id))
+                })
+                .unwrap_or(false);
+            if id_routed {
+                self.node_heal_counts.remove(name);
+            }
+        }
 
         for (name, id, is_channel) in failed {
+            let diag_state = if is_channel {
+                self.snapshot
+                    .channel_node(&id)
+                    .map(|n| (n.state.clone(), self.snapshot.ports_of(n.id).count()))
+            } else {
+                self.snapshot
+                    .mic_node(&id)
+                    .map(|n| (n.state.clone(), self.snapshot.ports_of(n.id).count()))
+            };
+            let diag_target = if is_channel {
+                self.active_scene
+                    .channels
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| self.resolve_target_node(&c.target))
+                    .map(|n| n.node_name.clone())
+            } else {
+                self.active_scene
+                    .mics
+                    .iter()
+                    .find(|m| m.id == id)
+                    .and_then(|m| self.resolve_source_node(&m.source))
+                    .map(|n| n.node_name.clone())
+            };
             let since = *self.node_failed_since.entry(name.clone()).or_insert_with(|| {
                 let kind = if is_channel { "channel" } else { "mic" };
                 log::warn!(
-                    "{kind} {id:?}: virtual node {name} is in PipeWire error state (streams fall back to hardware)"
+                    "{kind} {id:?}: virtual node {name} entered PipeWire error ({:?}, ports={}, target={:?}); streams fall back to hardware",
+                    diag_state.as_ref().map(|(s, _)| s.as_str()).unwrap_or("error"),
+                    diag_state.as_ref().map(|(_, p)| *p).unwrap_or(0),
+                    diag_target
                 );
                 now
             });
             if now.duration_since(since) < NODE_HEAL_GRACE {
                 continue;
             }
+            let attempts = self.node_heal_counts.get(&name).copied().unwrap_or(0);
+            let cooldown = (NODE_HEAL_COOLDOWN * 2u32.saturating_pow(attempts.min(4)))
+                .min(NODE_HEAL_MAX_COOLDOWN);
             if let Some(last) = self.node_heal_attempts.get(&name) {
-                if now.duration_since(*last) < NODE_HEAL_COOLDOWN {
+                if now.duration_since(*last) < cooldown {
                     continue;
                 }
             }
             let kind = if is_channel { "channel" } else { "mic" };
-            log::warn!("{kind} {id:?}: recreating failed virtual node {name}");
+            log::warn!(
+                "{kind} {id:?}: recreating failed virtual node {name} (attempt {}, next cooldown {:?})",
+                attempts + 1,
+                (NODE_HEAL_COOLDOWN * 2u32.saturating_pow((attempts + 1).min(4)))
+                    .min(NODE_HEAL_MAX_COOLDOWN)
+            );
             let res = if is_channel {
                 self.initialized_channels.remove(&id);
                 self.recent_channels.remove(&id);
@@ -1185,8 +1336,9 @@ impl Coordinator {
                 log::warn!("recreate {kind} {id:?} ({name}): {e}");
             }
             // Keep the cooldown marker even if the node vanished: if the recreated node
-            // fails again immediately we wait before destroying it a second time.
-            self.node_heal_attempts.insert(name, now);
+            // fails again immediately we back off exponentially before destroying again.
+            self.node_heal_attempts.insert(name.clone(), now);
+            self.node_heal_counts.insert(name, attempts.saturating_add(1));
         }
     }
 
@@ -2065,9 +2217,12 @@ impl Coordinator {
         };
         self.active_scene.channels.push(ch.clone());
         self.persist_state();
+        self.maybe_autosave_scene();
         self.reconcile().await;
         self.wait_for_channel_node(&ch.id, Duration::from_millis(800))
             .await;
+        // Run one more reconcile once the node appears so links are created immediately.
+        self.reconcile().await;
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
         Ok(json!({ "channel": self.channel_summary(&ch) }))
@@ -2101,6 +2256,7 @@ impl Coordinator {
             self.active_scene.channels[idx].mute = m;
         }
         self.persist_state();
+        self.maybe_autosave_scene();
         self.reconcile().await;
         self.refresh_snapshot().await;
         if let Some(node) = self.snapshot.channel_node(&id).map(|n| n.id) {
@@ -2122,6 +2278,10 @@ impl Coordinator {
             .iter()
             .position(|c| c.id == id)
             .ok_or_else(|| RpcError::app(format!("channel {id:?} not found")))?;
+        // Rescue streams off the channel before removing/destroying its node so WirePlumber
+        // immediately moves active playback back to hardware and clears target metadata.
+        self.refresh_snapshot().await;
+        self.rescue_streams_from_channels(Some(&id)).await;
         self.active_scene.channels.remove(idx);
         self.active_scene.apps.retain(|r| r.channel != id);
         if self.active_scene.default_channel.as_deref() == Some(id.as_str()) {
@@ -2129,9 +2289,12 @@ impl Coordinator {
                 self.active_scene.channels.first().map(|c| c.id.clone());
         }
         self.state.channels.remove(&id);
+        self.state.app_overrides.retain(|_, v| v != &id);
+        self.state.app_last_channel.retain(|_, v| v != &id);
         self.stream_tracks.clear();
         self.pending_moves.clear();
         self.persist_state();
+        self.maybe_autosave_scene();
         self.reconcile().await;
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
@@ -2163,6 +2326,7 @@ impl Coordinator {
             }
         }
         self.persist_state();
+        self.maybe_autosave_scene();
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
         let ch = self.active_scene.channels[idx].clone();
@@ -2200,6 +2364,7 @@ impl Coordinator {
             }
         }
         self.persist_state();
+        self.maybe_autosave_scene();
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
         let ch = self.active_scene.channels[idx].clone();
@@ -2223,6 +2388,7 @@ impl Coordinator {
         self.active_scene.channels[idx].target = target;
         self.pending_links.clear();
         self.persist_state();
+        self.maybe_autosave_scene();
         self.reconcile().await;
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
@@ -2260,6 +2426,7 @@ impl Coordinator {
             mute,
         };
         self.active_scene.mics.push(mic.clone());
+        self.maybe_autosave_scene();
         self.reconcile().await;
         self.wait_for_mic_node(&mic.id, Duration::from_millis(800))
             .await;
@@ -2314,6 +2481,7 @@ impl Coordinator {
         if links_changed {
             self.pending_links.clear();
         }
+        self.maybe_autosave_scene();
         self.reconcile().await;
         self.refresh_snapshot().await;
         if let Some(node) = self.snapshot.mic_node(&id).map(|n| n.id) {
@@ -2342,6 +2510,7 @@ impl Coordinator {
         self.pending_mic_creates.remove(&id);
         self.initialized_mics.remove(&id);
         self.recent_mics.remove(&id);
+        self.maybe_autosave_scene();
         self.reconcile().await;
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
@@ -2372,6 +2541,7 @@ impl Coordinator {
                 let _ = self.backend.set_volume(node, clamp_volume(volume)).await;
             }
         }
+        self.maybe_autosave_scene();
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
         let mic = self.active_scene.mics[idx].clone();
@@ -2408,6 +2578,7 @@ impl Coordinator {
                 let _ = self.backend.set_mute(node, mute).await;
             }
         }
+        self.maybe_autosave_scene();
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
         let mic = self.active_scene.mics[idx].clone();
@@ -2428,6 +2599,7 @@ impl Coordinator {
         }
         self.active_scene.mics[idx].source = source;
         self.pending_links.clear();
+        self.maybe_autosave_scene();
         self.reconcile().await;
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
@@ -2455,6 +2627,7 @@ impl Coordinator {
         }
         self.active_scene.mics[idx].mix = list;
         self.pending_links.clear();
+        self.maybe_autosave_scene();
         self.reconcile().await;
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
@@ -2545,7 +2718,8 @@ impl Coordinator {
         let mut rule_added = false;
         let mut rule_updated = false;
 
-        // Resolve which live stream to move.
+        // Resolve live streams to move: move every matching output stream (including
+        // sibling streams from the same multi-stream game/app, e.g. audio stream #1 & #2).
         let stream_node: Option<BackendNode> = if let Some(sid) = stream_id_param {
             self.snapshot
                 .nodes
@@ -2562,8 +2736,39 @@ impl Coordinator {
         } else {
             None
         };
+        let mut streams_to_move: Vec<BackendNode> = Vec::new();
+        if let Some(primary) = &stream_node {
+            streams_to_move.push(primary.clone());
+            if primary.is_output_stream() {
+                if let Some(pkey) =
+                    app_identity(primary.binary.as_deref(), primary.app_name.as_deref())
+                {
+                    for other in self
+                        .snapshot
+                        .nodes
+                        .iter()
+                        .filter(|n| n.is_output_stream() && n.id != primary.id)
+                    {
+                        if app_identity(other.binary.as_deref(), other.app_name.as_deref())
+                            .as_deref()
+                            == Some(pkey.as_str())
+                        {
+                            streams_to_move.push(other.clone());
+                        }
+                    }
+                }
+            }
+        } else if let Some(m) = &match_param {
+            streams_to_move = self
+                .snapshot
+                .nodes
+                .iter()
+                .filter(|n| n.is_output_stream() && stream_matches(n, m))
+                .cloned()
+                .collect();
+        }
 
-        if let Some(stream) = &stream_node {
+        if !streams_to_move.is_empty() {
             let mut target_id_opt = target_node;
             if target_id_opt.is_none() {
                 self.reconcile().await;
@@ -2575,19 +2780,23 @@ impl Coordinator {
             // still persisted and reconcile applies it automatically once the channel heals.
             let target_id_opt = target_id_opt.filter(|_| self.channel_usable(&channel_id));
             if let Some(target_id) = target_id_opt {
-                if let Err(e) = self.backend.move_stream(stream.id, target_id).await {
-                    return Err(RpcError::app(format!("move stream {}: {e}", stream.id)));
+                for stream in &streams_to_move {
+                    if let Err(e) = self.backend.move_stream(stream.id, target_id).await {
+                        return Err(RpcError::app(format!("move stream {}: {e}", stream.id)));
+                    }
+                    if moved_stream.is_none() {
+                        moved_stream = Some(stream.id);
+                    }
+                    self.pending_moves
+                        .insert(stream.id, (target_id, Instant::now()));
+                    self.stream_tracks.insert(
+                        stream.id,
+                        StreamTrack {
+                            applied_target: Some(target_id),
+                            dismissed: false,
+                        },
+                    );
                 }
-                moved_stream = Some(stream.id);
-                self.pending_moves
-                    .insert(stream.id, (target_id, Instant::now()));
-                self.stream_tracks.insert(
-                    stream.id,
-                    StreamTrack {
-                        applied_target: Some(target_id),
-                        dismissed: false,
-                    },
-                );
             }
         }
 
@@ -2677,11 +2886,13 @@ impl Coordinator {
             self.stream_tracks
                 .retain(|_, t| t.applied_target.is_some() && !t.dismissed);
         }
+        self.maybe_autosave_scene();
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
         Ok(json!({
             "stream_id": moved_stream,
             "channel": channel_id,
+            "channel_routed": self.channel_usable(&channel_id),
             "rule_added": rule_added,
             "rule_updated": rule_updated,
             "priority": priority_opt,
@@ -2725,8 +2936,42 @@ impl Coordinator {
                 .collect();
         }
 
+        let fallback_id = self
+            .hardware_fallback_sink_name()
+            .and_then(|name| self.snapshot.node_by_name(&name).map(|n| n.id));
+        // Include sibling streams sharing the same app identity when unassigning via stream_id
+        // so multi-stream apps return completely to the hardware default sink.
+        if let Some(primary) = target_streams.first().cloned() {
+            if stream_id_param.is_some() {
+                if let Some(pkey) =
+                    app_identity(primary.binary.as_deref(), primary.app_name.as_deref())
+                {
+                    for other in self
+                        .snapshot
+                        .nodes
+                        .iter()
+                        .filter(|n| n.is_output_stream() && n.id != primary.id)
+                    {
+                        if app_identity(other.binary.as_deref(), other.app_name.as_deref())
+                            .as_deref()
+                            == Some(pkey.as_str())
+                        {
+                            target_streams.push(other.clone());
+                        }
+                    }
+                }
+            }
+        }
         let mut moved = Vec::new();
         for stream in &target_streams {
+            // Explicitly move live streams off any virtual channel onto the hardware sink
+            // BEFORE clearing metadata; in WirePlumber 0.5 clearing target.* alone can leave
+            // an already-running stream pinned to `soberano.channel.*` via stream-properties.
+            if self.stream_channel_id(stream.id).is_some() {
+                if let Some(hw_id) = fallback_id {
+                    let _ = self.backend.move_stream(stream.id, hw_id).await;
+                }
+            }
             if let Err(e) = self.backend.clear_stream_target(stream.id).await {
                 return Err(RpcError::app(format!("unassign stream {}: {e}", stream.id)));
             }
@@ -2808,6 +3053,9 @@ impl Coordinator {
         if state_changed {
             self.persist_state();
         }
+        if rules_removed > 0 {
+            self.maybe_autosave_scene();
+        }
         self.refresh_snapshot().await;
         self.publish_if_changed().await;
         Ok(json!({
@@ -2849,7 +3097,15 @@ impl Coordinator {
         }
         let mut moved = Vec::new();
         if channel == "default" {
+            let fallback_id = self
+                .hardware_fallback_sink_name()
+                .and_then(|name| self.snapshot.node_by_name(&name).map(|n| n.id));
             for stream in &target_streams {
+                if self.stream_channel_id(stream.id).is_some() {
+                    if let Some(hw_id) = fallback_id {
+                        let _ = self.backend.move_stream(stream.id, hw_id).await;
+                    }
+                }
                 if let Err(e) = self.backend.clear_stream_target(stream.id).await {
                     return Err(RpcError::app(format!(
                         "clear stream target {}: {e}",
@@ -3263,8 +3519,12 @@ impl Coordinator {
     }
 
     async fn shutdown(&mut self) {
-        log::info!("shutting down: restoring default sink and removing virtual channels");
+        log::info!("shutting down: rescuing streams, restoring defaults and removing virtual nodes");
         self.refresh_snapshot().await;
+        // Rescue streams away from all Soberano virtual channels/mics and clear their
+        // `target.object`/`target.node` metadata BEFORE destroying virtual nodes so
+        // WirePlumber does not persist dangling `soberano.channel.*` routes across stop/reboot.
+        self.rescue_streams_from_channels(None).await;
         // Restore the hardware default sink if a channel is currently the configured default.
         let current = self.current_default_sink();
         let current_is_channel = current

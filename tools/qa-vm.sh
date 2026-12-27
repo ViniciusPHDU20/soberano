@@ -1380,7 +1380,7 @@ printf "SUDO_DENIED=%s REJECT_RC=%s GM_ON(state=%s swap=%s bar=%s stuck=%s) GM_O
     && [ "$sh_v" = "vibrance" ] && [ "$sh_off" = "off" ] && [ "$sh_back" = "vibrance" ] \
     && [ "$lw_st" = "inactive" ] && [ "$snd_cnt" -ge 11 ] \
     && [ "$snd_log_ok" = "1" ] && [ "$soundd_svc_ok" = "1" ] && [ "$audiod_svc_ok" = "1" ] && [ "$doctor_live_ok" = "1" ] && [ "$lock_chk_ok" = "1" ] && [ "$legacy_clean_ok" = "1" ] && [ "$snd_ctl_ok" = "1" ] && [ "$scheme_ok" = "1" ] && [ "$anim_ok" = "1" ] && [ "$kill_cli_ok" = "1" ] && [ "$hud_restore_ok" = "1" ] && [ "$awww_z" = "0" ] && [ "$hud_gpu_fds" = "0" ] \
-    && [ "${au_timeout:-0}" -ge 900 ] && [ "$gtk_ok" = "1" ] && [ "$dir_mime" = "nemo.desktop" ] \
+    && [ "${au_timeout:-0}" -ge 900 ] && [ "$gtk_ok" = "1" ] && [ "$dir_mime" = "soberano-files.desktop" ] \
     && echo "$ipc_bench" | grep -q "mediana"
 ' 2>&1) && {
     printf "%s\n" "$TOOLS_REPORT"

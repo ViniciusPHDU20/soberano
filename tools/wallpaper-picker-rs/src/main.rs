@@ -225,11 +225,24 @@ fn get_thumbnail_path(orig: &Path, cache_dir: &Path) -> PathBuf {
     cache_dir.join(fname)
 }
 
+fn thumbnail_is_fresh(orig: &Path, thumb: &Path) -> bool {
+    let Ok(tm) = fs::metadata(thumb) else {
+        return false;
+    };
+    if tm.len() <= 1000 {
+        return false;
+    }
+    match (tm.modified(), fs::metadata(orig).and_then(|m| m.modified())) {
+        (Ok(t_mod), Ok(o_mod)) => t_mod >= o_mod,
+        _ => true,
+    }
+}
+
 fn ensure_thumbnail(orig: &Path, thumb: &Path) -> bool {
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-    if thumb.exists() && fs::metadata(thumb).map(|m| m.len() > 1000).unwrap_or(false) {
+    if thumbnail_is_fresh(orig, thumb) {
         return true;
     }
     // Atomic write with unique per-call temp path so UI and background threads never collide
@@ -615,22 +628,22 @@ fn load_css() -> gtk4::CssProvider {
     }
     let provider = gtk4::CssProvider::new();
     let colors = load_system_colors();
-    let st = soberano_theme_style::ThemeUiStyle::active();
 
     let accent = &colors.accent;
     let window_bg = &colors.window_bg;
     let card_bg = &colors.card_bg;
     let window_fg = &colors.window_fg;
 
-    let deck_bg = hex_to_rgba(window_bg, st.shell_bg_alpha);
-    let deck_border = st.shell_border_css(accent, window_fg);
-    let deck_glow = hex_to_rgba(accent, 0.55);
-    let texture = st.texture_css_with_tokens(
+    let (st, texture) = soberano_theme_style::ThemeUiStyle::resolve_for_app_with_tokens(
+        "wallpaper",
         ".studio-deck",
         ".vault-card, .hero-stage, .settings-card",
         accent,
         window_fg,
     );
+    let deck_bg = hex_to_rgba(window_bg, st.shell_bg_alpha);
+    let deck_border = st.shell_border_css(accent, window_fg);
+    let deck_glow = hex_to_rgba(accent, 0.55);
     let shell_bw = st.shell_bw;
     let shell_radius = st.shell_radius;
     let card_radius = st.card_radius;
@@ -649,6 +662,18 @@ fn load_css() -> gtk4::CssProvider {
 
     let accent_badge_bg = hex_to_rgba(accent, 0.16);
     let accent_badge_border = hex_to_rgba(accent, 0.38);
+    let accent_on_fg = {
+        let hex = accent.trim().trim_start_matches('#');
+        let is_light = if hex.len() >= 6 {
+            let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(120) as f32 / 255.0;
+            let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(120) as f32 / 255.0;
+            let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(120) as f32 / 255.0;
+            (0.299 * r + 0.587 * g + 0.114 * b) > 0.56
+        } else {
+            false
+        };
+        if is_light { "#121216" } else { "#ffffff" }
+    };
 
     let btn_apply_shadow = hex_to_rgba(accent, 0.45);
     let btn_apply_hover_shadow = hex_to_rgba(accent, 0.65);
@@ -691,12 +716,32 @@ fn load_css() -> gtk4::CssProvider {
             min-width: 480px;
         }}
 
+        .hero-stage.banner-mode {{
+            min-width: 0px;
+            padding: 12px 16px;
+        }}
+
+        .hero-stage.cinema-mode {{
+            min-width: 640px;
+            padding: 24px;
+        }}
+
         .hero-image-frame {{
             border-radius: {thumb_radius}px;
             border: 2px solid {hero_frame_border};
             box-shadow: 0 18px 40px rgba(0, 0, 0, 0.70), 0 0 30px {hero_frame_glow};
             min-width: 440px;
             min-height: 248px;
+        }}
+
+        .hero-stage.cinema-mode .hero-image-frame {{
+            min-width: 600px;
+            min-height: 338px;
+        }}
+
+        .hero-stage.banner-mode .hero-image-frame {{
+            min-width: 280px;
+            min-height: 158px;
         }}
 
         .hero-title {{
@@ -727,7 +772,7 @@ fn load_css() -> gtk4::CssProvider {
         }}
 
         .hero-status-pill.active {{
-            color: #ffffff;
+            color: {accent_on_fg};
             background-color: {accent};
             box-shadow: 0 0 14px {card_hover_glow};
         }}
@@ -742,7 +787,7 @@ fn load_css() -> gtk4::CssProvider {
             background-color: {accent};
             border: none;
             border-radius: {control_radius}px;
-            color: #ffffff;
+            color: {accent_on_fg};
             font-size: 14px;
             font-weight: 800;
             letter-spacing: 0.6px;
@@ -1210,6 +1255,7 @@ fn watch_theme_changes(
                 soberano_theme_style::ACTIVE_EXT_SLUG_FILE,
                 soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE,
                 soberano_theme_style::MATUGEN_LIGHT_FILE,
+                soberano_theme_style::APP_THEMES_FILE,
             ],
         ),
     ];
@@ -1287,7 +1333,7 @@ fn build_ui(app: &Application) {
     // visible viewport cards finish within ~300ms without blocking the GTK main loop.
     let bg_jobs: Vec<(PathBuf, PathBuf)> = static_wallpapers
         .iter()
-        .filter(|w| !w.thumbnail_path.exists())
+        .filter(|w| !thumbnail_is_fresh(&w.path, &w.thumbnail_path))
         .map(|w| (w.path.clone(), w.thumbnail_path.clone()))
         .collect();
     if !bg_jobs.is_empty() {
@@ -1350,26 +1396,79 @@ fn build_ui(app: &Application) {
     root_box.set_valign(gtk4::Align::Center);
     root_box.set_halign(gtk4::Align::Center);
 
+    let wp_layout = soberano_theme_style::read_tool_layout("wallpaper");
+    let is_banner_bar = matches!(wp_layout.as_str(), "banner" | "strip" | "showcase");
+    let hide_hero = matches!(wp_layout.as_str(), "gallery" | "wall" | "compact");
+    let grid_cols: u32 = match wp_layout.as_str() {
+        "wall" => 6,
+        "gallery" => 5,
+        "banner" | "strip" | "wide-split" => 4,
+        "cinema" | "showcase" => 2,
+        _ => 3,
+    };
+    let (deck_w, deck_h): (i32, i32) = match wp_layout.as_str() {
+        "wide-split" => (1600, 840),
+        "wall" => (1560, 880),
+        "cinema" => (1480, 820),
+        "compact" => (1040, 660),
+        "strip" | "showcase" => (1380, 840),
+        _ => (1380, 800),
+    };
+
     // Studio Deck Main Container
-    let studio_deck = GtkBox::new(Orientation::Horizontal, 20);
+    let studio_deck = GtkBox::new(
+        if is_banner_bar {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        },
+        if is_banner_bar { 14 } else { 20 },
+    );
     studio_deck.add_css_class("studio-deck");
-    studio_deck.set_size_request(1380, 800);
+    studio_deck.set_size_request(deck_w, deck_h);
 
     // -------------------------------------------------------------------------
     // LEFT STAGE: The Curator Showcase (Hero View)
     // -------------------------------------------------------------------------
-    let hero_stage = GtkBox::new(Orientation::Vertical, 16);
+    let hero_stage = GtkBox::new(
+        if is_banner_bar {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        },
+        16,
+    );
     hero_stage.add_css_class("hero-stage");
+    if is_banner_bar {
+        hero_stage.add_css_class("banner-mode");
+        hero_stage.set_vexpand(false);
+    } else if wp_layout == "cinema" {
+        hero_stage.add_css_class("cinema-mode");
+    }
+    if hide_hero {
+        hero_stage.set_visible(false);
+    }
 
     let hero_picture = Picture::new();
     hero_picture.set_content_fit(ContentFit::Cover);
     hero_picture.set_can_shrink(true);
-    hero_picture.set_size_request(HERO_W, HERO_H);
+    let (hero_scale_w, hero_scale_h) = if is_banner_bar {
+        hero_picture.set_size_request(280, 158);
+        hero_picture.set_vexpand(false);
+        hero_picture.set_hexpand(false);
+        (280, 158)
+    } else if wp_layout == "cinema" {
+        hero_picture.set_size_request(600, 338);
+        (1200, 676)
+    } else {
+        hero_picture.set_size_request(HERO_W, HERO_H);
+        (HERO_W * 2, HERO_H * 2)
+    };
     hero_picture.add_css_class("hero-image-frame");
 
     // Decode via GdkPixbuf (supports WebP/PNG/JPG reliably without GTK4 glycin blanking on 4K WebP)
-    let update_hero_image = |pic_widget: &Picture, path: &Path| {
-        if let Ok(pb) = Pixbuf::from_file_at_scale(path, HERO_W * 2, HERO_H * 2, true) {
+    let update_hero_image = move |pic_widget: &Picture, path: &Path| {
+        if let Ok(pb) = Pixbuf::from_file_at_scale(path, hero_scale_w, hero_scale_h, true) {
             #[allow(deprecated)]
             let tex = gdk::Texture::for_pixbuf(&pb);
             pic_widget.set_paintable(Some(&tex));
@@ -1732,10 +1831,24 @@ fn build_ui(app: &Application) {
     actions_box.append(&hint_label);
 
     hero_stage.append(&hero_picture);
-    hero_stage.append(&meta_row);
-    hero_stage.append(&hero_title);
-    hero_stage.append(&compat_hint_btn);
-    hero_stage.append(&actions_box);
+    if is_banner_bar {
+        let banner_info = GtkBox::new(Orientation::Vertical, 8);
+        banner_info.set_hexpand(true);
+        banner_info.set_valign(gtk4::Align::Center);
+        banner_info.append(&meta_row);
+        banner_info.append(&hero_title);
+        banner_info.append(&compat_hint_btn);
+        actions_box.set_vexpand(false);
+        actions_box.set_valign(gtk4::Align::Center);
+        actions_box.set_width_request(260);
+        hero_stage.append(&banner_info);
+        hero_stage.append(&actions_box);
+    } else {
+        hero_stage.append(&meta_row);
+        hero_stage.append(&hero_title);
+        hero_stage.append(&compat_hint_btn);
+        hero_stage.append(&actions_box);
+    }
 
     // -------------------------------------------------------------------------
     // RIGHT STAGE: Dedicated Tabs (Nossos Wallpapers vs Vídeos vs Settings)
@@ -1743,6 +1856,7 @@ fn build_ui(app: &Application) {
     let vault_stage = GtkBox::new(Orientation::Vertical, 14);
     vault_stage.add_css_class("vault-stage");
     vault_stage.set_hexpand(true);
+    vault_stage.set_vexpand(true);
 
     // Top Controls Bar (Tabs + Search + Close)
     let top_bar = GtkBox::new(Orientation::Horizontal, 10);
@@ -1899,8 +2013,8 @@ fn build_ui(app: &Application) {
 
     let static_flowbox = FlowBox::new();
     static_flowbox.set_valign(gtk4::Align::Start);
-    static_flowbox.set_max_children_per_line(3);
-    static_flowbox.set_min_children_per_line(3);
+    static_flowbox.set_max_children_per_line(grid_cols);
+    static_flowbox.set_min_children_per_line(grid_cols);
     static_flowbox.set_selection_mode(gtk4::SelectionMode::None);
     static_flowbox.set_homogeneous(true);
 
@@ -2284,7 +2398,14 @@ fn build_ui(app: &Application) {
                     let near = meta.child.is_visible() && bottom >= low && y <= high;
                     let loaded = meta.pic.paintable().is_some();
                     if near && !loaded {
-                        if meta.thumb.exists() {
+                        let thumb_ready = if matches!(meta.item.kind, WallpaperKind::Static)
+                            && meta.item.category != "Wallpaper Animator"
+                        {
+                            thumbnail_is_fresh(&meta.item.path, &meta.thumb)
+                        } else {
+                            meta.thumb.exists()
+                        };
+                        if thumb_ready {
                             if let Ok(pb) = Pixbuf::from_file(&meta.thumb) {
                                 #[allow(deprecated)]
                                 let tex = gdk::Texture::for_pixbuf(&pb);
@@ -3967,19 +4088,26 @@ fn build_ui(app: &Application) {
         vault_stage.append(&wa_view);
     }
 
-    studio_deck.append(&hero_stage);
-    studio_deck.append(&vault_stage);
+    if matches!(wp_layout.as_str(), "mirrored" | "strip") {
+        studio_deck.append(&vault_stage);
+        studio_deck.append(&hero_stage);
+    } else {
+        studio_deck.append(&hero_stage);
+        studio_deck.append(&vault_stage);
+    }
     root_box.append(&studio_deck);
 
     // Click outside deck closes window
     let bg_click = GestureClick::new();
     let win_bg = window.clone();
+    let deck_w_f = deck_w as f64;
+    let deck_h_f = deck_h as f64;
     bg_click.connect_released(move |gesture, _, x, y| {
         if let Some(widget) = gesture.widget() {
             let width = widget.width() as f64;
             let height = widget.height() as f64;
-            let deck_w = 1380.0;
-            let deck_h = 800.0;
+            let deck_w = deck_w_f;
+            let deck_h = deck_h_f;
             let min_x = (width - deck_w) / 2.0;
             let max_x = min_x + deck_w;
             let min_y = (height - deck_h) / 2.0;
@@ -4102,6 +4230,34 @@ mod tests {
         fs::write(wall_dir.join("Custom.webp"), b"new").unwrap();
         let s3 = compute_wallpaper_signature(&wall_dir, std::slice::from_ref(&ws_dir), &[], &wa_dir, true, false);
         assert_ne!(s2, s3, "adding a static wallpaper must invalidate signature");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn thumbnail_freshness_invalidates_when_source_wallpaper_changes() {
+        let root = unique_temp_dir("thumb-mtime");
+        let orig = root.join("Theme-light.webp");
+        let thumb = root.join("cached.jpg");
+        fs::write(&orig, vec![0u8; 2048]).unwrap();
+        assert!(!thumbnail_is_fresh(&orig, &thumb), "missing thumb must not be fresh");
+
+        // Tiny/corrupt thumb must not be considered fresh
+        fs::write(&thumb, b"tiny").unwrap();
+        assert!(!thumbnail_is_fresh(&orig, &thumb), "tiny thumb must not be fresh");
+
+        // Fresh thumb written after source
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&thumb, vec![1u8; 2048]).unwrap();
+        assert!(thumbnail_is_fresh(&orig, &thumb), "newer valid thumb must be fresh");
+
+        // Overwriting source wallpaper later must invalidate cached thumb
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&orig, vec![2u8; 2048]).unwrap();
+        assert!(
+            !thumbnail_is_fresh(&orig, &thumb),
+            "replacing source wallpaper must invalidate stale cached thumbnail"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

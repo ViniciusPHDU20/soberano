@@ -23,10 +23,13 @@ fn socket_path() -> PathBuf {
 
 fn build_css() -> String {
     let colors = soberano_theme_style::load_matugen_gtk_css();
-    let st = soberano_theme_style::ThemeUiStyle::active();
+    let (st, texture) = soberano_theme_style::ThemeUiStyle::resolve_for_app(
+        "hardware",
+        ".hw-card",
+        ".hw-section",
+    );
     let shell_bg = st.shell_bg_css("@window_bg_color");
     let shell_border = st.shell_border_css("@accent_color", "@window_fg_color");
-    let texture = st.texture_css(".hw-card", ".hw-section");
     let entry_sb = st.entry_and_scrollbar_css("@accent_color", "@window_fg_color");
     let prog_r = st.pill_radius.min(999);
     format!(
@@ -436,13 +439,88 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     backdrop.set_hexpand(true);
     backdrop.set_vexpand(true);
 
-    let card = GtkBox::new(Orientation::Vertical, 10);
+    let hw_layout = soberano_theme_style::read_tool_layout("hardware");
+
+    let card = GtkBox::new(
+        Orientation::Vertical,
+        if matches!(hw_layout.as_str(), "compact" | "micro") {
+            6
+        } else {
+            10
+        },
+    );
     card.add_css_class("hw-card");
-    card.set_size_request(336, -1);
-    card.set_halign(gtk4::Align::End);
-    card.set_valign(gtk4::Align::Start);
-    card.set_margin_top(50);
-    card.set_margin_end(220);
+    match hw_layout.as_str() {
+        "dashboard" => {
+            card.set_size_request(680, -1);
+            card.set_halign(gtk4::Align::Center);
+            card.set_valign(gtk4::Align::Center);
+            card.set_vexpand(true);
+        }
+        "wide-split" => {
+            card.set_size_request(780, -1);
+            card.set_halign(gtk4::Align::Center);
+            card.set_valign(gtk4::Align::Center);
+            card.set_vexpand(true);
+        }
+        "micro" => {
+            card.set_size_request(460, -1);
+            card.set_halign(gtk4::Align::Center);
+            card.set_valign(gtk4::Align::Center);
+            card.set_vexpand(true);
+        }
+        "cockpit" => {
+            card.set_size_request(1040, -1);
+            card.set_halign(gtk4::Align::Center);
+            card.set_valign(gtk4::Align::Start);
+            card.set_margin_top(52);
+        }
+        "bottom-cockpit" => {
+            card.set_size_request(1040, -1);
+            card.set_halign(gtk4::Align::Center);
+            card.set_valign(gtk4::Align::End);
+            card.set_vexpand(true);
+            card.set_margin_bottom(32);
+        }
+        "compact" => {
+            card.set_size_request(272, -1);
+            card.set_halign(gtk4::Align::End);
+            card.set_valign(gtk4::Align::Start);
+            card.set_margin_top(50);
+            card.set_margin_end(28);
+        }
+        "top-left" => {
+            card.set_size_request(336, -1);
+            card.set_halign(gtk4::Align::Start);
+            card.set_valign(gtk4::Align::Start);
+            card.set_margin_top(50);
+            card.set_margin_start(28);
+        }
+        "bottom-right" => {
+            card.set_size_request(360, -1);
+            card.set_halign(gtk4::Align::End);
+            card.set_valign(gtk4::Align::End);
+            card.set_vexpand(true);
+            card.set_margin_bottom(28);
+            card.set_margin_end(28);
+        }
+        "sidebar-right" => {
+            card.set_size_request(340, -1);
+            card.set_halign(gtk4::Align::End);
+            card.set_valign(gtk4::Align::Fill);
+            card.set_vexpand(true);
+            card.set_margin_top(48);
+            card.set_margin_bottom(18);
+            card.set_margin_end(18);
+        }
+        _ => {
+            card.set_size_request(336, -1);
+            card.set_halign(gtk4::Align::End);
+            card.set_valign(gtk4::Align::Start);
+            card.set_margin_top(50);
+            card.set_margin_end(220);
+        }
+    }
 
     // Header
     let hdr = GtkBox::new(Orientation::Horizontal, 8);
@@ -482,7 +560,6 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     cpu_box.append(&cpu_row);
     cpu_box.append(&cpu_bar);
     cpu_box.append(&cpu_sub);
-    card.append(&cpu_box);
 
     // RAM Section
     let ram_box = GtkBox::new(Orientation::Vertical, 4);
@@ -499,7 +576,6 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     let ram_bar = make_bar();
     ram_box.append(&ram_row);
     ram_box.append(&ram_bar);
-    card.append(&ram_box);
 
     // Disk Section
     let disk_box = GtkBox::new(Orientation::Vertical, 4);
@@ -516,7 +592,6 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     let disk_bar = make_bar();
     disk_box.append(&disk_row);
     disk_box.append(&disk_bar);
-    card.append(&disk_box);
 
     // Top 2 Processes Section
     let proc_box = GtkBox::new(Orientation::Vertical, 4);
@@ -550,7 +625,51 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
 
     proc_box.append(&p1_row);
     proc_box.append(&p2_row);
-    card.append(&proc_box);
+
+    match hw_layout.as_str() {
+        "dashboard" => {
+            let grid = gtk4::Grid::new();
+            grid.set_row_spacing(10);
+            grid.set_column_spacing(10);
+            grid.set_column_homogeneous(true);
+            for b in [&cpu_box, &ram_box, &disk_box, &proc_box] {
+                b.set_hexpand(true);
+            }
+            grid.attach(&cpu_box, 0, 0, 1, 1);
+            grid.attach(&ram_box, 1, 0, 1, 1);
+            grid.attach(&disk_box, 0, 1, 1, 1);
+            grid.attach(&proc_box, 1, 1, 1, 1);
+            card.append(&grid);
+        }
+        "wide-split" => {
+            let split = GtkBox::new(Orientation::Horizontal, 12);
+            split.set_homogeneous(true);
+            let col_l = GtkBox::new(Orientation::Vertical, 10);
+            col_l.append(&cpu_box);
+            col_l.append(&ram_box);
+            let col_r = GtkBox::new(Orientation::Vertical, 10);
+            col_r.append(&disk_box);
+            col_r.append(&proc_box);
+            split.append(&col_l);
+            split.append(&col_r);
+            card.append(&split);
+        }
+        "cockpit" | "bottom-cockpit" => {
+            let strip = GtkBox::new(Orientation::Horizontal, 10);
+            strip.set_homogeneous(true);
+            for b in [&cpu_box, &ram_box, &disk_box, &proc_box] {
+                b.set_hexpand(true);
+                strip.append(b);
+            }
+            card.append(&strip);
+        }
+        _ => {
+            card.append(&cpu_box);
+            card.append(&ram_box);
+            card.append(&disk_box);
+            card.append(&proc_box);
+        }
+    }
 
     // Footer Buttons
     let footer = GtkBox::new(Orientation::Horizontal, 8);

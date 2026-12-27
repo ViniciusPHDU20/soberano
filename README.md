@@ -15,7 +15,7 @@
   <img src="assets/screenshots/soberano-desktop.webp" alt="Soberano Desktop: Hyprland, soberano-bar-rs bar, and Matugen" width="100%">
 </p>
 
-A lean, self-contained **Wayland desktop ecosystem in Rust** for **Arch Linux** and **CachyOS**, built on **Hyprland (Native Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FDs)**, **Matugen (Material Design 3)**, **awww**, and **26 native Soberano Rust binaries (25 core + optional Soberano Steam) + 1 `.so` shim** (0% Python, 0 runtime `jq`). Today Soberano provides its own native Rust binary for every desktop layer — retiring **12+ third-party packages** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) with proven consumption reductions (`-87%` to `-92%` Shell PSS with `0 GPU FDs`, `-49.4%` total session RAM, `-95.7%` Polkit RAM, `-73%` HUD PSS, `0 MB` idle across 19 on-demand tools).
+A lean, self-contained **Wayland desktop ecosystem in Rust** for **Arch Linux** and **CachyOS**, built on **Hyprland (Native Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FDs)**, **Matugen (Material Design 3)**, **awww**, and **28 native Soberano Rust binaries (27 core + optional Soberano Steam) + 1 `.so` shim** (0% Python, 0 runtime `jq`). Today Soberano provides its own native Rust binary for every desktop layer — retiring **13+ third-party packages** (`wayle-bin`, `nemo`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) with proven consumption reductions (`-87%` to `-92%` Shell PSS with `0 GPU FDs`, `-49.4%` total session RAM, `-95.7%` Polkit RAM, `-73%` HUD PSS, `0 MB` idle across 21 on-demand tools).
 
 ---
 
@@ -77,7 +77,7 @@ A lean, self-contained **Wayland desktop ecosystem in Rust** for **Arch Linux** 
 
 > [!TIP]
 > **23 built-in bundles + official GitHub Store (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) with 25 on-demand multi-edge architectures verified by SHA-256 — 48 distinct official Arch fonts, 48 exclusive vector cursor packs (`Hyprcursor` + `Xcursor`), and zero recycled assets; every screenshot comes from a live session with no mockups.**
-> Switch with **`Super + Ctrl + B`** or **`soberano-theme`** in the terminal (native GTK4 studio `soberano-theme-rs`, **6 tabs**: **Themes**, **Bars · 26**, **Menu · 20** for the 20 launcher layouts & 11 materials, **Lock · 23** with **Enable at Login**, **Steam · 8** with 1-click menu opt-in, and **Store · GitHub**). Each theme applies its wallpaper, bar geometry (26 presets + custom borders), dedicated typography synced across bar/GTK4/Launcher/HUD/Kitty, dashboard and Matugen scheme, adaptive GLSL 300 es shaders, animation curve, vector cursor (`Hyprcursor` + `Xcursor`), SVG emblem, and a 10-sound DSP Opus pack — all at once, with zero resident Python.
+> Switch with **`Super + Ctrl + B`** or **`soberano-theme`** in the terminal (fullscreen-ready native GTK4 studio `soberano-theme-rs`, **7 tabs**: **Themes**, **Bars · 26**, **Menu · 20** for the 20 launcher layouts & 11 materials, **Lock · 23** with 23 genuinely distinct GPU silhouettes & **Enable at Login**, **+ Tools · 12** with **120 structural layouts & 9 materials** across all 12 tools, **Steam · 8** with 1-click menu opt-in, and **Store · GitHub**). Each theme applies its wallpaper, bar geometry (26 presets + custom borders), dedicated typography synced across bar/GTK4/Launcher/HUD/Kitty, dashboard and Matugen scheme, adaptive GLSL 300 es shaders, animation curve, vector cursor (`Hyprcursor` + `Xcursor`), SVG emblem, and a 10-sound DSP Opus pack — all at once, with zero resident Python.
 
 ### Interactive Sound per Theme
 
@@ -120,6 +120,18 @@ At login, the active bundle plays its signature chime (`theme.opus`) once after 
 
 Every screen below is a native Rust binary (GTK4 + `gtk4-layer-shell` or `wgpu` + `glyphon`), with zero Electron, zero Qt WebEngine, and zero Python. Persistent panels (`soberano-audio`, `soberano-sysup-rs`, `wallpaper-picker-rs`, `display-picker-rs`) follow theme and light/dark mode switches live via inotify (`gio::FileMonitor`) without needing to close and reopen.
 
+| Soberano Welcome (`soberano-welcome-rs` · Beastie Tour) | Soberano Welcome — Folder Architecture Map |
+| :---: | :---: |
+| <img src="assets/screenshots/ferramenta-welcome.webp" width="100%"> | <img src="assets/screenshots/ferramenta-welcome-pastas.webp" width="100%"> |
+
+| Soberano Files (`soberano-files-rs` · `Super + E` · GIO Icons) | Studio `+ Tools · 12` Fullscreen (120 Layouts + 9 Materials) |
+| :---: | :---: |
+| <img src="assets/screenshots/ferramenta-files.webp" width="100%"> | <img src="assets/screenshots/ferramenta-ferramentas.webp" width="100%"> |
+
+| Studio `Lock · 23` Fullscreen (23 Distinct GPU Silhouettes) | Native `ext-session-lock-v1` Lockscreen (`soberano-lock-rs`) |
+| :---: | :---: |
+| <img src="assets/screenshots/ferramenta-bloqueio-studio.webp" width="100%"> | <img src="assets/screenshots/ferramenta-lock.webp" width="100%"> |
+
 | Soberano Studio — Biolum Reef (23 native · 26 bars) | Soberano Studio — Origami Paper (0px geometry) |
 | :---: | :---: |
 | <img src="assets/screenshots/ferramenta-temas.webp" width="100%"> | <img src="assets/screenshots/ferramenta-temas-origami.webp" width="100%"> |
@@ -156,7 +168,9 @@ Every screen below is a native Rust binary (GTK4 + `gtk4-layer-shell` or `wgpu` 
 
 | Feature | How to open | What to show |
 | :--- | :--- | :--- |
-| **48 Themes + 26 Bars + 20 Menus + Lock + Store** | `Super + Ctrl + B` | Switch between dark, light (`Yamanote Shinjuku`, `E-Ink Broadsheet`), and game-inspired themes across all **5 Studio tabs**; **`Menu · 20`** morphs launcher geometry & material live, and **`Lock · 23`** picks an independent lockscreen theme or enables `soberano-greeter` at login |
+| **Soberano Welcome (Beastie 9-Page Presentation)** | `soberano-welcome` / autostart | Multi-page FreeBSD Beastie onboarding tour covering the full `~/dotfiles` folder architecture, Studio, native tools, shortcuts, Doctor, transparent solo-dev/third-party/CNPJ notice, and a persistent startup checkbox (`<1 ms` zero-GTK exit when disabled) |
+| **Soberano Files (10 Layouts + GIO Icons)** | `Super + E` | Native Rust + GTK4 file manager replacing `nemo` (`inode/directory`), featuring tabs, dual-pane (`F3`), Quick Look (`Space`), full-color Freedesktop/GIO icon themes, live `gtk-4.0/settings.ini` sync, and 10 layouts + 9 materials |
+| **48 Themes + 26 Bars + 20 Menus + 120 Tool Layouts + Lock · 23** | `Super + Ctrl + B` | Fullscreen-capable **7-tab Studio** (`Themes`, `Bars · 26`, `Menu · 20`, `Lock · 23` with 23 distinct GPU silhouettes, `+ Tools · 12` with 10 structural layouts each + 9 materials, `Steam · 8`, and `Store · GitHub`) |
 | **Native Launcher (20 Layouts + 11 Materials)** | `Super + D` / `Super + V` / `Super + C` | Fuzzy apps + frecency, `>` Soberano actions, **Visual Clipboard** (thumbnails + color swatches), **Scientific Calculator** (`DEC`/`HEX`/`BIN`), open windows, and `--dmenu` — retires `fuzzel` + `gnome-calculator` |
 | **Native Screenshot, Editor & 11×11 Loupe** | `Print` / `Super + Shift + S` / `Super + P` | Frozen `zwlr-screencopy-manager-v1` capture, Cairo vector editor (arrows, boxes, mosaic blur, steps, text), floating pin, and pixel-accurate `11×11` Color Picker — retires `grim`, `slurp`, `swappy`, and `hyprpicker` |
 | **PipeWire Audio Manager** | `Super + Alt + O` | Create virtual channels (`Games`, `Music`, `Voice`), route apps by rule/override, build virtual microphones with mixes, and save TOML scenes (`2.6 MB PSS` headless daemon) — retires `pavucontrol` |

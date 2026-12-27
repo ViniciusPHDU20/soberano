@@ -13,7 +13,7 @@ autosave_scene = false
 # canais virtuais são apenas rotas. "channel" = opt-in: o canal default_channel
 # da cena vira o sink padrão do sistema.
 default_sink_mode = "hardware"
-# Taxa forçada nos nós virtuais (node.force-rate). O stack Soberano roda 48 kHz.
+# Taxa preferencial nos nós virtuais (audio.rate). O stack Soberano roda 48 kHz.
 sample_rate = 48000
 # Se true, lembra o último canal de cada app e o reutiliza em streams novos
 # quando não há regra/override manual (opt-in).

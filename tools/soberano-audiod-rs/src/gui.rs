@@ -26,6 +26,8 @@ const APP_ID: &str = "org.soberano.audiod";
 enum UiMsg {
     Refresh,
     Data(Value, Value, Value, Value),
+    ActionError(String),
+    ActionNotice(String),
     Offline(String),
 }
 
@@ -59,6 +61,8 @@ struct GuiState {
     refresh_again: Rc<Cell<bool>>,
     status_label: Label,
     status_dot: Label,
+    notice_label: Label,
+    notice_clear: Rc<RefCell<Option<glib::SourceId>>>,
     start_btn: Button,
     default_sink_box: GtkBox,
     default_sink_dd: DropDown,
@@ -78,23 +82,30 @@ struct GuiState {
 
 fn build_css() -> String {
     let colors = soberano_theme_style::load_matugen_gtk_css();
-    let st = soberano_theme_style::ThemeUiStyle::active();
+    let (st, texture) = soberano_theme_style::ThemeUiStyle::resolve_for_app(
+        "audio",
+        ".audio-shell",
+        ".audio-card, .audio-header",
+    );
     let shell_bg = st.shell_bg_css("@window_bg_color");
     let shell_border = st.shell_border_css("@accent_color", "@window_fg_color");
-    let texture = st.texture_css(".audio-shell", ".audio-card, .audio-header");
     let entry_sb = st.entry_and_scrollbar_css("@accent_color", "@window_fg_color");
+    let bar_alpha = (st.shell_bg_alpha * 0.94).clamp(0.55, 1.0);
+    let header_card_alpha = (st.shell_bg_alpha * 0.64).clamp(0.38, 0.86);
+    let card_alpha = (st.shell_bg_alpha * 0.78).clamp(0.46, 0.90);
     format!(
         r#"{colors}
-window.audio-window {{
-    background-color: {shell_bg};
+window.audio-window, window.audio-window.background {{
+    background-color: transparent;
+    background-image: none;
     color: @window_fg_color;
     font-family: {font_family};
 }}
 window.audio-window headerbar {{
     background-image: none;
-    background-color: @headerbar_bg_color;
+    background-color: alpha(@window_bg_color, {bar_alpha:.2});
     color: @window_fg_color;
-    border-bottom: 1px solid alpha(@window_fg_color, 0.14);
+    border-bottom: 1px solid alpha(@accent_color, 0.24);
     box-shadow: none;
 }}
 window.audio-window headerbar title,
@@ -107,7 +118,7 @@ window.audio-window headerbar windowcontrols button {{
     border: {shell_bw}px solid {shell_border};
     border-radius: {shell_radius}px;
     box-shadow: none;
-    margin: 6px;
+    margin: 0px;
     padding: 14px 16px 16px 16px;
     font-family: {font_family};
 }}
@@ -116,7 +127,7 @@ window.audio-window headerbar windowcontrols button {{
     padding: 10px 12px;
     border: {shell_bw}px solid {shell_border};
     border-radius: {card_radius}px;
-    background-color: alpha(@card_bg_color, 0.58);
+    background-color: alpha(@card_bg_color, {header_card_alpha:.2});
 }}
 .audio-title {{
     font-size: 14px;
@@ -147,7 +158,7 @@ window.audio-window headerbar windowcontrols button {{
 }}
 .audio-card {{
     background-image: none;
-    background-color: alpha(@card_bg_color, 0.72);
+    background-color: alpha(@card_bg_color, {card_alpha:.2});
     border: 1px solid alpha(@window_fg_color, 0.12);
     border-radius: {card_radius}px;
     padding: 8px 10px;
@@ -267,10 +278,17 @@ scale trough {{
     border-radius: {pill_radius}px;
     background-color: alpha(@window_fg_color, 0.14);
 }}
+scale.vertical trough {{
+    min-width: 8px;
+    min-height: 150px;
+}}
 scale highlight {{
     min-height: 6px;
     border-radius: {pill_radius}px;
     background-color: @accent_color;
+}}
+scale.vertical highlight {{
+    min-width: 8px;
 }}
 scale slider {{
     min-width: 14px;
@@ -278,6 +296,29 @@ scale slider {{
     border-radius: {pill_radius}px;
     background-color: @accent_color;
     border: 2px solid @accent_fg_color;
+}}
+.audio-shell.audio-compact .audio-card {{
+    padding: 4px 8px;
+}}
+.audio-shell.audio-compact .audio-header {{
+    padding: 6px 10px;
+}}
+.audio-console-strip {{
+    min-width: 152px;
+    padding: 10px 10px;
+}}
+.audio-rack-unit {{
+    border-left: 4px solid @accent_color;
+    padding: 6px 12px;
+}}
+.audio-grid-card {{
+    min-width: 240px;
+    padding: 12px 14px;
+}}
+.audio-shell.audio-sidebar .audio-header {{
+    min-width: 230px;
+    padding: 14px 12px;
+    border-right: 1px solid alpha(@window_fg_color, 0.14);
 }}
 notebook, notebook > stack, notebook > header, notebook > header tabs {{
     background-image: none;
@@ -290,9 +331,12 @@ notebook tab {{
     font-weight: 700;
     color: alpha(@window_fg_color, 0.66);
     background-color: transparent;
+    box-shadow: none;
+    border-bottom: 2px solid transparent;
 }}
 notebook tab:checked {{
     color: @accent_color;
+    box-shadow: none;
     border-bottom: 2px solid @accent_color;
 }}
 {entry_sb}
@@ -343,9 +387,123 @@ fn install_fresh_provider(
 /// Zero-polling directory inotify watcher: watches `~/.config/gtk-4.0` and `~/.cache`
 /// (2 FDs total) so atomic renames, newly created external theme overrides, deletions,
 /// and `matugen` writes all trigger a clean trailing-edge CssProvider swap.
+#[allow(clippy::too_many_arguments)]
+fn apply_audio_layout_chrome(
+    shell: &GtkBox,
+    header: &GtkBox,
+    notebook: &Notebook,
+    mixer_body: &GtkBox,
+    channels_col: &GtkBox,
+    apps_col: &GtkBox,
+    channels_box: &GtkBox,
+    create_row: &GtkBox,
+) {
+    let lay = soberano_theme_style::read_tool_layout("audio");
+    for cls in [
+        "audio-console",
+        "audio-split",
+        "audio-compact",
+        "audio-rack",
+        "audio-streamer",
+        "audio-grid",
+        "audio-minimal",
+        "audio-sidebar",
+        "audio-patchbay",
+    ] {
+        shell.remove_css_class(cls);
+    }
+
+    // Reset baseline orientation & order
+    shell.set_orientation(Orientation::Vertical);
+    header.set_orientation(Orientation::Horizontal);
+    notebook.set_show_tabs(true);
+    create_row.set_visible(true);
+    channels_col.set_size_request(-1, -1);
+    mixer_body.reorder_child_after(channels_col, None::<&gtk4::Widget>);
+
+    match lay.as_str() {
+        "console" => {
+            shell.add_css_class("audio-console");
+            mixer_body.set_orientation(Orientation::Vertical);
+            mixer_body.set_homogeneous(false);
+            channels_box.set_orientation(Orientation::Horizontal);
+            channels_box.set_spacing(10);
+        }
+        "split" => {
+            shell.add_css_class("audio-split");
+            mixer_body.set_orientation(Orientation::Horizontal);
+            mixer_body.set_homogeneous(true);
+            channels_box.set_orientation(Orientation::Vertical);
+            channels_box.set_spacing(6);
+        }
+        "compact" => {
+            shell.add_css_class("audio-compact");
+            mixer_body.set_orientation(Orientation::Vertical);
+            mixer_body.set_homogeneous(false);
+            channels_box.set_orientation(Orientation::Vertical);
+            channels_box.set_spacing(4);
+        }
+        "rack" => {
+            shell.add_css_class("audio-rack");
+            mixer_body.set_orientation(Orientation::Vertical);
+            mixer_body.set_homogeneous(false);
+            channels_box.set_orientation(Orientation::Vertical);
+            channels_box.set_spacing(6);
+        }
+        "streamer" => {
+            shell.add_css_class("audio-streamer");
+            mixer_body.set_orientation(Orientation::Vertical);
+            mixer_body.set_homogeneous(false);
+            mixer_body.reorder_child_after(apps_col, None::<&gtk4::Widget>);
+            channels_box.set_orientation(Orientation::Vertical);
+            channels_box.set_spacing(6);
+        }
+        "grid" => {
+            shell.add_css_class("audio-grid");
+            mixer_body.set_orientation(Orientation::Vertical);
+            mixer_body.set_homogeneous(false);
+            channels_box.set_orientation(Orientation::Vertical);
+            channels_box.set_spacing(8);
+        }
+        "minimal" => {
+            shell.add_css_class("audio-minimal");
+            notebook.set_show_tabs(false);
+            create_row.set_visible(false);
+            mixer_body.set_orientation(Orientation::Vertical);
+            mixer_body.set_homogeneous(false);
+            channels_box.set_orientation(Orientation::Vertical);
+            channels_box.set_spacing(5);
+        }
+        "sidebar" => {
+            shell.add_css_class("audio-sidebar");
+            shell.set_orientation(Orientation::Horizontal);
+            header.set_orientation(Orientation::Vertical);
+            mixer_body.set_orientation(Orientation::Vertical);
+            mixer_body.set_homogeneous(false);
+            channels_box.set_orientation(Orientation::Vertical);
+            channels_box.set_spacing(6);
+        }
+        "patchbay" => {
+            shell.add_css_class("audio-patchbay");
+            mixer_body.set_orientation(Orientation::Horizontal);
+            mixer_body.set_homogeneous(false);
+            channels_col.set_size_request(330, -1);
+            channels_box.set_orientation(Orientation::Vertical);
+            channels_box.set_spacing(5);
+        }
+        _ => {
+            mixer_body.set_orientation(Orientation::Vertical);
+            mixer_body.set_homogeneous(false);
+            channels_box.set_orientation(Orientation::Vertical);
+            channels_box.set_spacing(6);
+        }
+    }
+}
+
 fn watch_theme_changes(
     provider_slot: Rc<RefCell<Option<CssProvider>>>,
     window: ApplicationWindow,
+    on_reload: Rc<dyn Fn()>,
 ) -> Vec<gio::FileMonitor> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let cache_dir = PathBuf::from(
@@ -363,6 +521,7 @@ fn watch_theme_changes(
         let slot = Rc::clone(&provider_slot);
         let win = window.clone();
         let colors_path = colors_path.clone();
+        let on_reload = Rc::clone(&on_reload);
         Rc::new(move || {
             if let Some(id) = pending.borrow_mut().take() {
                 id.remove();
@@ -371,6 +530,7 @@ fn watch_theme_changes(
             let slot_inner = Rc::clone(&slot);
             let win_inner = win.clone();
             let colors_inner = colors_path.clone();
+            let on_reload_inner = Rc::clone(&on_reload);
             let id = glib::timeout_add_local_once(Duration::from_millis(150), move || {
                 *pending_inner.borrow_mut() = None;
                 // If matugen momentarily truncated colors.css, wait one extra beat.
@@ -380,12 +540,15 @@ fn watch_theme_changes(
                 if empty_colors {
                     let slot_retry = Rc::clone(&slot_inner);
                     let win_retry = win_inner.clone();
+                    let on_reload_retry = Rc::clone(&on_reload_inner);
                     glib::timeout_add_local_once(Duration::from_millis(200), move || {
                         install_fresh_provider(&slot_retry, Some(&win_retry));
+                        on_reload_retry();
                     });
                     return;
                 }
                 install_fresh_provider(&slot_inner, Some(&win_inner));
+                on_reload_inner();
             });
             *pending.borrow_mut() = Some(id);
         })
@@ -401,6 +564,7 @@ fn watch_theme_changes(
                 soberano_theme_style::ACTIVE_EXT_SLUG_FILE,
                 soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE,
                 soberano_theme_style::MATUGEN_LIGHT_FILE,
+                soberano_theme_style::APP_THEMES_FILE,
             ],
         ),
     ];
@@ -476,8 +640,23 @@ fn spawn_rpc_worker(
                 match cmd {
                     RpcCmd::Refresh => fetch_snapshot(&socket, &ui_tx).await,
                     RpcCmd::Action { method, params } => {
-                        if let Err(e) = ipc::rpc_call(&socket, method, params).await {
-                            eprintln!("{method}: {e}");
+                        match ipc::rpc_call(&socket, method, params).await {
+                            Ok(res) => {
+                                if method == "app.assign"
+                                    && res.get("channel_routed").and_then(|v| v.as_bool()) == Some(false)
+                                {
+                                    let _ = ui_tx.send_blocking(UiMsg::ActionNotice(
+                                        "Regra salva — canal sem saída física ativa (áudio permanece no dispositivo físico)."
+                                            .to_string(),
+                                    ));
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("{method}: {e}");
+                                let _ = ui_tx.send_blocking(UiMsg::ActionError(format!(
+                                    "{method}: {e}"
+                                )));
+                            }
                         }
                         fetch_snapshot(&socket, &ui_tx).await;
                     }
@@ -869,7 +1048,13 @@ fn rebuild_channels(
         return;
     }
 
-    for c in &list {
+    let audio_layout = soberano_theme_style::read_tool_layout("audio");
+    let is_console = audio_layout == "console";
+    let is_rack = audio_layout == "rack";
+    let is_grid = audio_layout == "grid";
+    let mut grid_row: Option<GtkBox> = None;
+
+    for (idx, c) in list.iter().enumerate() {
         let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let display_name = if name.trim().is_empty() {
@@ -880,12 +1065,21 @@ fn rebuild_channels(
         let target = c.get("target").and_then(|v| v.as_str()).unwrap_or("auto").to_string();
         let resolved = c.get("resolved_target").and_then(|v| v.as_str());
         let routed = c.get("routed").and_then(|v| v.as_bool()).unwrap_or(false);
+        let failed = c.get("failed").and_then(|v| v.as_bool()).unwrap_or(false);
         let volume_pct = c.get("volume_percent").and_then(|v| v.as_f64()).unwrap_or(100.0);
         let mute = c.get("mute").and_then(|v| v.as_bool()).unwrap_or(false);
         let node_id = c.get("node_id").and_then(|v| v.as_u64());
 
         let card = GtkBox::new(Orientation::Vertical, 6);
         card.add_css_class("audio-card");
+        if is_console {
+            card.add_css_class("audio-console-strip");
+        } else if is_rack {
+            card.add_css_class("audio-rack-unit");
+        } else if is_grid {
+            card.add_css_class("audio-grid-card");
+            card.set_hexpand(true);
+        }
         card.set_tooltip_text(Some(&format!(
             "ID: {id}\nNó: {}\nDestino: {target}\nResolvido: {}",
             node_id.map(|n| n.to_string()).unwrap_or_else(|| "—".to_string()),
@@ -899,12 +1093,19 @@ fn rebuild_channels(
         title.set_xalign(0.0);
         title.add_css_class("audio-name");
         title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        title.set_max_width_chars(28);
+        title.set_max_width_chars(if is_console { 14 } else { 28 });
         let resolved_label = resolved.map(|r| sink_label_for(sinks, r));
-        let (meta_text, meta_warn) = match (&resolved_label, routed) {
-            (Some(label), true) => (format!("Canal virtual · Saída: {label}"), false),
-            (Some(label), false) => (format!("Canal virtual · Sem rota para {label}"), true),
-            (None, _) => ("Canal virtual · Sem saída disponível".to_string(), true),
+        let (meta_text, meta_warn) = if failed {
+            (
+                "Canal virtual · Erro no PipeWire (recuperando — fallback físico)".to_string(),
+                true,
+            )
+        } else {
+            match (&resolved_label, routed) {
+                (Some(label), true) => (format!("Canal virtual · Saída: {label}"), false),
+                (Some(label), false) => (format!("Canal virtual · Sem rota para {label}"), true),
+                (None, _) => ("Canal virtual · Sem saída disponível".to_string(), true),
+            }
         };
         let meta = Label::new(Some(&meta_text));
         meta.set_xalign(0.0);
@@ -913,19 +1114,37 @@ fn rebuild_channels(
             meta.add_css_class("audio-warn");
         }
         meta.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        meta.set_max_width_chars(40);
+        meta.set_max_width_chars(if is_console { 16 } else { 40 });
         info.append(&title);
-        info.append(&meta);
+        if !is_console {
+            info.append(&meta);
+        }
         top.append(&info);
 
-        let target_idx = target_names.iter().position(|n| n == &target).unwrap_or(0) as u32;
-        let target_dd = dropdown_from_labels(&target_labels, Some(target_idx));
+        let mut row_target_names = target_names.clone();
+        let mut row_target_labels = target_labels.clone();
+        let target_idx = if target == "auto" {
+            0
+        } else if let Some(pos) = row_target_names.iter().position(|n| n == &target) {
+            pos
+        } else if let Some(pos) = resolved
+            .and_then(|r| row_target_names.iter().position(|n| n == r))
+        {
+            // Pinned USB sink renumbered (e.g. `.99` -> base) and resolved cleanly to live sink.
+            pos
+        } else {
+            // Explicitly pinned sink currently disconnected: show it honestly instead of "Automático".
+            row_target_names.push(target.clone());
+            row_target_labels.push(format!("Indisponível · {}", friendly_sink_label(&target, "")));
+            row_target_names.len() - 1
+        } as u32;
+        let target_dd = dropdown_from_labels(&row_target_labels, Some(target_idx));
         target_dd.set_tooltip_text(Some("Saída do canal (Automático segue a saída padrão)"));
         {
             let updating = updating.clone();
             let rpc_tx = rpc_tx.clone();
             let id = id.clone();
-            let names = target_names.clone();
+            let names = row_target_names;
             target_dd.connect_selected_notify(move |dd| {
                 if updating.get() {
                     return;
@@ -939,7 +1158,9 @@ fn rebuild_channels(
                 }
             });
         }
-        top.append(&target_dd);
+        if !is_console {
+            top.append(&target_dd);
+        }
 
         let remove_btn = Button::with_label("×");
         remove_btn.add_css_class("audio-btn");
@@ -954,11 +1175,20 @@ fn rebuild_channels(
         top.append(&remove_btn);
         card.append(&top);
 
-        let bottom = GtkBox::new(Orientation::Horizontal, 8);
-        let scale = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
+        let scale = if is_console {
+            let s = Scale::with_range(Orientation::Vertical, 0.0, 150.0, 1.0);
+            s.set_inverted(true);
+            s.set_size_request(36, 172);
+            s.set_halign(gtk4::Align::Center);
+            s.set_vexpand(true);
+            s
+        } else {
+            let s = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
+            s.set_hexpand(true);
+            s.set_size_request(140, -1);
+            s
+        };
         scale.set_draw_value(false);
-        scale.set_hexpand(true);
-        scale.set_size_request(140, -1);
         scale.set_value(volume_pct);
         scale.set_tooltip_text(Some("Volume do canal (0–150%)"));
         let value_label = Label::new(Some(&format!("{volume_pct:.0}%")));
@@ -977,8 +1207,6 @@ fn rebuild_channels(
                 target_val: Value::String(id.clone()),
             },
         );
-        bottom.append(&scale);
-        bottom.append(&value_label);
 
         let mute_btn = ToggleButton::with_label("Mudo");
         mute_btn.add_css_class("audio-btn");
@@ -999,10 +1227,42 @@ fn rebuild_channels(
                 );
             });
         }
-        bottom.append(&mute_btn);
-        card.append(&bottom);
 
-        st.channels_box.append(&card);
+        if is_console {
+            value_label.set_halign(gtk4::Align::Center);
+            card.append(&value_label);
+            card.append(&scale);
+            card.append(&target_dd);
+            card.append(&mute_btn);
+        } else if is_rack {
+            let rack_bar = GtkBox::new(Orientation::Horizontal, 10);
+            rack_bar.append(&scale);
+            rack_bar.append(&value_label);
+            rack_bar.append(&mute_btn);
+            card.append(&rack_bar);
+        } else {
+            let bottom = GtkBox::new(Orientation::Horizontal, 8);
+            bottom.append(&scale);
+            bottom.append(&value_label);
+            bottom.append(&mute_btn);
+            card.append(&bottom);
+        }
+
+        if is_grid {
+            if idx % 2 == 0 {
+                let row = GtkBox::new(Orientation::Horizontal, 8);
+                row.set_homogeneous(true);
+                row.append(&card);
+                st.channels_box.append(&row);
+                grid_row = Some(row);
+            } else if let Some(ref row) = grid_row {
+                row.append(&card);
+            } else {
+                st.channels_box.append(&card);
+            }
+        } else {
+            st.channels_box.append(&card);
+        }
         st.channel_rows.push(ChannelRow {
             id,
             scale,
@@ -1440,10 +1700,12 @@ fn apply_data(state: &Rc<RefCell<GuiState>>, status: Value, devices: Value, stre
         scene_name.clone()
     };
     let dirty = status.get("scene_dirty").and_then(|v| v.as_bool()).unwrap_or(false);
+    let degraded = status.get("degraded").and_then(|v| v.as_bool()).unwrap_or(false);
 
     let status_line = format!(
-        "PipeWire {pw_version} · Cena: {scene_display}{}",
-        if dirty { " · Alterações não salvas" } else { "" }
+        "PipeWire {pw_version} · Cena: {scene_display}{}{}",
+        if dirty { " · Alterações não salvas" } else { "" },
+        if degraded { " · Modo degradado (fallback físico)" } else { "" }
     );
     let devices_sig = devices_ui_sig(&devices);
     let header_sig = format!(
@@ -1459,27 +1721,46 @@ fn apply_data(state: &Rc<RefCell<GuiState>>, status: Value, devices: Value, stre
         if let Some(arr) = status.get("channels").and_then(|c| c.as_array()) {
             for c in arr {
                 items.push(format!(
-                    "{}|{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}|{}|{}",
                     c.get("id").and_then(|v| v.as_str()).unwrap_or(""),
                     c.get("name").and_then(|v| v.as_str()).unwrap_or(""),
                     c.get("node_id").and_then(|v| v.as_u64()).unwrap_or(0),
                     c.get("target").and_then(|v| v.as_str()).unwrap_or(""),
                     c.get("resolved_target").and_then(|v| v.as_str()).unwrap_or(""),
                     c.get("routed").and_then(|v| v.as_bool()).unwrap_or(false),
+                    c.get("failed").and_then(|v| v.as_bool()).unwrap_or(false),
                 ));
             }
         }
-        format!("{}|{}", devices_sig, items.join(";"))
+        let lay_tag = soberano_theme_style::read_tool_layout("audio");
+        format!("{}|{}|{}", lay_tag, devices_sig, items.join(";"))
     };
     let apps_sig = {
         let mut items: Vec<String> = Vec::new();
         if let Some(arr) = streams.get("streams").and_then(|s| s.as_array()) {
             for a in arr {
+                // Use only the rendered display title (not volatile media_name when app_name
+                // is present) so switching songs or browser tabs does not rebuild app rows
+                // and tear down open channel dropdowns or active volume drags.
+                let display = a
+                    .get("app_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        a.get("media_name")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| {
+                        a.get("binary")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or("");
                 items.push(format!(
-                    "{}|{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}",
                     a.get("id").and_then(|v| v.as_u64()).unwrap_or(0),
-                    a.get("app_name").and_then(|v| v.as_str()).unwrap_or(""),
-                    a.get("media_name").and_then(|v| v.as_str()).unwrap_or(""),
+                    display,
                     a.get("binary").and_then(|v| v.as_str()).unwrap_or(""),
                     a.get("channel").and_then(|v| v.as_str()).unwrap_or(""),
                     a.get("is_input").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -1501,6 +1782,11 @@ fn apply_data(state: &Rc<RefCell<GuiState>>, status: Value, devices: Value, stre
     st.updating.set(true);
     st.status_dot.set_text("●");
     st.status_dot.remove_css_class("audio-dot-offline");
+    if degraded {
+        st.status_label.add_css_class("audio-warn");
+    } else {
+        st.status_label.remove_css_class("audio-warn");
+    }
     st.start_btn.set_visible(false);
     st.status_label.set_text(&status_line);
     st.status_label.set_tooltip_text(Some(&format!(
@@ -1543,6 +1829,30 @@ fn apply_data(state: &Rc<RefCell<GuiState>>, status: Value, devices: Value, stre
         rebuild_scenes(&mut st, &scenes);
         st.updating.set(false);
     }
+}
+
+fn show_notice(state: &Rc<RefCell<GuiState>>, text: &str, is_error: bool) {
+    let (label, timer_slot) = {
+        let st = state.borrow();
+        (st.notice_label.clone(), st.notice_clear.clone())
+    };
+    if let Some(prev) = timer_slot.borrow_mut().take() {
+        prev.remove();
+    }
+    label.set_text(text);
+    if is_error {
+        label.add_css_class("audio-warn");
+    } else {
+        label.remove_css_class("audio-warn");
+    }
+    label.set_visible(true);
+    let lbl_clear = label.clone();
+    let slot_clear = timer_slot.clone();
+    let id = glib::timeout_add_local_once(Duration::from_secs(5), move || {
+        *slot_clear.borrow_mut() = None;
+        lbl_clear.set_visible(false);
+    });
+    *timer_slot.borrow_mut() = Some(id);
 }
 
 fn apply_offline(state: &Rc<RefCell<GuiState>>, err: &str) {
@@ -1600,7 +1910,6 @@ fn build_ui(app: &Application, socket: PathBuf) {
         .default_height(height)
         .build();
     window.add_css_class("audio-window");
-    let theme_monitors = watch_theme_changes(Rc::clone(&provider_slot), window.clone());
 
     let shell = GtkBox::new(Orientation::Vertical, 10);
     shell.add_css_class("audio-shell");
@@ -1652,6 +1961,23 @@ fn build_ui(app: &Application, socket: PathBuf) {
     save_btn.add_css_class("audio-btn-primary");
     header.append(&save_btn);
 
+    let style_btn = Button::from_icon_name("applications-graphics-symbolic");
+    style_btn.add_css_class("audio-btn");
+    style_btn.set_tooltip_text(Some("Personalizar estilo do Soberano Audio no Studio"));
+    style_btn.connect_clicked(|_| {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let bin = PathBuf::from(home).join("dotfiles/scripts/soberano-theme-rs");
+        let _ = std::process::Command::new("setsid")
+            .arg("-f")
+            .arg(bin)
+            .args(["ferramentas", "--tool", "audio"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    });
+    header.append(&style_btn);
+
     let start_btn = Button::with_label("Iniciar serviço");
     start_btn.add_css_class("audio-btn");
     start_btn.set_tooltip_text(Some("systemctl --user start soberano-audiod.service"));
@@ -1659,6 +1985,13 @@ fn build_ui(app: &Application, socket: PathBuf) {
     header.append(&start_btn);
 
     shell.append(&header);
+
+    let notice_label = Label::new(None);
+    notice_label.set_xalign(0.0);
+    notice_label.set_wrap(true);
+    notice_label.add_css_class("audio-meta");
+    notice_label.set_visible(false);
+    shell.append(&notice_label);
 
     // ---- notebook ----
     let notebook = Notebook::new();
@@ -1673,18 +2006,20 @@ fn build_ui(app: &Application, socket: PathBuf) {
         .vexpand(true)
         .hexpand(true)
         .build();
-    let output_page = GtkBox::new(Orientation::Vertical, 8);
+    let output_page = GtkBox::new(Orientation::Vertical, 12);
     output_page.set_margin_top(8);
     output_page.set_margin_bottom(8);
     output_page.set_margin_start(2);
     output_page.set_margin_end(2);
 
+    let channels_col = GtkBox::new(Orientation::Vertical, 8);
+    channels_col.set_hexpand(true);
     let ch_title = Label::new(Some("CANAIS"));
     ch_title.set_xalign(0.0);
     ch_title.add_css_class("audio-section-title");
-    output_page.append(&ch_title);
+    channels_col.append(&ch_title);
     let channels_box = GtkBox::new(Orientation::Vertical, 6);
-    output_page.append(&channels_box);
+    channels_col.append(&channels_box);
 
     let create_row = GtkBox::new(Orientation::Horizontal, 6);
     let name_entry = Entry::new();
@@ -1695,14 +2030,29 @@ fn build_ui(app: &Application, socket: PathBuf) {
     create_btn.add_css_class("audio-btn");
     create_row.append(&name_entry);
     create_row.append(&create_btn);
-    output_page.append(&create_row);
+    channels_col.append(&create_row);
 
+    let apps_col = GtkBox::new(Orientation::Vertical, 8);
+    apps_col.set_hexpand(true);
     let app_title = Label::new(Some("APLICATIVOS"));
     app_title.set_xalign(0.0);
     app_title.add_css_class("audio-section-title");
-    output_page.append(&app_title);
+    apps_col.append(&app_title);
     let apps_box = GtkBox::new(Orientation::Vertical, 6);
-    output_page.append(&apps_box);
+    apps_col.append(&apps_box);
+
+    output_page.append(&channels_col);
+    output_page.append(&apps_col);
+    apply_audio_layout_chrome(
+        &shell,
+        &header,
+        &notebook,
+        &output_page,
+        &channels_col,
+        &apps_col,
+        &channels_box,
+        &create_row,
+    );
 
     output_scroll.set_child(Some(&output_page));
     notebook.append_page(&output_scroll, Some(&Label::new(Some("Mixer"))));
@@ -1756,6 +2106,8 @@ fn build_ui(app: &Application, socket: PathBuf) {
         refresh_again: Rc::new(Cell::new(false)),
         status_label: status_label.clone(),
         status_dot: status_dot.clone(),
+        notice_label: notice_label.clone(),
+        notice_clear: Rc::new(RefCell::new(None)),
         start_btn: start_btn.clone(),
         default_sink_box,
         default_sink_dd: placeholder_sink,
@@ -1770,9 +2122,29 @@ fn build_ui(app: &Application, socket: PathBuf) {
         scenes_sig: String::new(),
         channel_rows: Vec::new(),
         app_rows: Vec::new(),
-        _theme_monitors: theme_monitors,
+        _theme_monitors: Vec::new(),
     }));
     let weak = Rc::downgrade(&state);
+    {
+        let sh_m = shell.clone();
+        let hd_m = header.clone();
+        let nb_m = notebook.clone();
+        let mb_m = output_page.clone();
+        let cc_m = channels_col.clone();
+        let ac_m = apps_col.clone();
+        let cb_m = state.borrow().channels_box.clone();
+        let cr_m = create_row.clone();
+        let weak_m = weak.clone();
+        let monitors = watch_theme_changes(
+            Rc::clone(&provider_slot),
+            window.clone(),
+            Rc::new(move || {
+                apply_audio_layout_chrome(&sh_m, &hd_m, &nb_m, &mb_m, &cc_m, &ac_m, &cb_m, &cr_m);
+                schedule_refresh(&weak_m);
+            }),
+        );
+        state.borrow_mut()._theme_monitors = monitors;
+    }
 
     // Header actions
     {
@@ -1795,39 +2167,55 @@ fn build_ui(app: &Application, socket: PathBuf) {
     }
     {
         let rpc_tx = rpc_tx.clone();
-        let name_entry = name_entry.clone();
+        let name_entry_cb = name_entry.clone();
         let known_channels = known_channels.clone();
-        create_btn.connect_clicked(move |_| {
-            let name = name_entry.text().trim().to_string();
+        let do_create = Rc::new(move || {
+            let name = name_entry_cb.text().trim().to_string();
             if name.is_empty() {
                 return;
             }
             let id = unique_slug(&slugify(&name), &known_channels.borrow());
-            name_entry.set_text("");
+            name_entry_cb.set_text("");
             send_rpc(
                 &rpc_tx,
                 "channel.create",
                 json!({ "id": id, "name": name }),
             );
         });
+        {
+            let do_create = Rc::clone(&do_create);
+            create_btn.connect_clicked(move |_| do_create());
+        }
+        {
+            let do_create = Rc::clone(&do_create);
+            name_entry.connect_activate(move |_| do_create());
+        }
     }
     {
         let rpc_tx = rpc_tx.clone();
-        let new_scene_entry = new_scene_entry.clone();
+        let new_scene_entry_cb = new_scene_entry.clone();
         let known_scenes = known_scenes.clone();
-        save_as_btn.connect_clicked(move |_| {
-            let name = new_scene_entry.text().trim().to_string();
+        let do_save_as = Rc::new(move || {
+            let name = new_scene_entry_cb.text().trim().to_string();
             if name.is_empty() {
                 return;
             }
             let id = unique_slug(&slugify(&name), &known_scenes.borrow());
-            new_scene_entry.set_text("");
+            new_scene_entry_cb.set_text("");
             send_rpc(
                 &rpc_tx,
                 "scene.save",
                 json!({ "id": id, "name": name }),
             );
         });
+        {
+            let do_save_as = Rc::clone(&do_save_as);
+            save_as_btn.connect_clicked(move |_| do_save_as());
+        }
+        {
+            let do_save_as = Rc::clone(&do_save_as);
+            new_scene_entry.connect_activate(move |_| do_save_as());
+        }
     }
 
     // Persistent RPC worker: one thread + one current_thread runtime for every action and
@@ -1850,6 +2238,8 @@ fn build_ui(app: &Application, socket: PathBuf) {
                         apply_data(&state, status, devices, streams, scenes);
                         finish_refresh(&weak);
                     }
+                    UiMsg::ActionError(msg) => show_notice(&state, &msg, true),
+                    UiMsg::ActionNotice(msg) => show_notice(&state, &msg, false),
                     UiMsg::Offline(e) => {
                         apply_offline(&state, &e);
                         finish_refresh(&weak);

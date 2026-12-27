@@ -3,9 +3,8 @@
 use soberano_theme_style::{load_matugen_gtk_css, ThemeUiStyle};
 
 pub fn build_css() -> String {
-    let st = ThemeUiStyle::active();
+    let (st, texture) = ThemeUiStyle::resolve_for_app("shot", ".shot-shell", ".shot-toolbar");
     let colors = load_matugen_gtk_css();
-    let texture = st.texture_css(".shot-shell", ".shot-panel");
     let resets = st.entry_and_scrollbar_css("@accent_color", "@window_fg_color");
 
     let border_col = if st.neutral_shell_border {
@@ -25,7 +24,8 @@ pub fn build_css() -> String {
         "{colors}\n\
         window.shot-overlay, window.shot-overlay.background {{ background-color: transparent; }}\n\
         window.shot-editor, window.shot-editor.background {{\n\
-            background-color: {shell_bg};\n\
+            background-color: transparent;\n\
+            background-image: none;\n\
             color: @window_fg_color;\n\
             font-family: {font};\n\
         }}\n\
@@ -42,6 +42,7 @@ pub fn build_css() -> String {
             padding: 6px 10px;\n\
         }}\n\
         button.shot-tool {{\n\
+            background-image: none;\n\
             background-color: transparent;\n\
             border: 1px solid transparent;\n\
             border-radius: {ctrl_r}px;\n\
@@ -51,15 +52,18 @@ pub fn build_css() -> String {
             font-weight: 700;\n\
         }}\n\
         button.shot-tool:hover {{\n\
+            background-image: none;\n\
             background-color: alpha(@accent_color, 0.14);\n\
             border-color: alpha(@accent_color, 0.38);\n\
         }}\n\
         button.shot-tool.active {{\n\
+            background-image: none;\n\
             background-color: alpha(@accent_color, 0.25);\n\
             border-color: @accent_color;\n\
             color: @accent_color;\n\
         }}\n\
         button.shot-primary {{\n\
+            background-image: none;\n\
             background-color: @accent_color;\n\
             color: @accent_fg_color;\n\
             border: none;\n\
@@ -68,7 +72,7 @@ pub fn build_css() -> String {
             font-size: 12px;\n\
             font-weight: 800;\n\
         }}\n\
-        button.shot-primary:hover {{ opacity: 0.90; }}\n\
+        button.shot-primary:hover {{ background-image: none; opacity: 0.90; }}\n\
         .shot-status {{\n\
             color: alpha(@window_fg_color, 0.70);\n\
             font-size: 11.5px;\n\

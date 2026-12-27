@@ -42,6 +42,7 @@ pub const STEAM_LAYOUT_FILE: &str = "soberano_steam_layout.txt";
 pub const STEAM_MATERIAL_FILE: &str = "soberano_steam_material.txt";
 pub const STEAM_SCALE_FILE: &str = "soberano_steam_scale.txt";
 pub const STEAM_OPACITY_FILE: &str = "soberano_steam_opacity.txt";
+pub const APP_THEMES_FILE: &str = "soberano_app_themes.toml";
 
 /// Returns `true` when the currently applied theme uses Matugen light mode.
 ///
@@ -1886,8 +1887,8 @@ pub const STEAM_MATERIALS: &[SteamMaterialMeta] = &[
     SteamMaterialMeta {
         material: SteamMaterial::Auto,
         slug: "auto",
-        title: "Herda do Tema",
-        summary: "Segue exatamente os raios, fonte e textura do tema Soberano ativo.",
+        title: "Tema do Sistema",
+        summary: "Segue automaticamente os raios, fonte e textura do tema ativo do sistema.",
     },
     SteamMaterialMeta {
         material: SteamMaterial::DeckOled,
@@ -1981,7 +1982,7 @@ impl SteamMaterial {
                      .steam-topbar { background-color: alpha(@card_bg_color, 0.98); border-bottom: 2px solid alpha(@accent_color, 0.55); }\n\
                      .steam-card, .steam-hero-card { background-color: alpha(@card_bg_color, 0.98); border: 1px solid alpha(@window_fg_color, 0.16); }\n"
                 } else {
-                    "window.steam-window, .steam-root { background-color: rgba(2, 3, 5, 1.0); background-image: radial-gradient(ellipse at 50% 0%, alpha(@accent_color, 0.16), transparent 58%); }\n\
+                    ".steam-root { background-color: rgba(2, 3, 5, 0.96); background-image: radial-gradient(ellipse at 50% 0%, alpha(@accent_color, 0.16), transparent 58%); }\n\
                      .steam-topbar { background-color: rgba(6, 8, 12, 0.98); border-bottom: 2px solid alpha(@accent_color, 0.52); }\n\
                      .steam-sidebar { background-color: rgba(5, 7, 10, 0.98); border-right: 1px solid alpha(@accent_color, 0.28); }\n\
                      .steam-card, .steam-hero-card { background-color: rgba(10, 12, 17, 0.97); border: 1px solid alpha(@accent_color, 0.34); }\n\
@@ -2172,6 +2173,1517 @@ pub fn write_steam_opacity_setting(opacity: u32) -> std::io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     fs::write(path, format!("{}\n", opacity.clamp(60, 100)))
+}
+
+// ============================================================================
+// Unified Level-3 App Overrides ("Mother Theme + Independent Child Materials")
+// ============================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuiteAppMeta {
+    pub slug: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+    pub bin_name: &'static str,
+    pub has_layouts: bool,
+}
+
+pub const SUITE_APPS: &[SuiteAppMeta] = &[
+    SuiteAppMeta {
+        slug: "files",
+        title: "Soberano Files",
+        summary: "Gerenciador de arquivos nativo (abas, painel duplo, preview e 5 layouts).",
+        bin_name: "soberano-files-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "audio",
+        title: "Soberano Audio",
+        summary: "Mixer PipeWire, EQ paramétrico, saída/entrada e roteamento por app.",
+        bin_name: "soberano-audiod-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "wallpaper",
+        title: "Wallpapers & Oficina",
+        summary: "Galeria estática, Wallpaper Engine e Oficina Steam integrada.",
+        bin_name: "wallpaper-picker-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "sysup",
+        title: "Central de Updates",
+        summary: "Atualização do sistema, modo autônomo e pré-voo Doctor.",
+        bin_name: "soberano-sysup-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "displays",
+        title: "Monitores & Display",
+        summary: "Arrasto 1:1 de telas, resolução, Hz, VRR e escala.",
+        bin_name: "display-picker-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "overview",
+        title: "Overview & Alt+Tab",
+        summary: "Visão panorâmica de workspaces e alternador visual de janelas.",
+        bin_name: "soberano-overview-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "session",
+        title: "Menu de Sessão",
+        summary: "Desligar, reiniciar, hibernar S4, bloquear e sair da sessão.",
+        bin_name: "soberano-session-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "keybinds",
+        title: "Atalhos & Ajuda",
+        summary: "Guia buscável em tempo real de todos os atalhos do Hyprland.",
+        bin_name: "soberano-keybinds-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "hardware",
+        title: "Hardware & Energia",
+        summary: "Menu rápido de energia, GPU, CPU e telemetria.",
+        bin_name: "soberano-hardware-menu-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "polkit",
+        title: "Autenticação Polkit",
+        summary: "Diálogo nativo de autorização administrativa em Rust + GTK4.",
+        bin_name: "soberano-polkit-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "shot",
+        title: "Captura & Editor",
+        summary: "Ferramenta nativa de screenshot, anotações e lupa de pixels.",
+        bin_name: "soberano-shot-rs",
+        has_layouts: true,
+    },
+    SuiteAppMeta {
+        slug: "studio",
+        title: "Soberano Studio",
+        summary: "O próprio estúdio de temas, presets, menu, bloqueio e loja.",
+        bin_name: "soberano-theme-rs",
+        has_layouts: true,
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolLayoutMeta {
+    pub slug: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+    pub badge: &'static str,
+}
+
+pub const FILES_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Tema do Sistema",
+        summary: "Segue automaticamente o layout padrão com barra lateral de locais e lista limpa.",
+        badge: "SISTEMA",
+    },
+    ToolLayoutMeta {
+        slug: "clean",
+        title: "Limpo Moderno",
+        summary: "Espaçamento amplo, navegação equilibrada e leitura arejada de pastas.",
+        badge: "CLÁSSICO",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Compacto Denso",
+        summary: "Trilho enxuto e máxima quantidade de arquivos visíveis por tela.",
+        badge: "DENSO",
+    },
+    ToolLayoutMeta {
+        slug: "studio",
+        title: "Studio · Quick Look",
+        summary: "Três colunas com painel de pré-visualização rápida sempre integrado à direita.",
+        badge: "3 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "cyber",
+        title: "Cyber · Painel Duplo",
+        summary: "Arquitetura em painel duplo dividido (F3) com moldura tática 0px.",
+        badge: "SPLIT",
+    },
+    ToolLayoutMeta {
+        slug: "commander",
+        title: "Commander · 2 Painéis",
+        summary: "Dois painéis independentes lado a lado sem barra lateral (estilo Norton/MC).",
+        badge: "COMMANDER",
+    },
+    ToolLayoutMeta {
+        slug: "gallery",
+        title: "Galeria · Contact Sheet",
+        summary: "Abre direto em grade de miniaturas grandes com foco visual em mídia e pastas.",
+        badge: "GALERIA",
+    },
+    ToolLayoutMeta {
+        slug: "focus",
+        title: "Foco Teclado · Zen",
+        summary: "Oculta a barra lateral e dedica 100% da largura aos arquivos e busca rápida.",
+        badge: "ZEN",
+    },
+    ToolLayoutMeta {
+        slug: "bottom-bar",
+        title: "Barra Inferior · Deck",
+        summary: "Barra de navegação, busca e ações posicionada na base da janela.",
+        badge: "BASE",
+    },
+    ToolLayoutMeta {
+        slug: "right-sidebar",
+        title: "Sidebar Direita",
+        summary: "Espelha o painel de locais, favoritos e discos para a lateral direita.",
+        badge: "DIREITA",
+    },
+];
+
+pub const AUDIO_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Clássico · Abas",
+        summary: "Cabeçalho de saída/cena com abas Mixer e Cenas e canais em cartões horizontais.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "console",
+        title: "Mesa Console · Faders",
+        summary: "Mesa de som profissional com canais lado a lado e faders verticais reais.",
+        badge: "PRO DESK",
+    },
+    ToolLayoutMeta {
+        slug: "split",
+        title: "Split Estúdio · 2 Colunas",
+        summary: "Canais de áudio na coluna esquerda e Aplicativos/Roteamento simultâneos na direita.",
+        badge: "2 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Compacto Tático",
+        summary: "Faixas enxutas de alta densidade ocupando o mínimo de altura na tela.",
+        badge: "ENXUTO",
+    },
+    ToolLayoutMeta {
+        slug: "rack",
+        title: "Rack 19\" · Estúdio",
+        summary: "Módulos horizontais largos estilo rack de estúdio com medidor técnico e botões alinhados.",
+        badge: "RACK 19\"",
+    },
+    ToolLayoutMeta {
+        slug: "streamer",
+        title: "Broadcast · Streamer",
+        summary: "Aplicativos ativos em destaque no topo para roteamento imediato e canais logo abaixo.",
+        badge: "STREAMER",
+    },
+    ToolLayoutMeta {
+        slug: "grid",
+        title: "Grade de Blocos · 2×2",
+        summary: "Canais organizados em grade de cartões largos de 2 colunas com leitura de volume destacada.",
+        badge: "2×2 GRID",
+    },
+    ToolLayoutMeta {
+        slug: "minimal",
+        title: "Strip Flutuante",
+        summary: "Modo enxuto sem abas secundárias focado apenas nos faders principais e saída.",
+        badge: "MINIMAL",
+    },
+    ToolLayoutMeta {
+        slug: "sidebar",
+        title: "Estúdio · Barra Lateral",
+        summary: "Controle de saída, cenas e novo canal numa barra lateral fixa à esquerda + mixer à direita.",
+        badge: "SIDEBAR",
+    },
+    ToolLayoutMeta {
+        slug: "patchbay",
+        title: "Patchbay · Roteamento",
+        summary: "Coluna esquerda compacta de destinos/canais e coluna direita ampla de streams e cenas.",
+        badge: "PATCHBAY",
+    },
+];
+
+pub const WALLPAPER_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Cinema Split",
+        summary: "Palco Hero em destaque à esquerda e grade visual de papéis de parede à direita.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "gallery",
+        title: "Galeria Full · 5 Colunas",
+        summary: "Oculta a coluna lateral e expande a grade de papéis de parede de ponta a ponta.",
+        badge: "5 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "banner",
+        title: "Banner Topo + Grade",
+        summary: "Faixa horizontal compacta de destaque no topo com grade 4 colunas logo abaixo.",
+        badge: "BANNER",
+    },
+    ToolLayoutMeta {
+        slug: "mirrored",
+        title: "Vitrine Direita",
+        summary: "Grade de seleção à esquerda e painel Hero de detalhes à direita.",
+        badge: "ESPELHADO",
+    },
+    ToolLayoutMeta {
+        slug: "cinema",
+        title: "Palco Cinema · 2 Colunas",
+        summary: "Hero panorâmico ampliado à esquerda com galeria curatorial de 2 colunas largas.",
+        badge: "CINEMA",
+    },
+    ToolLayoutMeta {
+        slug: "wall",
+        title: "Mural 6 Colunas",
+        summary: "Deck ampliado sem palco lateral exibindo 6 colunas simultâneas de miniaturas.",
+        badge: "6 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "strip",
+        title: "Faixa Inferior · Dock",
+        summary: "Grade 4 colunas ocupando o topo e faixa horizontal de preview/ação ancorada na base.",
+        badge: "BASE",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Deck Rápido · Compacto",
+        summary: "Janela menor e ágil (1040px) focada em troca rápida com 3 colunas limpas.",
+        badge: "COMPACTO",
+    },
+    ToolLayoutMeta {
+        slug: "wide-split",
+        title: "Estúdio Panorâmico",
+        summary: "Deck ultra-largo (1600px) unindo palco Hero à esquerda e 4 colunas à direita.",
+        badge: "ULTRAWIDE",
+    },
+    ToolLayoutMeta {
+        slug: "showcase",
+        title: "Curadoria · Cards Grandes",
+        summary: "Banner superior enxuto com grade de 2 colunas gigantes para avaliar detalhes.",
+        badge: "VITRINE",
+    },
+];
+
+pub const SYSUP_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Central Clássica",
+        summary: "Painel central vertical equilibrado com telemetria Doctor, modo e agendamento.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "wide",
+        title: "Dashboard · 2 Colunas",
+        summary: "Painel largo dividido: telemetria e agendamento na esquerda, perfis na direita.",
+        badge: "2 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "dock",
+        title: "Gaveta Lateral Direita",
+        summary: "Ancorado na borda direita em altura total como centro de controle lateral.",
+        badge: "DIREITA",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Compacto Rápido",
+        summary: "Cartão enxuto de 480px focado em atualização em 1 clique.",
+        badge: "ENXUTO",
+    },
+    ToolLayoutMeta {
+        slug: "dock-left",
+        title: "Gaveta Lateral Esquerda",
+        summary: "Painel vertical de altura total ancorado na borda esquerda da tela.",
+        badge: "ESQUERDA",
+    },
+    ToolLayoutMeta {
+        slug: "banner-top",
+        title: "Faixa Superior · Topo",
+        summary: "Centro horizontal amplo ancorado no topo com os 3 perfis lado a lado.",
+        badge: "FAIXA TOPO",
+    },
+    ToolLayoutMeta {
+        slug: "cards-row",
+        title: "Perfis em 3 Colunas",
+        summary: "Janela larga centralizada exibindo os 3 modos de atualização em cartões lado a lado.",
+        badge: "3 CARDS",
+    },
+    ToolLayoutMeta {
+        slug: "split-flipped",
+        title: "Split Invertido",
+        summary: "Modos de compilação em destaque na esquerda e telemetria/agenda na direita.",
+        badge: "ESPELHADO",
+    },
+    ToolLayoutMeta {
+        slug: "terminal",
+        title: "Console Técnico · CLI",
+        summary: "Tipografia monoespaçada, bordas retas 0px e proporção técnica de terminal.",
+        badge: "TERMINAL",
+    },
+    ToolLayoutMeta {
+        slug: "minimal",
+        title: "Disparo Expresso",
+        summary: "Oculta agenda avançada e deixa apenas contadores, perfis e botão Atualizar.",
+        badge: "EXPRESSO",
+    },
+];
+
+pub const DISPLAYS_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Grade 4 Colunas",
+        summary: "Modal clássico com monitor no topo e grade de resoluções/Hz em 4 colunas.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "split",
+        title: "Split Lateral · 2 Colunas",
+        summary: "Controles de monitor, VRR, rotação e escala na esquerda e resoluções na direita.",
+        badge: "2 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "wide",
+        title: "Estúdio Largo · 5 Colunas",
+        summary: "Janela panorâmica de 1180px exibindo 5 colunas de modos simultaneamente.",
+        badge: "5 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Compacto · 2 Colunas",
+        summary: "Seletor vertical estreito de 640px ideal para telas menores ou ajustes rápidos.",
+        badge: "ENXUTO",
+    },
+    ToolLayoutMeta {
+        slug: "split-right",
+        title: "Split Invertido",
+        summary: "Grade de resoluções/Hz à esquerda e controles de monitor/VRR/escala à direita.",
+        badge: "ESPELHADO",
+    },
+    ToolLayoutMeta {
+        slug: "list",
+        title: "Lista Técnica · 1 Coluna",
+        summary: "Cada resolução e taxa de atualização em faixa horizontal limpa de leitura imediata.",
+        badge: "LISTA",
+    },
+    ToolLayoutMeta {
+        slug: "dock-right",
+        title: "Gaveta Direita",
+        summary: "Painel vertical compacto de 520px ancorado no lado direito da tela.",
+        badge: "DIREITA",
+    },
+    ToolLayoutMeta {
+        slug: "dock-left",
+        title: "Gaveta Esquerda",
+        summary: "Painel vertical compacto de 520px ancorado no lado esquerdo da tela.",
+        badge: "ESQUERDA",
+    },
+    ToolLayoutMeta {
+        slug: "ultra",
+        title: "Mural 6 Colunas",
+        summary: "Painel panorâmico de 1360px exibindo 6 colunas de modos lado a lado.",
+        badge: "6 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "focused",
+        title: "Mesa de Controle · Dual",
+        summary: "Controles organizados em 2 colunas no topo sobre grade equilibrada de 3 colunas.",
+        badge: "MESA",
+    },
+];
+
+pub const OVERVIEW_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Grade 5×2 Panorâmica",
+        summary: "Visão clássica em 2 linhas de 5 workspaces centralizada sobre o desktop.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "strip",
+        title: "Faixa Horizontal · 5×1",
+        summary: "Cinco workspaces alinhados em uma única faixa panorâmica centralizada.",
+        badge: "5×1 FAIXA",
+    },
+    ToolLayoutMeta {
+        slug: "focus",
+        title: "Foco Amplo · 3×2",
+        summary: "Miniaturas bem maiores em grade 3×2 para leitura imediata das janelas.",
+        badge: "3×2 AMPLO",
+    },
+    ToolLayoutMeta {
+        slug: "dock-top",
+        title: "Dock Superior · 6×1",
+        summary: "Faixa panorâmica de 6 workspaces ancorada no topo estilo Mission Control.",
+        badge: "TOPO",
+    },
+    ToolLayoutMeta {
+        slug: "dock-bottom",
+        title: "Dock Inferior · 6×1",
+        summary: "Faixa de 6 workspaces ancorada na base da tela deixando o desktop livre acima.",
+        badge: "BASE",
+    },
+    ToolLayoutMeta {
+        slug: "cinema",
+        title: "Cinema · 4×2",
+        summary: "Oito miniaturas amplas em grade simétrica 4×2 com escala aumentada.",
+        badge: "4×2 CINEMA",
+    },
+    ToolLayoutMeta {
+        slug: "quad",
+        title: "Quadrante Gigante · 2×2",
+        summary: "Quatro miniaturas gigantes (escala 0.28) para inspecionar janelas em detalhe.",
+        badge: "2×2 GIGANTE",
+    },
+    ToolLayoutMeta {
+        slug: "tower",
+        title: "Torre Vertical · 2×5",
+        summary: "Grade vertical de 2 colunas × 5 linhas ideal para monitores altos ou fluxos laterais.",
+        badge: "2×5 TORRE",
+    },
+    ToolLayoutMeta {
+        slug: "panorama",
+        title: "Panorama · 8×1",
+        summary: "Oito workspaces lado a lado numa única linha panorâmica de ponta a ponta.",
+        badge: "8×1 LINHA",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Mini Grade · 5×2",
+        summary: "Todos os 10 workspaces em formato compacto discreto no centro da tela.",
+        badge: "MINI",
+    },
+];
+
+pub const SESSION_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Grade 3×2 Clássica",
+        summary: "Seis cartões de energia organizados em grade simétrica 3×2 com atalhos.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "dock",
+        title: "Dock Horizontal · 1×6",
+        summary: "Todas as 6 ações de energia alinhadas lado a lado em uma barra horizontal.",
+        badge: "1×6 DOCK",
+    },
+    ToolLayoutMeta {
+        slug: "medallions",
+        title: "Medalhões Circulares",
+        summary: "Botões circulares amplos estilo console flutuando no centro da tela.",
+        badge: "CIRCULAR",
+    },
+    ToolLayoutMeta {
+        slug: "vertical",
+        title: "Lista Vertical · Menu",
+        summary: "Menu vertical estreito com linhas horizontais rápidas para teclado.",
+        badge: "LISTA",
+    },
+    ToolLayoutMeta {
+        slug: "hero-2x3",
+        title: "Cartões Hero · 2×3",
+        summary: "Duas colunas largas com 3 linhas de cartões de energia de alto impacto.",
+        badge: "2×3 HERO",
+    },
+    ToolLayoutMeta {
+        slug: "top-bar",
+        title: "Faixa Superior · Topo",
+        summary: "Barra horizontal de energia ancorada no topo da tela sem tampar o centro.",
+        badge: "TOPO",
+    },
+    ToolLayoutMeta {
+        slug: "bottom-dock",
+        title: "Dock Inferior · Base",
+        summary: "Dock de sessão ancorada na parte baixa da tela estilo console/OS.",
+        badge: "BASE",
+    },
+    ToolLayoutMeta {
+        slug: "split-info",
+        title: "Split Sistema + Ações",
+        summary: "Coluna esquerda dedicada a usuário, uptime e perfil + grade 3×2 à direita.",
+        badge: "SPLIT",
+    },
+    ToolLayoutMeta {
+        slug: "terminal",
+        title: "Terminal · TUI Teclado",
+        summary: "Lista monoespaçada estilo comando com bordas retas 0px e teclas em destaque.",
+        badge: "TUI",
+    },
+    ToolLayoutMeta {
+        slug: "pills",
+        title: "Cápsulas · 2×3",
+        summary: "Seis botões em pílula totalmente arredondados dispostos em 2 colunas enxutas.",
+        badge: "PÍLULAS",
+    },
+];
+
+pub const KEYBINDS_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Grade 2 Colunas",
+        summary: "Categorias distribuídas em 2 colunas amplas com barra de abas no topo.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "wall",
+        title: "Mural 3 Colunas · Largo",
+        summary: "Painel panorâmico de 3 colunas mostrando o máximo de atalhos sem rolar.",
+        badge: "3 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "single",
+        title: "Lista Focada · 1 Coluna",
+        summary: "Coluna única centralizada de leitura rápida como paleta de comandos.",
+        badge: "1 COLUNA",
+    },
+    ToolLayoutMeta {
+        slug: "sidebar",
+        title: "Barra Lateral Esquerda",
+        summary: "Categorias empilhadas em barra lateral vertical à esquerda dos atalhos.",
+        badge: "ESQUERDA",
+    },
+    ToolLayoutMeta {
+        slug: "sidebar-right",
+        title: "Barra Lateral Direita",
+        summary: "Atalhos em destaque à esquerda com filtro vertical de categorias à direita.",
+        badge: "DIREITA",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Guia Rápido · Compacto",
+        summary: "Janela menor (920px) com linhas condensadas para consulta relâmpago.",
+        badge: "ENXUTO",
+    },
+    ToolLayoutMeta {
+        slug: "mega-wall",
+        title: "Mural 4 Colunas · Full",
+        summary: "Painel ultra-amplo (1620px) em 4 colunas exibindo quase todo o sistema de uma vez.",
+        badge: "4 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "dock-left",
+        title: "Gaveta Esquerda",
+        summary: "Coluna vertical alta ancorada na borda esquerda da tela.",
+        badge: "DOCK ESQ",
+    },
+    ToolLayoutMeta {
+        slug: "dock-right",
+        title: "Gaveta Direita",
+        summary: "Coluna vertical alta ancorada na borda direita da tela.",
+        badge: "DOCK DIR",
+    },
+    ToolLayoutMeta {
+        slug: "sheet",
+        title: "Folha Técnica · Mono",
+        summary: "Cheatsheet monoespaçado com bordas 0px e densidade de manual técnico.",
+        badge: "MAN PAGE",
+    },
+];
+
+pub const HARDWARE_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Popover Canto Direito",
+        summary: "Cartão vertical clássico ancorado no canto superior direito.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "dashboard",
+        title: "Dashboard 2×2 · Centro",
+        summary: "HUD central em grade 2×2 com CPU, RAM, Disco e Processos lado a lado.",
+        badge: "2×2 HUD",
+    },
+    ToolLayoutMeta {
+        slug: "cockpit",
+        title: "Faixa Cockpit · Topo",
+        summary: "Barra horizontal panorâmica ancorada no topo com todas as métricas em linha.",
+        badge: "TOPO 1×4",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Compacto Minimal",
+        summary: "Faixa vertical ultra-enxuta de 272px no canto superior direito.",
+        badge: "ENXUTO",
+    },
+    ToolLayoutMeta {
+        slug: "top-left",
+        title: "Popover Topo-Esquerdo",
+        summary: "Cartão vertical clássico ancorado no canto superior esquerdo da tela.",
+        badge: "ESQUERDA",
+    },
+    ToolLayoutMeta {
+        slug: "bottom-right",
+        title: "Dock Canto Inferior",
+        summary: "Painel de telemetria ancorado no canto inferior direito.",
+        badge: "INF DIR",
+    },
+    ToolLayoutMeta {
+        slug: "bottom-cockpit",
+        title: "Cockpit Inferior · 1×4",
+        summary: "Barra horizontal panorâmica de 4 métricas ancorada na base da tela.",
+        badge: "BASE 1×4",
+    },
+    ToolLayoutMeta {
+        slug: "sidebar-right",
+        title: "Torre Lateral Direita",
+        summary: "Painel vertical esticado na borda direita com telemetria completa.",
+        badge: "TORRE",
+    },
+    ToolLayoutMeta {
+        slug: "wide-split",
+        title: "Estúdio Largo · 2 Colunas",
+        summary: "Janela centralizada de 780px separando CPU/RAM à esquerda e Disco/Processos à direita.",
+        badge: "SPLIT",
+    },
+    ToolLayoutMeta {
+        slug: "micro",
+        title: "HUD Flutuante Central",
+        summary: "Cartão compacto de 460px centralizado para leitura rápida sem poluição.",
+        badge: "CENTRO",
+    },
+];
+
+pub const POLKIT_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Cartão Clássico",
+        summary: "Diálogo de autenticação centralizado vertical com detalhes expansíveis.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "split",
+        title: "Split Escudo + Senha",
+        summary: "Duas colunas: escudo e usuário em destaque na esquerda, senha na direita.",
+        badge: "2 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "banner",
+        title: "Faixa de Segurança · Topo",
+        summary: "Barra horizontal larga ancorada no topo da tela para resposta imediata.",
+        badge: "FAIXA TOPO",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Prompt Compacto",
+        summary: "Diálogo minimalista de 360px direto ao campo de senha.",
+        badge: "ENXUTO",
+    },
+    ToolLayoutMeta {
+        slug: "split-right",
+        title: "Split Invertido",
+        summary: "Campo de senha e ações à esquerda com escudo e identidade à direita.",
+        badge: "ESPELHADO",
+    },
+    ToolLayoutMeta {
+        slug: "bottom-banner",
+        title: "Faixa Inferior · Base",
+        summary: "Barra horizontal de autenticação ancorada na parte baixa do monitor.",
+        badge: "BASE",
+    },
+    ToolLayoutMeta {
+        slug: "tower",
+        title: "Torre Vertical · Escudo",
+        summary: "Cartão vertical com emblema ampliado no topo e botões empilhados full-width.",
+        badge: "TORRE",
+    },
+    ToolLayoutMeta {
+        slug: "terminal",
+        title: "Prompt Terminal · Sudo",
+        summary: "Visual monoespaçado 0px inspirado em prompt administrativo de console.",
+        badge: "TERMINAL",
+    },
+    ToolLayoutMeta {
+        slug: "wide-card",
+        title: "Cartão Panorâmico",
+        summary: "Diálogo largo (620px) com cabeçalho horizontal amplo e foco na senha.",
+        badge: "LARGO",
+    },
+    ToolLayoutMeta {
+        slug: "corner",
+        title: "Canto Superior Direito",
+        summary: "Prompt discreto de 400px ancorado no canto superior direito sem cobrir o centro.",
+        badge: "CANTO",
+    },
+];
+
+pub const SHOT_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Barra no Topo",
+        summary: "Ferramentas de anotação alinhadas no topo acima da imagem capturada.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "bottom",
+        title: "Dock Inferior",
+        summary: "Imagem limpa em destaque no topo com a barra de ferramentas na base.",
+        badge: "BASE",
+    },
+    ToolLayoutMeta {
+        slug: "rail",
+        title: "Trilho Lateral Esquerdo",
+        summary: "Barra vertical de ferramentas à esquerda liberando 100% da altura para o canvas.",
+        badge: "ESQUERDA",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Pílula Compacta · Topo",
+        summary: "Barra flutuante centralizada enxuta no topo com foco máximo na captura.",
+        badge: "FLUTUANTE",
+    },
+    ToolLayoutMeta {
+        slug: "rail-right",
+        title: "Trilho Lateral Direito",
+        summary: "Canvas livre na esquerda com a barra vertical completa ancorada à direita.",
+        badge: "DIREITA",
+    },
+    ToolLayoutMeta {
+        slug: "bottom-pill",
+        title: "Pílula Inferior · Base",
+        summary: "Barra compacta centralizada flutuando logo abaixo da captura.",
+        badge: "PÍLULA BASE",
+    },
+    ToolLayoutMeta {
+        slug: "studio-split",
+        title: "Estúdio Duplo · L-Frame",
+        summary: "Ferramentas de desenho no trilho esquerdo + cores e ações na barra superior.",
+        badge: "DUPLO",
+    },
+    ToolLayoutMeta {
+        slug: "minimal",
+        title: "Foco Total no Canvas",
+        summary: "Oculta barra de status e reduz a toolbar ao mínimo para edição limpa.",
+        badge: "ZEN",
+    },
+    ToolLayoutMeta {
+        slug: "wide-dock",
+        title: "Dock Estendido",
+        summary: "Barra superior expandida de ponta a ponta com espaçamento confortável.",
+        badge: "LARGO",
+    },
+    ToolLayoutMeta {
+        slug: "flipped-studio",
+        title: "Estúdio Invertido",
+        summary: "Ferramentas de desenho no trilho direito + cores e exportação na barra inferior.",
+        badge: "INVERTIDO",
+    },
+];
+
+pub const STUDIO_TOOL_LAYOUTS: &[ToolLayoutMeta] = &[
+    ToolLayoutMeta {
+        slug: "auto",
+        title: "Cabeçalho no Topo",
+        summary: "Layout clássico com as 7 abas horizontais no topo e grade responsiva.",
+        badge: "PADRÃO",
+    },
+    ToolLayoutMeta {
+        slug: "sidebar",
+        title: "Barra Lateral Esquerda",
+        summary: "Navegação vertical dedicada à esquerda com toda a galeria livre à direita.",
+        badge: "ESQUERDA",
+    },
+    ToolLayoutMeta {
+        slug: "showcase",
+        title: "Vitrine Cinema",
+        summary: "Cartões maiores com menos colunas e miniaturas mais altas para curadoria visual.",
+        badge: "CINEMA",
+    },
+    ToolLayoutMeta {
+        slug: "compact",
+        title: "Catálogo Denso",
+        summary: "Mais colunas por linha e cartões enxutos para ver dezenas de itens de uma vez.",
+        badge: "DENSO",
+    },
+    ToolLayoutMeta {
+        slug: "sidebar-right",
+        title: "Barra Lateral Direita",
+        summary: "Galeria principal à esquerda com as 7 abas verticais fixas na borda direita.",
+        badge: "DIREITA",
+    },
+    ToolLayoutMeta {
+        slug: "bottom-nav",
+        title: "Navegação Inferior",
+        summary: "Cabeçalho limpo no topo com todas as 7 abas numa dock horizontal na base.",
+        badge: "BASE",
+    },
+    ToolLayoutMeta {
+        slug: "minimal",
+        title: "Galeria Limpa · Foco",
+        summary: "Oculta subtítulos secundários e comprime o topo para priorizar as miniaturas.",
+        badge: "MINIMAL",
+    },
+    ToolLayoutMeta {
+        slug: "editorial",
+        title: "Editorial · 2 Colunas",
+        summary: "Curadoria de arte em 2 colunas gigantes com miniaturas panorâmicas.",
+        badge: "2 COLUNAS",
+    },
+    ToolLayoutMeta {
+        slug: "wall",
+        title: "Mural Panorâmico",
+        summary: "Máximo de colunas simultâneas (+2 extras) para visão geral instantânea.",
+        badge: "MURAL",
+    },
+    ToolLayoutMeta {
+        slug: "sidebar-cinema",
+        title: "Sidebar + Vitrine Cinema",
+        summary: "Combina barra lateral esquerda fixa com cartões grandes estilo cinema.",
+        badge: "PRO STUDIO",
+    },
+];
+
+pub fn tool_layouts(slug: &str) -> &'static [ToolLayoutMeta] {
+    match slug.trim().to_ascii_lowercase().as_str() {
+        "files" => FILES_TOOL_LAYOUTS,
+        "audio" => AUDIO_TOOL_LAYOUTS,
+        "wallpaper" => WALLPAPER_TOOL_LAYOUTS,
+        "sysup" => SYSUP_TOOL_LAYOUTS,
+        "displays" => DISPLAYS_TOOL_LAYOUTS,
+        "overview" => OVERVIEW_TOOL_LAYOUTS,
+        "session" => SESSION_TOOL_LAYOUTS,
+        "keybinds" => KEYBINDS_TOOL_LAYOUTS,
+        "hardware" => HARDWARE_TOOL_LAYOUTS,
+        "polkit" => POLKIT_TOOL_LAYOUTS,
+        "shot" => SHOT_TOOL_LAYOUTS,
+        "studio" => STUDIO_TOOL_LAYOUTS,
+        _ => FILES_TOOL_LAYOUTS,
+    }
+}
+
+pub fn read_tool_layout(slug: &str) -> String {
+    let ov = read_app_theme_override(slug);
+    let raw = ov.layout.as_deref().unwrap_or("auto");
+    let valid = tool_layouts(slug);
+    if let Some(found) = valid.iter().find(|l| l.slug.eq_ignore_ascii_case(raw)) {
+        found.slug.to_string()
+    } else {
+        "auto".to_string()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilesLayoutMeta {
+    pub slug: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+}
+
+pub const FILES_LAYOUTS: &[FilesLayoutMeta] = &[
+    FilesLayoutMeta {
+        slug: "auto",
+        title: "Tema do Sistema",
+        summary: "Usa automaticamente os raios, espaçamentos e fonte do tema do sistema.",
+    },
+    FilesLayoutMeta {
+        slug: "clean",
+        title: "Limpo",
+        summary: "Proporções equilibradas com respiro moderno e cantos suaves.",
+    },
+    FilesLayoutMeta {
+        slug: "compact",
+        title: "Compacto",
+        summary: "Máxima densidade de arquivos por tela com linhas enxutas.",
+    },
+    FilesLayoutMeta {
+        slug: "studio",
+        title: "Studio",
+        summary: "Três colunas com Quick Look integrado e hierarquia editorial.",
+    },
+    FilesLayoutMeta {
+        slug: "cyber",
+        title: "Cyber HUD",
+        summary: "Cantos 0px afiados, painel duplo (F3) e tipografia monoespaçada.",
+    },
+    FilesLayoutMeta {
+        slug: "commander",
+        title: "Commander",
+        summary: "Dois painéis lado a lado sempre ativos sem sidebar (estilo Norton/MC).",
+    },
+    FilesLayoutMeta {
+        slug: "gallery",
+        title: "Galeria",
+        summary: "Abre em modo grade com miniaturas maiores e foco visual.",
+    },
+    FilesLayoutMeta {
+        slug: "focus",
+        title: "Foco Zen",
+        summary: "Oculta a barra lateral para dedicar 100% da tela aos arquivos.",
+    },
+    FilesLayoutMeta {
+        slug: "bottom-bar",
+        title: "Barra Base",
+        summary: "Barra de navegação e busca movida para a base da janela.",
+    },
+    FilesLayoutMeta {
+        slug: "right-sidebar",
+        title: "Sidebar Direita",
+        summary: "Barra lateral de locais, favoritos e discos espelhada para a direita.",
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SuiteMaterial {
+    #[default]
+    Auto,
+    PrismGlass,
+    DeckOled,
+    CyberHud,
+    CarbonForge,
+    BlueprintCad,
+    EditorialPaper,
+    PhosphorCrt,
+    MatteStudio,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SuiteMaterialMeta {
+    pub material: SuiteMaterial,
+    pub slug: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+}
+
+pub const SUITE_MATERIALS: &[SuiteMaterialMeta] = &[
+    SuiteMaterialMeta {
+        material: SuiteMaterial::Auto,
+        slug: "auto",
+        title: "Tema do Sistema",
+        summary: "Segue automaticamente o tema ativo do sistema (cores, fonte, raios e textura).",
+    },
+    SuiteMaterialMeta {
+        material: SuiteMaterial::PrismGlass,
+        slug: "prism-glass",
+        title: "Vidro Prismático",
+        summary: "Superfície translúcida cristalina com reflexo diagonal e borda sutil.",
+    },
+    SuiteMaterialMeta {
+        material: SuiteMaterial::DeckOled,
+        slug: "deck-oled",
+        title: "OLED Puro",
+        summary: "Contraste profundo estilo OLED com halo de destaque no topo.",
+    },
+    SuiteMaterialMeta {
+        material: SuiteMaterial::CyberHud,
+        slug: "cyber-hud",
+        title: "Cyber HUD",
+        summary: "Cantos 0px retos, malha tática discreta, borda 2px e fonte mono.",
+    },
+    SuiteMaterialMeta {
+        material: SuiteMaterial::CarbonForge,
+        slug: "carbon-forge",
+        title: "Carbono Forjado",
+        summary: "Trama geométrica de fibra de carbono 100% Matugen e topo acentuado.",
+    },
+    SuiteMaterialMeta {
+        material: SuiteMaterial::BlueprintCad,
+        slug: "blueprint-cad",
+        title: "Blueprint CAD",
+        summary: "Grade técnica de engenharia 24px com molduras precisas 0px.",
+    },
+    SuiteMaterialMeta {
+        material: SuiteMaterial::EditorialPaper,
+        slug: "editorial-paper",
+        title: "Editorial Paper",
+        summary: "Estética de catálogo impresso, dobra diagonal suave e tipografia serif.",
+    },
+    SuiteMaterialMeta {
+        material: SuiteMaterial::PhosphorCrt,
+        slug: "phosphor-crt",
+        title: "Phosphor CRT",
+        summary: "Scanlines horizontais sutis, contorno brilhante e espírito terminal.",
+    },
+    SuiteMaterialMeta {
+        material: SuiteMaterial::MatteStudio,
+        slug: "matte-studio",
+        title: "Fosco Minimal",
+        summary: "Superfícies foscas serenas sem textura nem ruído visual.",
+    },
+];
+
+/// Formats a CSS color with alpha safely for BOTH GTK4 named tokens (`@accent_color`
+/// -> `alpha(@accent_color, 0.20)`) and raw hex strings (`#88c0d0` -> `rgba(136, 192, 208, 0.20)`),
+/// preventing GTK4 CSS parsers from silently dropping `alpha(#hex, ...)` rules.
+pub fn css_alpha(color_tok: &str, alpha: f32) -> String {
+    let a = alpha.clamp(0.0, 1.0);
+    let t = color_tok.trim();
+    if let Some(hex) = t.strip_prefix('#') {
+        if hex.len() == 6 {
+            if let (Ok(r), Ok(g), Ok(b)) = (
+                u8::from_str_radix(&hex[0..2], 16),
+                u8::from_str_radix(&hex[2..4], 16),
+                u8::from_str_radix(&hex[4..6], 16),
+            ) {
+                return format!("rgba({r}, {g}, {b}, {a:.2})");
+            }
+        }
+    }
+    format!("alpha({t}, {a:.2})")
+}
+
+impl SuiteMaterial {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::PrismGlass => "prism-glass",
+            Self::DeckOled => "deck-oled",
+            Self::CyberHud => "cyber-hud",
+            Self::CarbonForge => "carbon-forge",
+            Self::BlueprintCad => "blueprint-cad",
+            Self::EditorialPaper => "editorial-paper",
+            Self::PhosphorCrt => "phosphor-crt",
+            Self::MatteStudio => "matte-studio",
+        }
+    }
+
+    pub fn from_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" | "inherit" | "mae" | "tema" => Some(Self::Auto),
+            "prism-glass" | "glass" | "vidro" => Some(Self::PrismGlass),
+            "deck-oled" | "oled" | "deck" => Some(Self::DeckOled),
+            "cyber-hud" | "cyber" | "hud" => Some(Self::CyberHud),
+            "carbon-forge" | "carbon" | "carbono" => Some(Self::CarbonForge),
+            "blueprint-cad" | "blueprint" | "cad" => Some(Self::BlueprintCad),
+            "editorial-paper" | "editorial" | "paper" | "origami" => Some(Self::EditorialPaper),
+            "phosphor-crt" | "phosphor" | "crt" | "terminal" => Some(Self::PhosphorCrt),
+            "matte-studio" | "matte" | "fosco" | "minimal" => Some(Self::MatteStudio),
+            _ => None,
+        }
+    }
+
+    pub fn apply_to_suite_style(
+        self,
+        st: ThemeUiStyle,
+        shell_sel: &str,
+        card_sel: &str,
+        accent_tok: &str,
+        fg_tok: &str,
+        is_light: bool,
+    ) -> (ThemeUiStyle, String) {
+        self.apply_to_suite_style_inner(st, shell_sel, card_sel, accent_tok, fg_tok, is_light, false)
+    }
+
+    pub fn apply_to_suite_style_inner(
+        self,
+        mut st: ThemeUiStyle,
+        shell_sel: &str,
+        card_sel: &str,
+        accent_tok: &str,
+        fg_tok: &str,
+        is_light: bool,
+        has_explicit_opacity: bool,
+    ) -> (ThemeUiStyle, String) {
+        let acc = |a: f32| css_alpha(accent_tok, a);
+        let fg = |a: f32| css_alpha(fg_tok, a);
+
+        match self {
+            Self::Auto => {
+                let tex = st.texture_css_with_tokens(shell_sel, card_sel, accent_tok, fg_tok);
+                (st, tex)
+            }
+            Self::PrismGlass => {
+                if !has_explicit_opacity {
+                    st.shell_bg_alpha = st.shell_bg_alpha.min(0.74);
+                }
+                st.shell_radius = 20;
+                st.card_radius = 14;
+                st.control_radius = 10;
+                st.pill_radius = 999;
+                st.shell_bw = 1;
+                let sheen = if is_light { 0.24 } else { 0.20 };
+                let gloss = if is_light {
+                    "rgba(255,255,255,0.52)"
+                } else {
+                    "rgba(255,255,255,0.12)"
+                };
+                let rim = if is_light {
+                    "rgba(255,255,255,0.75)"
+                } else {
+                    "rgba(255,255,255,0.24)"
+                };
+                let css = format!(
+                    "{shell_sel} {{ background-image: linear-gradient(135deg, {} 0%, transparent 46%, {} 100%); border: 1px solid {}; box-shadow: 0 22px 60px rgba(0, 0, 0, 0.48), inset 0 1px 0 {rim}; }}\n\
+                     {card_sel} {{ background-image: linear-gradient(155deg, {gloss} 0%, transparent 56%, {} 100%); border: 1px solid {}; }}\n",
+                    acc(sheen),
+                    acc(0.12),
+                    acc(0.56),
+                    acc(0.08),
+                    acc(0.46),
+                );
+                (st, css)
+            }
+            Self::DeckOled => {
+                if !has_explicit_opacity {
+                    st.shell_bg_alpha = 0.95;
+                }
+                st.shell_radius = 16;
+                st.card_radius = 12;
+                st.control_radius = 10;
+                st.pill_radius = 999;
+                st.shell_bw = 1;
+                let css = if is_light {
+                    format!(
+                        "{shell_sel} {{ background-image: radial-gradient(ellipse at 50% 0%, {}, transparent 62%); border: 1px solid {}; }}\n\
+                         {card_sel} {{ border: 1px solid {}; }}\n",
+                        acc(0.18),
+                        fg(0.22),
+                        fg(0.18),
+                    )
+                } else {
+                    format!(
+                        "{shell_sel} {{ background-color: rgba(2, 3, 5, {:.2}); background-image: radial-gradient(ellipse at 50% 0%, {}, transparent 58%); border: 1px solid {}; box-shadow: 0 24px 68px rgba(0, 0, 0, 0.88), inset 0 1px 0 {}; }}\n\
+                         {card_sel} {{ background-color: rgba(10, 12, 18, 0.92); border: 1px solid {}; }}\n",
+                        st.shell_bg_alpha.clamp(0.55, 1.0),
+                        acc(0.22),
+                        acc(0.44),
+                        acc(0.42),
+                        acc(0.36),
+                    )
+                };
+                (st, css)
+            }
+            Self::CyberHud => {
+                st.shell_radius = 0;
+                st.card_radius = 0;
+                st.control_radius = 0;
+                st.pill_radius = 2;
+                st.shell_bw = 2;
+                st.font_family = "'SpaceMono Nerd Font', 'JetBrainsMono Nerd Font', monospace";
+                st.letter_spacing = "1.0px";
+                let g = if is_light { 0.13 } else { 0.14 };
+                let css = format!(
+                    "{shell_sel} {{ background-image: repeating-linear-gradient(90deg, transparent, transparent 31px, {} 32px), repeating-linear-gradient(0deg, transparent, transparent 31px, {} 32px); border-radius: 0px; border: 2px solid {}; border-left: 4px solid {accent_tok}; box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72), 0 0 22px {}; }}\n\
+                     {card_sel} {{ border-radius: 0px; border: 1px solid {}; border-left: 3px solid {accent_tok}; }}\n",
+                    acc(g),
+                    acc(g),
+                    acc(0.84),
+                    acc(0.24),
+                    acc(0.52),
+                );
+                (st, css)
+            }
+            Self::CarbonForge => {
+                st.shell_radius = 6;
+                st.card_radius = 6;
+                st.control_radius = 4;
+                st.pill_radius = 4;
+                st.shell_bw = 2;
+                let w1 = if is_light { 0.10 } else { 0.12 };
+                let w2 = if is_light { 0.08 } else { 0.10 };
+                let css = format!(
+                    "{shell_sel} {{ background-image: repeating-linear-gradient(45deg, {} 0px, {} 3px, transparent 3px, transparent 10px), repeating-linear-gradient(-45deg, {} 0px, {} 3px, transparent 3px, transparent 10px); border: 1px solid {}; border-top: 3px solid {accent_tok}; box-shadow: 0 22px 58px rgba(0, 0, 0, 0.76), inset 0 1px 0 {}; }}\n\
+                     {card_sel} {{ border: 1px solid {}; border-top: 2px solid {accent_tok}; }}\n",
+                    fg(w1),
+                    fg(w1),
+                    acc(w2),
+                    acc(w2),
+                    fg(0.28),
+                    acc(0.45),
+                    fg(0.26),
+                );
+                (st, css)
+            }
+            Self::BlueprintCad => {
+                st.shell_radius = 0;
+                st.card_radius = 0;
+                st.control_radius = 0;
+                st.pill_radius = 0;
+                st.shell_bw = 2;
+                st.font_family = "'JetBrainsMono Nerd Font', monospace";
+                st.letter_spacing = "0.7px";
+                let g = if is_light { 0.14 } else { 0.13 };
+                let css = format!(
+                    "{shell_sel} {{ background-image: repeating-linear-gradient(0deg, transparent, transparent 19px, {} 20px), repeating-linear-gradient(90deg, transparent, transparent 19px, {} 20px); border-radius: 0px; border: 2px solid {}; box-shadow: 0 20px 54px rgba(0, 0, 0, 0.68), inset 0 0 0 5px transparent, inset 0 0 0 6px {}; }}\n\
+                     {card_sel} {{ border-radius: 0px; border: 1px solid {}; }}\n",
+                    acc(g),
+                    acc(g),
+                    acc(0.86),
+                    acc(0.44),
+                    acc(0.58),
+                );
+                (st, css)
+            }
+            Self::EditorialPaper => {
+                st.shell_radius = 0;
+                st.card_radius = 0;
+                st.control_radius = 2;
+                st.pill_radius = 0;
+                st.shell_bw = 1;
+                st.font_family = "'Source Serif 4', 'Noto Serif', serif";
+                st.letter_spacing = "0.2px";
+                let fold = if is_light { 0.16 } else { 0.14 };
+                let css = format!(
+                    "{shell_sel} {{ background-image: linear-gradient(124deg, {} 0%, transparent 36%, {} 36.2%, transparent 66%); border-radius: 0px; border: 1px solid {}; border-top: 3px solid {fg_tok}; box-shadow: 6px 6px 0 {}; }}\n\
+                     {card_sel} {{ border-radius: 0px; border: 1px solid {}; }}\n",
+                    acc(fold),
+                    fg(0.08),
+                    fg(0.38),
+                    fg(0.28),
+                    fg(0.34),
+                );
+                (st, css)
+            }
+            Self::PhosphorCrt => {
+                st.shell_radius = 4;
+                st.card_radius = 4;
+                st.control_radius = 2;
+                st.pill_radius = 2;
+                st.shell_bw = 2;
+                st.font_family = "'JetBrainsMono Nerd Font', 'Fira Code', monospace";
+                st.letter_spacing = "0.6px";
+                let scan = if is_light { 0.10 } else { 0.18 };
+                let dark_bg = if is_light {
+                    String::new()
+                } else {
+                    format!("background-color: rgba(4, 8, 7, {:.2}); ", st.shell_bg_alpha.clamp(0.55, 1.0))
+                };
+                let css = format!(
+                    "{shell_sel} {{ {dark_bg}background-image: repeating-linear-gradient(0deg, transparent 0px, transparent 2px, {} 2px, {} 4px); border: 2px solid {}; box-shadow: 0 22px 60px rgba(0, 0, 0, 0.86), 0 0 24px {}; }}\n\
+                     {card_sel} {{ border: 1px solid {}; }}\n",
+                    acc(scan),
+                    acc(scan),
+                    acc(0.88),
+                    acc(0.28),
+                    acc(0.68),
+                );
+                (st, css)
+            }
+            Self::MatteStudio => {
+                if !has_explicit_opacity {
+                    st.shell_bg_alpha = 0.96;
+                }
+                st.shell_radius = 14;
+                st.card_radius = 12;
+                st.control_radius = 8;
+                st.pill_radius = 999;
+                st.shell_bw = 1;
+                let css = format!(
+                    "{shell_sel} {{ background-image: none; border: 1px solid {}; box-shadow: 0 18px 46px rgba(0, 0, 0, 0.46); }}\n\
+                     {card_sel} {{ background-image: none; border: 1px solid {}; }}\n",
+                    fg(0.18),
+                    fg(0.14),
+                );
+                (st, css)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct AppThemeOverride {
+    pub material: SuiteMaterial,
+    pub layout: Option<String>,
+    pub opacity: Option<u8>,
+}
+
+impl AppThemeOverride {
+    pub fn is_default(&self) -> bool {
+        self.material == SuiteMaterial::Auto
+            && self
+                .layout
+                .as_deref()
+                .map(|s| s.is_empty() || s == "auto")
+                .unwrap_or(true)
+            && self.opacity.is_none()
+    }
+}
+
+pub fn app_themes_path() -> PathBuf {
+    cache_dir().join(APP_THEMES_FILE)
+}
+
+fn parse_app_themes_toml(raw: &str) -> Vec<(String, AppThemeOverride)> {
+    let mut out: Vec<(String, AppThemeOverride)> = Vec::new();
+    let mut cur_slug: Option<String> = None;
+    let mut cur_ov = AppThemeOverride::default();
+
+    let flush = |out: &mut Vec<(String, AppThemeOverride)>,
+                 slug: Option<String>,
+                 ov: AppThemeOverride| {
+        if let Some(s) = slug {
+            if !s.is_empty() && !ov.is_default() {
+                if let Some(pos) = out.iter().position(|(k, _)| k == &s) {
+                    out[pos].1 = ov;
+                } else {
+                    out.push((s, ov));
+                }
+            }
+        }
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            flush(&mut out, cur_slug.take(), std::mem::take(&mut cur_ov));
+            let s = sec.trim().to_ascii_lowercase();
+            if s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+            {
+                cur_slug = Some(s);
+            }
+            continue;
+        }
+        if cur_slug.is_none() {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim().trim_matches('"');
+        match key {
+            "material" => {
+                cur_ov.material = SuiteMaterial::from_slug(val).unwrap_or(SuiteMaterial::Auto);
+            }
+            "layout" => {
+                if val.is_empty() || val.eq_ignore_ascii_case("auto") {
+                    cur_ov.layout = None;
+                } else {
+                    cur_ov.layout = Some(val.to_ascii_lowercase());
+                }
+            }
+            "opacity" => {
+                if let Ok(n) = val.parse::<u8>() {
+                    cur_ov.opacity = Some(n.clamp(65, 100));
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(&mut out, cur_slug, cur_ov);
+    out
+}
+
+fn format_app_themes_toml(entries: &[(String, AppThemeOverride)]) -> String {
+    let mut s = String::from(
+        "# Soberano Level-3 per-app visual overrides (auto-managed by Studio & apps)\n\
+         # Apps omitted here inherit 100% of the active Soberano Mother theme.\n\n",
+    );
+    for (slug, ov) in entries {
+        if ov.is_default() {
+            continue;
+        }
+        s.push_str(&format!("[{slug}]\n"));
+        if ov.material != SuiteMaterial::Auto {
+            s.push_str(&format!("material = \"{}\"\n", ov.material.slug()));
+        }
+        if let Some(l) = ov.layout.as_deref() {
+            if !l.is_empty() && l != "auto" {
+                s.push_str(&format!("layout = \"{l}\"\n"));
+            }
+        }
+        if let Some(op) = ov.opacity {
+            s.push_str(&format!("opacity = {}\n", op.clamp(65, 100)));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+pub fn read_all_app_theme_overrides() -> Vec<(String, AppThemeOverride)> {
+    read_all_app_theme_overrides_from(&app_themes_path())
+}
+
+fn read_all_app_theme_overrides_from(path: &PathBuf) -> Vec<(String, AppThemeOverride)> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    parse_app_themes_toml(&raw)
+}
+
+pub fn read_app_theme_override(app_slug: &str) -> AppThemeOverride {
+    let key = app_slug.trim().to_ascii_lowercase();
+    read_all_app_theme_overrides()
+        .into_iter()
+        .find(|(s, _)| s == &key)
+        .map(|(_, ov)| ov)
+        .unwrap_or_default()
+}
+
+pub fn write_app_theme_override(app_slug: &str, ov: &AppThemeOverride) -> std::io::Result<()> {
+    write_app_theme_override_at(&app_themes_path(), app_slug, ov)
+}
+
+fn write_app_theme_override_at(
+    path: &PathBuf,
+    app_slug: &str,
+    ov: &AppThemeOverride,
+) -> std::io::Result<()> {
+    let key = app_slug.trim().to_ascii_lowercase();
+    let mut entries = read_all_app_theme_overrides_from(path);
+    entries.retain(|(s, _)| s != &key);
+    if !ov.is_default() {
+        entries.push((key, ov.clone()));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("toml.tmp.{}", std::process::id()));
+    fs::write(&tmp, format_app_themes_toml(&entries))?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+pub fn reset_all_app_theme_overrides() -> std::io::Result<()> {
+    let path = app_themes_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("toml.tmp.{}", std::process::id()));
+    fs::write(&tmp, format_app_themes_toml(&[]))?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+impl ThemeUiStyle {
+    /// Resolves the active Mother theme plus any Level-3 per-app override
+    /// (`material`, `opacity`) for `app_slug`.
+    /// When the app has no override (`Auto`), returns the exact Mother style
+    /// and Mother texture CSS bit-for-bit.
+    pub fn resolve_for_app_with_tokens(
+        app_slug: &str,
+        shell_sel: &str,
+        card_sel: &str,
+        accent_tok: &str,
+        fg_tok: &str,
+    ) -> (Self, String) {
+        let mut st = Self::active();
+        let ov = read_app_theme_override(app_slug);
+        let has_explicit_opacity = ov.opacity.is_some();
+        if let Some(op) = ov.opacity {
+            st.shell_bg_alpha = (op.clamp(65, 100) as f32) / 100.0;
+        }
+        let is_light = is_light_theme_active();
+        ov.material.apply_to_suite_style_inner(
+            st,
+            shell_sel,
+            card_sel,
+            accent_tok,
+            fg_tok,
+            is_light,
+            has_explicit_opacity,
+        )
+    }
+
+    pub fn resolve_for_app(app_slug: &str, shell_sel: &str, card_sel: &str) -> (Self, String) {
+        Self::resolve_for_app_with_tokens(
+            app_slug,
+            shell_sel,
+            card_sel,
+            "@accent_color",
+            "@window_fg_color",
+        )
+    }
 }
 
 #[cfg(test)]
@@ -2381,5 +3893,101 @@ mod tests {
         assert_eq!(css_window_bg_is_light(dark), Some(false));
         assert_eq!(css_window_bg_is_light("@define-color accent_color #005d76;\n"), None);
         assert_eq!(css_window_bg_is_light("@define-color window_bg_color #zzzzzz;\n"), None);
+    }
+
+    #[test]
+    fn suite_level3_materials_have_zero_hex_and_override_roundtrips_cleanly() {
+        assert_eq!(SUITE_APPS.len(), 12);
+        assert_eq!(SUITE_MATERIALS.len(), 9);
+        assert_eq!(FILES_LAYOUTS.len(), 10);
+        let base = ThemeUiStyle::for_theme(1);
+        for m in SUITE_MATERIALS {
+            assert_eq!(SuiteMaterial::from_slug(m.slug), Some(m.material));
+            for is_light in [false, true] {
+                let (_, css) = m.material.apply_to_suite_style(
+                    base,
+                    ".app-shell",
+                    ".app-card",
+                    "@accent_color",
+                    "@window_fg_color",
+                    is_light,
+                );
+                assert!(
+                    !css.contains('#'),
+                    "suite material {} (light={is_light}) leaked hex: {css}",
+                    m.slug
+                );
+            }
+        }
+
+        let dir = env::temp_dir().join(format!("soberano-lvl3-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("app_themes.toml");
+
+        let ov = AppThemeOverride {
+            material: SuiteMaterial::PrismGlass,
+            layout: Some("studio".to_string()),
+            opacity: Some(78),
+        };
+        write_app_theme_override_at(&p, "files", &ov).unwrap();
+        let all = read_all_app_theme_overrides_from(&p);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].0, "files");
+        assert_eq!(all[0].1, ov);
+
+        // Resetting back to Auto prunes entry cleanly
+        write_app_theme_override_at(&p, "files", &AppThemeOverride::default()).unwrap();
+        assert!(read_all_app_theme_overrides_from(&p).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn css_alpha_converts_hex_to_rgba_and_prism_glass_enables_auto_translucency() {
+        assert_eq!(css_alpha("#88c0d0", 0.25), "rgba(136, 192, 208, 0.25)");
+        assert_eq!(css_alpha("@accent_color", 0.40), "alpha(@accent_color, 0.40)");
+
+        let base = ThemeUiStyle::for_theme(1);
+        assert!(base.shell_bg_alpha > 0.85);
+        // Without explicit opacity, PrismGlass automatically lowers alpha for real translucency
+        let (glass_auto, glass_hex_css) = SuiteMaterial::PrismGlass.apply_to_suite_style_inner(
+            base,
+            ".modal-card",
+            ".mode-card",
+            "#88c0d0",
+            "#e5e9f0",
+            false,
+            false,
+        );
+        assert!(glass_auto.shell_bg_alpha <= 0.74);
+        assert!(glass_hex_css.contains("rgba(136, 192, 208,"));
+        assert!(!glass_hex_css.contains("alpha(#"));
+
+        // With explicit user opacity (e.g., 100% solid), user choice wins
+        let mut solid_base = base;
+        solid_base.shell_bg_alpha = 1.0;
+        let (glass_solid, _) = SuiteMaterial::PrismGlass.apply_to_suite_style_inner(
+            solid_base,
+            ".modal-card",
+            ".mode-card",
+            "@accent_color",
+            "@window_fg_color",
+            false,
+            true,
+        );
+        assert!((glass_solid.shell_bg_alpha - 1.0).abs() < 0.001);
+
+        // Every one of the 12 Ferramentas Soberanas exposes 10 unique layouts starting with "auto"
+        let mut total_layouts = 0usize;
+        for tool in SUITE_APPS {
+            assert!(tool.has_layouts, "tool {} must expose layouts", tool.slug);
+            let lays = tool_layouts(tool.slug);
+            assert_eq!(lays.len(), 10, "tool {} must expose exactly 10 layouts", tool.slug);
+            assert_eq!(lays[0].slug, "auto");
+            let uniq: HashSet<&str> = lays.iter().map(|l| l.slug).collect();
+            assert_eq!(uniq.len(), lays.len(), "duplicate layout slugs in {}", tool.slug);
+            total_layouts += lays.len();
+        }
+        assert_eq!(total_layouts, 120);
     }
 }

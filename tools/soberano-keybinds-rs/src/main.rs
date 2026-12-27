@@ -274,10 +274,10 @@ const SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         category: CategoryId::Utils,
-        name: "Gerenciador de Arquivos",
-        desc: "Abre o explorador de pastas",
+        name: "Soberano Files (Arquivos)",
+        desc: "Abre o explorador de arquivos nativo em Rust + GTK4",
         keys: &[("SUPER", "+"), ("E", "")],
-        search_tags: "gerenciador arquivos nemo pastas",
+        search_tags: "gerenciador arquivos soberano files nemo pastas explorador",
         requires_live_wallpaper: false,
     },
     ShortcutDef {
@@ -461,10 +461,10 @@ fn extract_rgba_hex(line: &str) -> Option<String> {
 
 fn build_css() -> String {
     let colors = load_matugen_css();
-    let st = soberano_theme_style::ThemeUiStyle::active();
+    let (st, texture) =
+        soberano_theme_style::ThemeUiStyle::resolve_for_app("keybinds", ".hud-shell", ".cat-card");
     let shell_bg = st.shell_bg_css("@window_bg_color");
     let shell_border = st.shell_border_css("@accent_color", "@window_fg_color");
-    let texture = st.texture_css(".hud-shell", ".cat-card");
     let entry_sb = st.entry_and_scrollbar_css("@accent_color", "@window_fg_color");
     let keycap_r = st.pill_radius.min(6);
     format!(
@@ -707,12 +707,44 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     backdrop.set_hexpand(true);
     backdrop.set_vexpand(true);
 
-    // Centered floating HUD shell
+    let kb_layout = soberano_theme_style::read_tool_layout("keybinds");
+    let is_sidebar = matches!(kb_layout.as_str(), "sidebar" | "sidebar-right");
+    let (shell_w, shell_h, kb_cols): (i32, i32, i32) = match kb_layout.as_str() {
+        "wall" => (1420, 800, 3),
+        "mega-wall" => (1620, 860, 4),
+        "single" => (740, 780, 1),
+        "sidebar" | "sidebar-right" => (1160, 760, 2),
+        "compact" => (920, 580, 2),
+        "dock-left" | "dock-right" => (560, 900, 1),
+        "sheet" => (1220, 800, 2),
+        _ => (1100, 760, 2),
+    };
+
+    // Centered or docked floating HUD shell
     let shell = GtkBox::new(Orientation::Vertical, 0);
     shell.add_css_class("hud-shell");
-    shell.set_size_request(1100, 760);
-    shell.set_halign(gtk4::Align::Center);
-    shell.set_valign(gtk4::Align::Center);
+    if kb_layout == "sheet" {
+        shell.add_css_class("hud-sheet");
+    } else if kb_layout == "compact" {
+        shell.add_css_class("hud-compact");
+    }
+    shell.set_size_request(shell_w, shell_h);
+    match kb_layout.as_str() {
+        "dock-left" => {
+            shell.set_halign(gtk4::Align::Start);
+            shell.set_valign(gtk4::Align::Center);
+            shell.set_margin_start(22);
+        }
+        "dock-right" => {
+            shell.set_halign(gtk4::Align::End);
+            shell.set_valign(gtk4::Align::Center);
+            shell.set_margin_end(22);
+        }
+        _ => {
+            shell.set_halign(gtk4::Align::Center);
+            shell.set_valign(gtk4::Align::Center);
+        }
+    }
 
     // Header
     let header = GtkBox::new(Orientation::Horizontal, 12);
@@ -755,7 +787,18 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
         "Filtrar atalhos (ex: barra, layout, anim, tela cheia, workspace, print)...",
     ));
 
-    let tabs_box = GtkBox::new(Orientation::Horizontal, 6);
+    let tabs_box = GtkBox::new(
+        if is_sidebar {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        },
+        6,
+    );
+    if is_sidebar {
+        tabs_box.set_width_request(176);
+        tabs_box.set_valign(gtk4::Align::Start);
+    }
     let active_cat: Rc<RefCell<Option<CategoryId>>> = Rc::new(RefCell::new(None));
 
     let tab_specs: &[(&str, Option<CategoryId>)] = &[
@@ -780,7 +823,9 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     }
 
     controls.append(&search);
-    controls.append(&tabs_box);
+    if !is_sidebar {
+        controls.append(&tabs_box);
+    }
     shell.append(&controls);
 
     // Scrollable 2-column category grid
@@ -878,7 +923,21 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     grid_holder.append(&grid);
     grid_holder.append(&empty_lbl);
     scroll.set_child(Some(&grid_holder));
-    shell.append(&scroll);
+    if is_sidebar {
+        let body_split = GtkBox::new(Orientation::Horizontal, 14);
+        body_split.set_vexpand(true);
+        body_split.set_hexpand(true);
+        if kb_layout == "sidebar-right" {
+            body_split.append(&scroll);
+            body_split.append(&tabs_box);
+        } else {
+            body_split.append(&tabs_box);
+            body_split.append(&scroll);
+        }
+        shell.append(&body_split);
+    } else {
+        shell.append(&scroll);
+    }
 
     let apply_filter = {
         let grid = grid.clone();
@@ -913,9 +972,17 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
                 }
 
                 if visible_rows > 0 {
-                    let col = if filter_cat.is_some() { 0 } else { visible_idx % 2 };
-                    let row = if filter_cat.is_some() { 0 } else { visible_idx / 2 };
-                    let width = if filter_cat.is_some() { 2 } else { 1 };
+                    let col = if filter_cat.is_some() || kb_cols == 1 {
+                        0
+                    } else {
+                        visible_idx % kb_cols
+                    };
+                    let row = if filter_cat.is_some() {
+                        0
+                    } else {
+                        visible_idx / kb_cols
+                    };
+                    let width = if filter_cat.is_some() { kb_cols } else { 1 };
                     grid.attach(&cw.card, col, row, width, 1);
                     visible_idx += 1;
                 }

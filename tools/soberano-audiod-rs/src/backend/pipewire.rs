@@ -91,6 +91,7 @@ enum PwCmd {
         reply: Reply<()>,
     },
     Shutdown,
+    ForceQuit,
 }
 
 struct ManagedNode {
@@ -125,6 +126,9 @@ struct PwState {
     managed_links: Vec<ManagedLink>,
     /// node.name -> (cubic volume, mute) applied when the adapter's inner node appears.
     pending_initial_props: HashMap<String, (f32, bool)>,
+    /// Sync sequence awaited during graceful shutdown so queued metadata/default updates
+    /// flush to PipeWire before `mainloop.quit()`.
+    shutdown_sync_seq: Option<pw::spa::utils::result::AsyncSeq>,
     version: String,
     events: tokio_mpsc::UnboundedSender<BackendEvent>,
 }
@@ -272,7 +276,10 @@ fn create_mic_props(spec: &MicSpec) -> pw::properties::PropertiesBox {
         "node.always-process" => "false",
         "node.driver" => "false",
         "node.group" => NODE_GROUP,
-        "node.force-rate" => spec.sample_rate.to_string(),
+        // *Use `audio.rate` (preferred rate) rather than `node.force-rate` so USB headsets
+        //  that negotiate 44.1 kHz or renegotiate on wake do not fail adapter Start with
+        //  `-22 (EINVAL)`.*
+        "audio.rate" => spec.sample_rate.to_string(),
         "audio.channels" => "2",
         "audio.position" => "FL,FR",
         "monitor.passthrough" => "true",
@@ -296,7 +303,10 @@ fn create_adapter_props(spec: &ChannelSpec) -> pw::properties::PropertiesBox {
         "node.always-process" => "false",
         "node.driver" => "false",
         "node.group" => NODE_GROUP,
-        "node.force-rate" => spec.sample_rate.to_string(),
+        // *Use `audio.rate` (preferred rate) rather than `node.force-rate` so USB headsets
+        //  that negotiate 44.1 kHz or renegotiate on wake do not fail adapter Start with
+        //  `-22 (EINVAL)`.*
+        "audio.rate" => spec.sample_rate.to_string(),
         "audio.channels" => "2",
         "audio.position" => "FL,FR",
         "monitor.channel-volumes" => "true",
@@ -328,9 +338,7 @@ fn destroy_managed_node(
     };
     let mut st = st_rc.borrow_mut();
     st.pending_initial_props.remove(node_name);
-    let Some(idx) = st.managed_nodes.iter().position(|m| m.name == node_name) else {
-        return Ok(());
-    };
+    let idx = st.managed_nodes.iter().position(|m| m.name == node_name);
     if let Some(nid) = node_id {
         let port_ids: Vec<u32> = st
             .ports
@@ -341,8 +349,15 @@ fn destroy_managed_node(
         st.managed_links
             .retain(|l| !port_ids.contains(&l.output_port) && !port_ids.contains(&l.input_port));
     }
-    st.managed_nodes.remove(idx);
-    st.emit_changed();
+    if let Some(i) = idx {
+        st.managed_nodes.remove(i);
+        st.emit_changed();
+    } else if let Some(nid) = node_id {
+        // Orphaned virtual node not owned by this process's managed_nodes list: ask PipeWire
+        // to destroy the global directly so stale virtual sinks cannot linger.
+        let _ = st.registry.destroy_global(nid);
+        st.emit_changed();
+    }
     Ok(())
 }
 
@@ -669,6 +684,20 @@ fn handle_cmd(st_rc: &Rc<RefCell<PwState>>, cmd: PwCmd) {
             let _ = reply.send(res);
         }
         PwCmd::Shutdown => {
+            // Flush queued metadata/default/destroy messages with a PipeWire core.sync()
+            // round-trip before quitting the mainloop. `PipeWireBackend::shutdown()`
+            // follows up with `PwCmd::ForceQuit` after 400 ms if PipeWire is unresponsive.
+            let mut st = st_rc.borrow_mut();
+            match st.core.sync(0) {
+                Ok(seq) => {
+                    st.shutdown_sync_seq = Some(seq);
+                }
+                Err(_) => {
+                    st.mainloop.quit();
+                }
+            }
+        }
+        PwCmd::ForceQuit => {
             st_rc.borrow().mainloop.quit();
         }
     }
@@ -723,6 +752,7 @@ fn pw_thread(
         managed_nodes: Vec::new(),
         managed_links: Vec::new(),
         pending_initial_props: HashMap::new(),
+        shutdown_sync_seq: None,
         version: String::new(),
         events: event_tx.clone(),
     }));
@@ -1027,6 +1057,7 @@ fn pw_thread(
                 s.nodes.remove(&id);
                 s.ports.remove(&id);
                 s.links.remove(&id);
+                s.managed_links.retain(|l| l.global_id.get() != Some(id));
             }
             st_remove.borrow().emit_changed();
         })
@@ -1053,6 +1084,13 @@ fn pw_thread(
             if id == pw::core::PW_ID_CORE && seq == pending {
                 let version = st_done_core.borrow().version.clone();
                 let _ = ready_tx_done.send(Ok(version));
+            }
+            let quit = {
+                let s = st_done_core.borrow();
+                id == pw::core::PW_ID_CORE && s.shutdown_sync_seq == Some(seq)
+            };
+            if quit {
+                st_done_core.borrow().mainloop.quit();
             }
         })
         .error(move |id, seq, res, message| {
@@ -1239,10 +1277,16 @@ impl AudioBackend for PipeWireBackend {
         let _ = self.tx.send(PwCmd::Shutdown);
         let handle = self.thread.lock().ok().and_then(|mut g| g.take());
         if let Some(h) = handle {
-            let _ = tokio::task::spawn_blocking(move || {
+            let mut join_task = tokio::task::spawn_blocking(move || {
                 let _ = h.join();
-            })
-            .await;
+            });
+            if tokio::time::timeout(Duration::from_millis(400), &mut join_task)
+                .await
+                .is_err()
+            {
+                let _ = self.tx.send(PwCmd::ForceQuit);
+                let _ = tokio::time::timeout(Duration::from_millis(400), join_task).await;
+            }
         }
         Ok(())
     }

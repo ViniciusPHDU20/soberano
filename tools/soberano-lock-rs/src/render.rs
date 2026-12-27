@@ -1961,26 +1961,37 @@ fn compose_layout_chrome(
         }
 
         "velvet-card" => {
-            let cw = field_w + 132.0 * u;
-            let top = clock_y - 102.0 * u;
-            let bot = field_cy + field_h * 0.5 + 88.0 * u;
-            let ch = bot - top;
-            let cx = field_cx - cw * 0.5;
-            push_rect(rects, (field_cx - cw * 0.72) * scale, (top - 60.0 * u) * scale, (cw * 1.44) * scale, (ch + 120.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
-            // Plush 28px velvet pill canopy card
-            push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 28.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
-            // Signature Catppuccin Velvet floating top pill crest with 3 gently pulsing pastel pearls
-            let crest_w = 132.0 * u;
-            let crest_h = 24.0 * u;
-            push_rect(rects, (field_cx - crest_w * 0.5) * scale, (top - crest_h * 0.5) * scale, crest_w * scale, crest_h * scale, (crest_h * 0.5) * scale, (1.2 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
-            for (idx, dx) in [-24.0 * u, 0.0, 24.0 * u].iter().enumerate() {
+            // Wide bottom-anchored plush rounded split-pill capsule (clock left, vertical pearl seam, auth right) + open bokeh sky
+            let cw = (lw * 0.76).clamp(760.0 * u, 1140.0 * u);
+            let ch = 228.0 * u;
+            let cx = (lw - cw) * 0.5;
+            let cy = lh * 0.76 - ch * 0.5;
+            // Warm floating pastel bokeh orbs across open upper sky
+            for (bx, by, br, ph) in [
+                (lw * 0.16, lh * 0.22, 64.0 * u, 0.0_f32),
+                (lw * 0.42, lh * 0.16, 46.0 * u, 1.4),
+                (lw * 0.78, lh * 0.26, 76.0 * u, 2.7),
+                (lw * 0.62, lh * 0.42, 38.0 * u, 4.1),
+            ] {
+                let drift = (time_sec * 0.6 + ph).sin() * 8.0 * u;
+                push_rect(rects, (bx - br) * scale, (by + drift - br) * scale, br * 2.0 * scale, br * 2.0 * scale, 0.0, 0.0, KIND_GLOW, 1.0, with_alpha(accent, 0.22), accent);
+            }
+            push_rect(rects, (cx - 50.0 * u) * scale, (cy - 40.0 * u) * scale, (cw + 100.0 * u) * scale, (ch + 80.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
+            // Plush 44px velvet split-pill canopy
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 44.0 * u * scale, (1.5 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            // Floating top 3-pearl pill crest centered over the split seam
+            let crest_w = 136.0 * u;
+            let crest_h = 26.0 * u;
+            let seam_x = lw * 0.48;
+            push_rect(rects, (seam_x - crest_w * 0.5) * scale, (cy - crest_h * 0.5) * scale, crest_w * scale, crest_h * scale, (crest_h * 0.5) * scale, (1.2 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
+            for (idx, dx) in [-26.0 * u, 0.0, 26.0 * u].iter().enumerate() {
                 let pa = 0.55 + 0.45 * (time_sec * 1.5 + idx as f32 * 1.2).sin().abs();
                 let pc = if idx == 1 { secondary } else { accent };
-                push_rect(rects, (field_cx + dx - 4.0 * u) * scale, (top - 4.0 * u) * scale, 8.0 * u * scale, 8.0 * u * scale, 4.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(pc, pa), pc);
+                push_rect(rects, (seam_x + dx - 4.0 * u) * scale, (cy - 4.0 * u) * scale, 8.0 * u * scale, 8.0 * u * scale, 4.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(pc, pa), pc);
             }
-            let div_y = (date_y + user_y) * 0.5;
-            push_rect(rects, (field_cx - 90.0 * u) * scale, div_y * scale, 180.0 * u * scale, (1.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.38), accent);
-            push_badge(specs, field_cx, top + 28.0 * u, Align::Center);
+            // Soft vertical velvet seam dividing clock compartment (left) and auth compartment (right)
+            push_rect(rects, (seam_x - 0.5 * u) * scale, (cy + 34.0 * u) * scale, (1.2 * u * scale).max(1.0), (ch - 68.0 * u) * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.42), accent);
+            push_badge(specs, seam_x, cy - 30.0 * u, Align::Center);
         }
 
         "zen-split" => {
@@ -2051,30 +2062,27 @@ fn compose_layout_chrome(
         }
 
         "aurora-dual" => {
-            // Top clock capsule
-            let top_w = 460.0 * u;
-            let top_h = 204.0 * u;
-            let top_x = clock_x - top_w * 0.5;
-            let top_y = clock_y - 84.0 * u;
-            push_rect(rects, (top_x - 60.0 * u) * scale, (top_y - 40.0 * u) * scale, (top_w + 120.0 * u) * scale, (top_h + 80.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 0.0, glow_col, glow_col);
-            push_rect(rects, top_x * scale, top_y * scale, top_w * scale, top_h * scale, 26.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
-            push_badge(specs, clock_x, top_y + 20.0 * u, Align::Center);
+            // Full-width Soundstage TOP header ribbon (clock left + 16-bar live dancing EQ right!)
+            let rib_h = 196.0 * u;
+            push_rect(rects, 0.0, 0.0, lw * scale, rib_h * scale, 0.0, 0.0, KIND_GLASS, 0.0, card_bg, card_border);
+            push_rect(rects, 0.0, rib_h * scale, lw * scale, (2.2 * u * scale).max(1.2), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.78), accent);
+            push_badge(specs, lw * 0.93, 38.0 * u, Align::Right);
+            let eq_base = rib_h - 26.0 * u;
+            for i in 0..16 {
+                let fi = i as f32;
+                let h_eq = (14.0 + ((time_sec * (2.4 + fi * 0.28) + fi * 0.85).sin().abs()) * (72.0 + typing_energy * 36.0)) * u;
+                let ex = lw * 0.93 - (15.0 - fi) * 22.0 * u;
+                let ecol = if i % 2 == 0 { accent } else { secondary };
+                push_rect(rects, (ex - 5.0 * u) * scale, (eq_base - h_eq) * scale, 10.0 * u * scale, h_eq * scale, 5.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(ecol, 0.82), ecol);
+            }
 
-            // Bottom auth capsule + reactive 7-bar live soundstage EQ equalizer
-            let bot_w = field_w + 88.0 * u;
-            let bot_h = 186.0 * u;
+            // Bottom floating luminous glass pill capsule
+            let bot_w = field_w + 104.0 * u;
+            let bot_h = 176.0 * u;
             let bot_x = field_cx - bot_w * 0.5;
             let bot_y = user_y - 36.0 * u;
             push_rect(rects, (bot_x - 50.0 * u) * scale, (bot_y - 30.0 * u) * scale, (bot_w + 100.0 * u) * scale, (bot_h + 60.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, with_alpha(secondary, 0.28), secondary);
-            push_rect(rects, bot_x * scale, bot_y * scale, bot_w * scale, bot_h * scale, 26.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
-            let eq_y = bot_y + bot_h - 14.0 * u;
-            for i in 0..9 {
-                let fi = i as f32;
-                let h_eq = (5.0 + ((time_sec * (2.6 + fi * 0.35) + fi * 1.1).sin().abs()) * (12.0 + typing_energy * 16.0)) * u;
-                let ex = field_cx + (fi - 4.0) * 14.0 * u;
-                let ecol = if i % 2 == 0 { accent } else { secondary };
-                push_rect(rects, (ex - 2.2 * u) * scale, (eq_y - h_eq) * scale, 4.4 * u * scale, h_eq * scale, 2.2 * scale, 0.0, KIND_RECT, 0.0, with_alpha(ecol, 0.72), ecol);
-            }
+            push_rect(rects, bot_x * scale, bot_y * scale, bot_w * scale, bot_h * scale, 28.0 * u * scale, (1.4 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
         }
 
         "sakura-corner" => {
@@ -2098,49 +2106,45 @@ fn compose_layout_chrome(
         }
 
         "frost-glass" => {
-            let cw = field_w + 156.0 * u;
-            let top = clock_y - 104.0 * u;
-            let bot = field_cy + field_h * 0.5 + 94.0 * u;
-            let ch = bot - top;
-            let cx = field_cx - cw * 0.5;
-            // Double-layered crystalline frost lens offset halo + 4 gleaming ice corner pips
-            let inset = 14.0 * u;
-            push_rect(rects, (cx - inset) * scale, (top - inset) * scale, (cw + inset * 2.0) * scale, (ch + inset * 2.0) * scale, 30.0 * u * scale, (1.0 * u * scale).max(1.0), KIND_GLASS, 0.0, with_alpha(card_bg, 0.28), with_alpha(card_border, 0.42));
-            push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 24.0 * u * scale, (1.5 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
-            for (idx, (px, py)) in [(cx - inset, top - inset), (cx + cw + inset, top - inset), (cx - inset, top + ch + inset), (cx + cw + inset, top + ch + inset)].iter().enumerate() {
-                let gl = 0.40 + 0.55 * (time_sec * 1.4 + idx as f32 * 1.57).sin().abs();
-                push_rect(rects, (px - 3.5 * u) * scale, (py - 3.5 * u) * scale, 7.0 * u * scale, 7.0 * u * scale, 3.5 * scale, 0.0, KIND_RECT, 0.0, with_alpha(accent, gl), accent);
+            // Full-width horizontal frosted glass ribbon band across screen middle (clock left, prism seam, auth right)
+            let band_top = lh * 0.34;
+            let band_h = lh * 0.32;
+            push_rect(rects, 0.0, (band_top - 10.0 * u) * scale, lw * scale, (band_h + 20.0 * u) * scale, 0.0, 0.0, KIND_GLASS, 0.0, with_alpha(card_bg, 0.26), with_alpha(card_border, 0.36));
+            push_rect(rects, 0.0, band_top * scale, lw * scale, band_h * scale, 0.0, 0.0, KIND_GLASS, 0.0, card_bg, card_border);
+            push_rect(rects, 0.0, band_top * scale, lw * scale, (1.8 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(card_border, 0.75), card_border);
+            push_rect(rects, 0.0, (band_top + band_h) * scale, lw * scale, (1.8 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(card_border, 0.75), card_border);
+            // Center crystalline vertical prism divider + gleaming specular nodes
+            let mid_x = lw * 0.49;
+            push_rect(rects, mid_x * scale, (band_top + 28.0 * u) * scale, (1.6 * u * scale).max(1.0), (band_h - 56.0 * u) * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.70), accent);
+            for (idx, (px, py)) in [(mid_x, band_top), (mid_x, band_top + band_h), (lw * 0.12, band_top), (lw * 0.88, band_top + band_h)].iter().enumerate() {
+                let gl = 0.45 + 0.55 * (time_sec * 1.4 + idx as f32 * 1.57).sin().abs();
+                push_rect(rects, (px - 4.0 * u) * scale, (py - 4.0 * u) * scale, 8.0 * u * scale, 8.0 * u * scale, 4.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(accent, gl), accent);
             }
-            let div_y = (date_y + user_y) * 0.5;
-            push_rect(rects, (cx + 42.0 * u) * scale, div_y * scale, (cw - 84.0 * u) * scale, (1.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(card_border, 0.65), card_border);
-            push_badge(specs, field_cx, top + 24.0 * u, Align::Center);
+            push_badge(specs, lw * 0.49, band_top - 20.0 * u, Align::Center);
         }
 
         "rog-deck" => {
-            push_corner_brackets(rects, lw, lh, 24.0 * u, 36.0 * u, 3.0 * u, scale, with_alpha(accent, 0.85));
-            push_badge(specs, clock_x, clock_y - 82.0 * u, Align::Left);
-            push_rect(rects, clock_x * scale, (date_y + 22.0 * u) * scale, 220.0 * u * scale, (3.0 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
-            // Top-right ROG Armory telemetry load bay (distinct from Cyberpunk)
-            let bay_w = 188.0 * u;
-            let bay_h = 62.0 * u;
-            let bay_x = lw - 58.0 * u - bay_w;
-            let bay_y = 66.0 * u;
-            push_rect(rects, bay_x * scale, bay_y * scale, bay_w * scale, bay_h * scale, 12.0 * u * scale, (1.6 * u * scale).max(1.2), KIND_CHAMFER, 0.0, with_alpha(card_bg, 0.78), with_alpha(accent, 0.65));
+            // Full-width ROG Armory telemetry TOP header bar + heavy chamfered cockpit in BOTTOM-RIGHT
+            let bar_h = 152.0 * u;
+            push_rect(rects, 0.0, 0.0, lw * scale, bar_h * scale, 0.0, 0.0, KIND_RECT, 0.0, card_bg, card_bg);
+            push_rect(rects, 0.0, bar_h * scale, lw * scale, (3.2 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            push_badge(specs, lw * 0.94, 34.0 * u, Align::Right);
+            // Animated ROG Armory bars inside top-right header
             for i in 0..4 {
                 let fi = i as f32;
-                let fill_w = (36.0 + 104.0 * (0.45 + 0.55 * (time_sec * (2.2 + fi * 0.5) + fi).sin().abs())) * u;
-                push_rect(rects, (bay_x + 18.0 * u) * scale, (bay_y + 12.0 * u + fi * 11.0 * u) * scale, fill_w * scale, (5.0 * u * scale).max(2.5), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(if i % 2 == 0 { accent } else { secondary }, 0.85), accent);
+                let fill_w = (64.0 + 180.0 * (0.45 + 0.55 * (time_sec * (2.2 + fi * 0.5) + fi).sin().abs())) * u;
+                push_rect(rects, (lw * 0.94 - fill_w) * scale, (56.0 * u + fi * 18.0 * u) * scale, fill_w * scale, (8.0 * u * scale).max(3.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(if i % 2 == 0 { accent } else { secondary }, 0.88), accent);
             }
 
-            // Heavy bottom-left chamfered cockpit bay
-            let pad_x = 36.0 * u;
+            // Heavy BOTTOM-RIGHT chamfered cockpit bay
+            let pad_x = 38.0 * u;
             let cw = field_w + pad_x * 2.0;
-            let ch = 220.0 * u;
-            let cx = user_x - pad_x;
-            let cy = user_y - 40.0 * u;
+            let ch = 228.0 * u;
+            let cx = field_cx - cw * 0.5;
+            let cy = user_y - 46.0 * u;
             push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 24.0 * u * scale, (2.2 * u * scale).max(1.5), KIND_CHAMFER, 0.0, card_bg, card_border);
-            push_rect(rects, (cx + 28.0 * u) * scale, cy * scale, (cw - 56.0 * u) * scale, (3.5 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
-            push_rect(rects, (cx + 28.0 * u) * scale, (cy + ch - 3.5 * u) * scale, (cw - 56.0 * u) * scale, (3.5 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.65), accent);
+            push_rect(rects, (cx + 28.0 * u) * scale, cy * scale, (cw - 56.0 * u) * scale, (4.0 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            push_rect(rects, (cx + 28.0 * u) * scale, (cy + ch - 4.0 * u) * scale, (cw - 56.0 * u) * scale, (4.0 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.72), accent);
         }
 
         "swiss-sidebar" => {
@@ -2274,128 +2278,123 @@ fn compose_layout_chrome(
         }
 
         "portal-ring" => {
-            let r_cy = clock_y + 18.0 * u;
-            let d1 = 360.0 * u;
-            let d2 = 412.0 * u;
+            // Asymmetric LEFT dimensional vortex + glowing energy conduit + RIGHT lab console
+            let r_cy = clock_y + 20.0 * u;
+            let d1 = 380.0 * u;
+            let d2 = 446.0 * u;
             push_rect(rects, (clock_x - d2 * 0.72) * scale, (r_cy - d2 * 0.72) * scale, (d2 * 1.44) * scale, (d2 * 1.44) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
-            push_rect(rects, (clock_x - d1 * 0.5) * scale, (r_cy - d1 * 0.5) * scale, d1 * scale, d1 * scale, 0.0, (2.6 * u * scale).max(1.5), KIND_RING, 12.0, accent, with_alpha(accent, 0.85));
-            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (1.5 * u * scale).max(1.0), KIND_RING, -24.0, secondary, with_alpha(secondary, 0.56));
-            // Two counter-orbiting dimensional spark satellites on the outer portal rim
+            push_rect(rects, (clock_x - d1 * 0.5) * scale, (r_cy - d1 * 0.5) * scale, d1 * scale, d1 * scale, 0.0, (2.8 * u * scale).max(1.5), KIND_RING, 12.0, accent, with_alpha(accent, 0.88));
+            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, -24.0, secondary, with_alpha(secondary, 0.60));
             for (spd, phase, col) in [(0.95_f32, 0.0_f32, accent), (-0.72_f32, 2.6_f32, secondary)] {
                 let ang = time_sec * spd + phase;
                 let sx = clock_x + ang.cos() * (d2 * 0.5);
                 let sy = r_cy + ang.sin() * (d2 * 0.5);
-                let sd = 10.0 * u;
-                push_rect(rects, (sx - sd * 1.6) * scale, (sy - sd * 1.6) * scale, (sd * 3.2) * scale, (sd * 3.2) * scale, 0.0, 0.0, KIND_GLOW, 0.0, with_alpha(col, 0.82), col);
+                let sd = 11.0 * u;
+                push_rect(rects, (sx - sd * 1.6) * scale, (sy - sd * 1.6) * scale, (sd * 3.2) * scale, (sd * 3.2) * scale, 0.0, 0.0, KIND_GLOW, 0.0, with_alpha(col, 0.84), col);
                 push_rect(rects, (sx - sd * 0.5) * scale, (sy - sd * 0.5) * scale, sd * scale, sd * scale, (sd * 0.5) * scale, 0.0, KIND_RECT, 0.0, col, col);
             }
-
-            // Rounded lab pod for auth
+            // Horizontal energy conduit linking left portal to right lab console
             let cw = field_w + 88.0 * u;
-            let ch = 200.0 * u;
+            let ch = 224.0 * u;
             let cx = field_cx - cw * 0.5;
-            let cy = user_y - 42.0 * u;
-            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 18.0 * u * scale, (1.8 * u * scale).max(1.2), KIND_TECH, 1.0, card_bg, card_border);
-            push_badge(specs, field_cx, cy + 18.0 * u, Align::Center);
+            let cy = user_y - 50.0 * u;
+            let beam_x0 = clock_x + d2 * 0.5;
+            let beam_w = (cx - beam_x0).max(20.0 * u);
+            push_rect(rects, beam_x0 * scale, (r_cy - 2.0 * u) * scale, beam_w * scale, (4.0 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.72), accent);
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 18.0 * u * scale, (2.0 * u * scale).max(1.2), KIND_TECH, 1.0, card_bg, card_border);
+            push_badge(specs, field_cx, cy + 20.0 * u, Align::Center);
         }
 
         "baphomet-altar" => {
-            // Slow rotating occult seal ring behind the engraved ceremonial monolith
+            // Full-height top-to-bottom ceremonial central obelisk pillar + huge occult seal ring behind it
             let cw = field_w + 132.0 * u;
-            let top = clock_y - 108.0 * u;
-            let bot = field_cy + field_h * 0.5 + 94.0 * u;
-            let ch = bot - top;
             let cx = field_cx - cw * 0.5;
-            let seal_d = (ch + 110.0 * u).min(lw * 0.78);
-            push_rect(rects, (field_cx - seal_d * 0.5) * scale, ((top + bot) * 0.5 - seal_d * 0.5) * scale, seal_d * scale, seal_d * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, -15.0, accent, with_alpha(accent, 0.36));
-            push_rect(rects, (field_cx - cw * 0.72) * scale, (top - 50.0 * u) * scale, (cw * 1.44) * scale, (ch + 100.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
-            push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 4.0 * u * scale, (2.2 * u * scale).max(1.5), KIND_ENGRAVED, 8.0 * u * scale, card_bg, card_border);
-            // Bold ceremonial top accent bar
-            push_rect(rects, cx * scale, top * scale, cw * scale, (4.0 * u * scale).max(2.5), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
-            let div_y = (date_y + user_y) * 0.5;
-            push_rect(rects, (field_cx - 120.0 * u) * scale, div_y * scale, 240.0 * u * scale, (1.2 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.60), accent);
-            push_badge(specs, field_cx, top + 28.0 * u, Align::Center);
+            let seal_d = (lh * 0.80).min(lw * 0.62);
+            push_rect(rects, (field_cx - seal_d * 0.5) * scale, (lh * 0.5 - seal_d * 0.5) * scale, seal_d * scale, seal_d * scale, 0.0, (2.0 * u * scale).max(1.2), KIND_RING, -15.0, accent, with_alpha(accent, 0.44));
+            push_rect(rects, (field_cx - seal_d * 0.36) * scale, (lh * 0.5 - seal_d * 0.36) * scale, (seal_d * 0.72) * scale, (seal_d * 0.72) * scale, 0.0, (1.2 * u * scale).max(1.0), KIND_RING, 24.0, secondary, with_alpha(secondary, 0.30));
+            // Full-height monumental pillar touching top & bottom edges
+            push_rect(rects, cx * scale, 0.0, cw * scale, lh * scale, 0.0, (2.4 * u * scale).max(1.5), KIND_ENGRAVED, 10.0 * u * scale, card_bg, card_border);
+            // Twin ceremonial side rails
+            push_rect(rects, (cx - 10.0 * u) * scale, 0.0, (3.0 * u * scale).max(2.0), lh * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.72), accent);
+            push_rect(rects, (cx + cw + 7.0 * u) * scale, 0.0, (3.0 * u * scale).max(2.0), lh * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.72), accent);
+            push_rect(rects, (field_cx - 120.0 * u) * scale, (lh * 0.50) * scale, 240.0 * u * scale, (1.8 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.70), accent);
+            push_badge(specs, field_cx, 48.0 * u, Align::Center);
         }
 
         "chronos-astrolabe" => {
+            // Giant RIGHT triple-ring brass astrolabe dial + LEFT engraved horological auth column
             let r_cy = clock_y + 18.0 * u;
-            let d1 = 330.0 * u;
-            let d2 = 396.0 * u;
-            let d3 = 440.0 * u;
+            let d1 = 360.0 * u;
+            let d2 = 440.0 * u;
+            let d3 = 500.0 * u;
             push_rect(rects, (clock_x - d3 * 0.65) * scale, (r_cy - d3 * 0.65) * scale, (d3 * 1.30) * scale, (d3 * 1.30) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
-            push_rect(rects, (clock_x - d1 * 0.5) * scale, (r_cy - d1 * 0.5) * scale, d1 * scale, d1 * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, -12.0, accent, with_alpha(accent, 0.62));
-            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (2.2 * u * scale).max(1.4), KIND_RING, 36.0, accent, with_alpha(accent, 0.58));
-            push_rect(rects, (clock_x - d3 * 0.5) * scale, (r_cy - d3 * 0.5) * scale, d3 * scale, d3 * scale, 0.0, (1.0 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.36));
-            // Orbiting celestial planet dot gliding smoothly along the outer astrolabe dial
+            push_rect(rects, (clock_x - d1 * 0.5) * scale, (r_cy - d1 * 0.5) * scale, d1 * scale, d1 * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, -12.0, accent, with_alpha(accent, 0.66));
+            push_rect(rects, (clock_x - d2 * 0.5) * scale, (r_cy - d2 * 0.5) * scale, d2 * scale, d2 * scale, 0.0, (2.2 * u * scale).max(1.4), KIND_RING, 36.0, accent, with_alpha(accent, 0.62));
+            push_rect(rects, (clock_x - d3 * 0.5) * scale, (r_cy - d3 * 0.5) * scale, d3 * scale, d3 * scale, 0.0, (1.1 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.40));
             let orb_ang = time_sec * 0.45;
             let orb_r = d3 * 0.5;
             let ox = clock_x + orb_ang.cos() * orb_r;
             let oy = r_cy + orb_ang.sin() * orb_r;
-            let od = 11.0 * u;
-            push_rect(rects, (ox - od * 1.6) * scale, (oy - od * 1.6) * scale, (od * 3.2) * scale, (od * 3.2) * scale, 0.0, 0.0, KIND_GLOW, 0.0, with_alpha(accent, 0.72), accent);
+            let od = 12.0 * u;
+            push_rect(rects, (ox - od * 1.6) * scale, (oy - od * 1.6) * scale, (od * 3.2) * scale, (od * 3.2) * scale, 0.0, 0.0, KIND_GLOW, 0.0, with_alpha(accent, 0.76), accent);
             push_rect(rects, (ox - od * 0.5) * scale, (oy - od * 0.5) * scale, od * scale, od * scale, (od * 0.5) * scale, 0.0, KIND_RECT, 0.0, accent, accent);
-            // Cardinal N/S/E/W hairline ticks
-            let tick_l = 18.0 * u;
+            let tick_l = 20.0 * u;
             push_rect(rects, (clock_x - 1.0 * u) * scale, (r_cy - d3 * 0.5 - tick_l * 0.5) * scale, (2.0 * u * scale).max(1.0), tick_l * scale, 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
             push_rect(rects, (clock_x - 1.0 * u) * scale, (r_cy + d3 * 0.5 - tick_l * 0.5) * scale, (2.0 * u * scale).max(1.0), tick_l * scale, 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
             push_rect(rects, (clock_x - d3 * 0.5 - tick_l * 0.5) * scale, (r_cy - 1.0 * u) * scale, tick_l * scale, (2.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
             push_rect(rects, (clock_x + d3 * 0.5 - tick_l * 0.5) * scale, (r_cy - 1.0 * u) * scale, tick_l * scale, (2.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
 
-            // Engraved brass auth dock below dial
-            let cw = field_w + 96.0 * u;
-            let ch = 208.0 * u;
+            // Engraved brass vertical auth column on the LEFT
+            let cw = field_w + 92.0 * u;
+            let ch = 360.0 * u;
             let cx = field_cx - cw * 0.5;
-            let cy = user_y - 52.0 * u;
-            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 8.0 * u * scale, (1.8 * u * scale).max(1.2), KIND_ENGRAVED, 6.0 * u * scale, card_bg, card_border);
-            push_badge(specs, field_cx, cy + 20.0 * u, Align::Center);
+            let cy = lh * 0.50 - ch * 0.5;
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 8.0 * u * scale, (1.8 * u * scale).max(1.2), KIND_ENGRAVED, 7.0 * u * scale, card_bg, card_border);
+            push_badge(specs, field_cx, cy + 28.0 * u, Align::Center);
         }
 
         "sonar-radar" => {
-            let r_cy = clock_y + 14.0 * u;
-            // Live rotating GPU phosphor sweep cone inside the outer sonar circle
-            let sweep_d = 500.0 * u;
-            push_rect(rects, (clock_x - sweep_d * 0.5) * scale, (r_cy - sweep_d * 0.5) * scale, sweep_d * scale, sweep_d * scale, 0.0, 0.0, KIND_RADAR_SWEEP, 0.0, accent, with_alpha(accent, 0.85));
-            // Expanding sonar ping wave every 3.5s
+            // UPPER-LEFT tactical PPI radar scope + LOWER-RIGHT sharp military command bay
+            let r_cy = clock_y + 18.0 * u;
+            let sweep_d = 490.0 * u;
+            push_rect(rects, (clock_x - sweep_d * 0.5) * scale, (r_cy - sweep_d * 0.5) * scale, sweep_d * scale, sweep_d * scale, 0.0, 0.0, KIND_RADAR_SWEEP, 0.0, accent, with_alpha(accent, 0.88));
             let ping_phase = (time_sec * 0.28).fract();
-            let ping_d = (120.0 + ping_phase * 380.0) * u;
+            let ping_d = (110.0 + ping_phase * 380.0) * u;
             let ping_a = (1.0 - ping_phase).powi(2) * 0.45;
             if ping_a > 0.01 {
                 push_rect(rects, (clock_x - ping_d * 0.5) * scale, (r_cy - ping_d * 0.5) * scale, ping_d * scale, ping_d * scale, 0.0, (1.6 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, ping_a));
             }
-            for (diam, alpha, dashes) in [(260.0 * u, 0.50, 0.0), (380.0 * u, 0.38, -24.0), (500.0 * u, 0.26, 0.0)] {
+            for (diam, alpha, dashes) in [(240.0 * u, 0.52, 0.0), (365.0 * u, 0.40, -24.0), (490.0 * u, 0.28, 0.0)] {
                 push_rect(rects, (clock_x - diam * 0.5) * scale, (r_cy - diam * 0.5) * scale, diam * scale, diam * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, dashes, accent, with_alpha(accent, alpha));
             }
-            // Crosshair range axes
-            let axis = 540.0 * u;
-            push_rect(rects, (clock_x - axis * 0.5) * scale, r_cy * scale, axis * scale, (1.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.22), accent);
-            push_rect(rects, clock_x * scale, (r_cy - axis * 0.5) * scale, (1.0 * u * scale).max(1.0), axis * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.22), accent);
+            let axis = 520.0 * u;
+            push_rect(rects, (clock_x - axis * 0.5) * scale, r_cy * scale, axis * scale, (1.0 * u * scale).max(1.0), 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.26), accent);
+            push_rect(rects, clock_x * scale, (r_cy - axis * 0.5) * scale, (1.0 * u * scale).max(1.0), axis * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.26), accent);
 
-            // Bottom sharp sonar telemetry dock
-            let cw = field_w + 92.0 * u;
-            let ch = 190.0 * u;
+            // LOWER-RIGHT sharp sonar telemetry bay
+            let cw = field_w + 96.0 * u;
+            let ch = 216.0 * u;
             let cx = field_cx - cw * 0.5;
-            let cy = user_y - 40.0 * u;
-            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 0.0, (1.8 * u * scale).max(1.2), KIND_TECH, 1.0, card_bg, card_border);
-            push_badge(specs, field_cx, cy + 16.0 * u, Align::Center);
+            let cy = user_y - 48.0 * u;
+            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 0.0, (2.0 * u * scale).max(1.2), KIND_TECH, 1.0, card_bg, card_border);
+            push_badge(specs, field_cx, cy + 20.0 * u, Align::Center);
         }
 
         "origami-fold" => {
-            let pad_x = 38.0 * u;
-            let cw = field_w + pad_x * 2.0;
-            let ch = 220.0 * u;
-            let cx = user_x - pad_x;
-            let cy = user_y - 44.0 * u;
-            // Hard-edge offset origami paper shadow
-            push_rect(rects, (cx + 10.0 * u) * scale, (cy + 10.0 * u) * scale, cw * scale, ch * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.28), accent);
-            // Sharp folded card with bold 5px left fold bar
-            push_rect(rects, cx * scale, cy * scale, cw * scale, ch * scale, 0.0, (2.0 * u * scale).max(1.5), KIND_STRIPE, 5.0 * u * scale, card_bg, card_border);
-            push_badge(specs, user_x, cy + 18.0 * u, Align::Left);
-            // Architectural accent bar under top-right clock + folded bottom-right paper ribbon step
-            push_rect(rects, (clock_x - 180.0 * u) * scale, (date_y + 22.0 * u) * scale, 180.0 * u * scale, (3.5 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
-            let rw = 144.0 * u;
-            let rh = 24.0 * u;
-            let rx = lw - 52.0 * u - rw;
-            let ry = lh - 72.0 * u;
+            // Full-height RIGHT folded-paper wing (38%) + hard offset shadow + TOP-LEFT giant architectural clock
+            let wing_w = (lw * 0.37).max(field_w + 100.0 * u).min(lw * 0.46);
+            let wx = lw - wing_w;
+            // Hard offset origami paper shadow along the left fold seam
+            push_rect(rects, (wx - 14.0 * u) * scale, 0.0, 14.0 * u * scale, lh * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.26), accent);
+            // Full-height sharp folded wing on RIGHT edge with bold 6px left fold crease
+            push_rect(rects, wx * scale, 0.0, wing_w * scale, lh * scale, 0.0, (2.0 * u * scale).max(1.5), KIND_STRIPE, 6.0 * u * scale, card_bg, card_border);
+            push_badge(specs, user_x, 56.0 * u, Align::Left);
+            // Architectural accent bar under top-left giant clock + folded bottom-left paper ribbon step
+            push_rect(rects, clock_x * scale, (date_y + 22.0 * u) * scale, 220.0 * u * scale, (4.0 * u * scale).max(2.0), 0.0, 0.0, KIND_RECT, 0.0, accent, accent);
+            let rw = 160.0 * u;
+            let rh = 28.0 * u;
+            let rx = clock_x;
+            let ry = lh - 78.0 * u;
             push_rect(rects, (rx + 6.0 * u) * scale, (ry + 6.0 * u) * scale, rw * scale, rh * scale, 0.0, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.24), accent);
             push_rect(rects, rx * scale, ry * scale, rw * scale, rh * scale, 0.0, (1.5 * u * scale).max(1.0), KIND_STRIPE, 4.0 * u * scale, card_bg, card_border);
         }
@@ -2422,22 +2421,20 @@ fn compose_layout_chrome(
         }
 
         "biolum-dome" => {
-            let cw = field_w + 184.0 * u;
-            let top = clock_y - 108.0 * u;
-            let bot = field_cy + field_h * 0.5 + 94.0 * u;
-            let ch = bot - top;
-            let cx = field_cx - cw * 0.5;
+            // Bottom-anchored abyssal semicircular reef dome rising from the floor + floating upper-ocean clock
+            let dome_w = (field_w + 260.0 * u).min(lw * 0.72);
+            let dome_h = lh * 0.56;
+            let cx = field_cx - dome_w * 0.5;
+            let top = lh - dome_h * 0.82;
             let bob1 = (time_sec * 0.65).sin() * 9.0 * u;
             let bob2 = (time_sec * 0.85 + 1.9).cos() * 7.0 * u;
-            // Deep-sea bioluminescent glow halo + gently bobbing glass bubble rings
-            push_rect(rects, (field_cx - cw * 0.85) * scale, (top - 70.0 * u) * scale, (cw * 1.70) * scale, (ch + 140.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
-            push_rect(rects, (cx - 42.0 * u) * scale, (top + 28.0 * u + bob1) * scale, 96.0 * u * scale, 96.0 * u * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.36));
-            push_rect(rects, (cx + cw - 34.0 * u) * scale, (bot - 110.0 * u + bob2) * scale, 68.0 * u * scale, 68.0 * u * scale, 0.0, (1.4 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, 0.44));
-            // Frosted organic reef dome
-            push_rect(rects, cx * scale, top * scale, cw * scale, ch * scale, 30.0 * u * scale, (1.6 * u * scale).max(1.0), KIND_GLASS, 0.0, card_bg, card_border);
-            let div_y = (date_y + user_y) * 0.5;
-            push_rect(rects, (field_cx - 88.0 * u) * scale, div_y * scale, 176.0 * u * scale, (1.4 * u * scale).max(1.0), 2.0 * scale, 0.0, KIND_RECT, 0.0, with_alpha(accent, 0.45), accent);
-            push_badge(specs, field_cx, top + 24.0 * u, Align::Center);
+            push_rect(rects, (field_cx - dome_w * 0.72) * scale, (top - 60.0 * u) * scale, (dome_w * 1.44) * scale, (dome_h + 60.0 * u) * scale, 0.0, 0.0, KIND_GLOW, 1.0, glow_col, glow_col);
+            // Outer semi-circular submarine reef arch hugging the bottom edge
+            push_rect(rects, cx * scale, top * scale, dome_w * scale, dome_h * scale, (dome_w * 0.48) * scale, (2.0 * u * scale).max(1.2), KIND_GLASS, 0.0, card_bg, card_border);
+            // Two floating reef bubble rings rising beside the dome shoulders
+            push_rect(rects, (cx - 46.0 * u) * scale, (top + 30.0 * u + bob1) * scale, 88.0 * u * scale, 88.0 * u * scale, 0.0, (1.5 * u * scale).max(1.0), KIND_RING, 0.0, secondary, with_alpha(secondary, 0.44));
+            push_rect(rects, (cx + dome_w - 30.0 * u) * scale, (top + 56.0 * u + bob2) * scale, 64.0 * u * scale, 64.0 * u * scale, 0.0, (1.5 * u * scale).max(1.0), KIND_RING, 0.0, accent, with_alpha(accent, 0.52));
+            push_badge(specs, field_cx, top + 46.0 * u, Align::Center);
         }
 
         _ => {}

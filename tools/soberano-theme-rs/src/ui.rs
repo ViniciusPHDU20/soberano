@@ -31,12 +31,12 @@ use crate::engine::{
     spawn_self_detached, sync_greeter_cache_now,
 };
 use crate::lock_cfg::{
-    describe_lock_selection, load_lock_settings, lock_profile_meta, save_lock_settings,
-    spawn_lock_test_detached, LockScreenSettings,
+    describe_lock_selection, load_lock_settings, lock_profile_meta, resolve_external_lock_profile,
+    save_lock_settings, spawn_lock_test_detached, LockScreenSettings,
 };
 use crate::preview::{
     draw_launcher_preview, draw_lock_preview, draw_preset_preview, draw_steam_preview,
-    PreviewPalette,
+    draw_suite_material_preview, PreviewPalette,
 };
 use crate::specs::{resolve_preset, PRESETS, THEMES};
 use crate::store::{
@@ -49,6 +49,112 @@ use crate::store::{
 const APP_ID: &str = "org.soberano.theme_studio";
 const THUMB_W: i32 = 264;
 const THUMB_H: i32 = 132;
+const THUMB_CACHE_W: i32 = 400;
+const THUMB_CACHE_H: i32 = 200;
+const STUDIO_FULLSCREEN_FILE: &str = "soberano_studio_fullscreen.txt";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StudioGridLayout {
+    standard_cols: u32,
+    apps_mat_cols: u32,
+    steam_cols: u32,
+    wide_cols: u32,
+    app_pills_min: u32,
+    app_pills_max: u32,
+    menu_mats_max: u32,
+    thumb_h: i32,
+    steam_canvas_h: i32,
+    apps_canvas_h: i32,
+    store_thumb_h: i32,
+}
+
+fn compute_studio_grid_layout(monitor_width: i32, fullscreen: bool) -> StudioGridLayout {
+    if !fullscreen {
+        return StudioGridLayout {
+            standard_cols: 3,
+            apps_mat_cols: 3,
+            steam_cols: 2,
+            wide_cols: 2,
+            app_pills_min: 3,
+            app_pills_max: 6,
+            menu_mats_max: 6,
+            thumb_h: THUMB_H,
+            steam_canvas_h: THUMB_H + 18,
+            apps_canvas_h: 96,
+            store_thumb_h: 168,
+        };
+    }
+    let w = if monitor_width >= 800 { monitor_width } else { 1920 };
+    let usable = (w - 56).max(960);
+    let standard_cols = ((usable + 12) / 370).clamp(3, 7) as u32;
+    let wide_cols = ((usable + 12) / 560).clamp(2, 5) as u32;
+    let apps_mat_cols = wide_cols.clamp(3, 5);
+    let steam_cols = if w >= 2400 { 4 } else { 2 };
+    let app_pills_max = if w >= 1600 { 12 } else { 6 };
+    let app_pills_min = if w >= 1600 { 6 } else { 3 };
+    let menu_mats_max = if w >= 1600 { 11 } else { 6 };
+    StudioGridLayout {
+        standard_cols,
+        apps_mat_cols,
+        steam_cols,
+        wide_cols,
+        app_pills_min,
+        app_pills_max,
+        menu_mats_max,
+        thumb_h: 156,
+        steam_canvas_h: 210,
+        apps_canvas_h: 128,
+        store_thumb_h: 212,
+    }
+}
+
+fn parse_fullscreen_flag(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on" | "fullscreen"
+    )
+}
+
+fn read_studio_fullscreen_pref() -> bool {
+    fs::read_to_string(cache_dir().join(STUDIO_FULLSCREEN_FILE))
+        .map(|s| parse_fullscreen_flag(&s))
+        .unwrap_or(false)
+}
+
+fn write_studio_fullscreen_pref(fullscreen: bool) -> std::io::Result<()> {
+    let dir = cache_dir();
+    fs::create_dir_all(&dir)?;
+    fs::write(
+        dir.join(STUDIO_FULLSCREEN_FILE),
+        if fullscreen { "1\n" } else { "0\n" },
+    )
+}
+
+fn detect_monitor_width(window: &Window) -> i32 {
+    let w = window.width();
+    if w >= 800 {
+        return w;
+    }
+    if let Some(display) = gdk::Display::default() {
+        if let Some(surface) = window.surface() {
+            if let Some(mon) = display.monitor_at_surface(&surface) {
+                let mw = mon.geometry().width();
+                if mw >= 800 {
+                    return mw;
+                }
+            }
+        }
+        if let Some(obj) = display.monitors().item(0) {
+            if let Ok(mon) = obj.downcast::<gdk::Monitor>() {
+                let mw = mon.geometry().width();
+                if mw >= 800 {
+                    return mw;
+                }
+            }
+        }
+    }
+    1920
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerTab {
@@ -57,7 +163,34 @@ pub enum PickerTab {
     Menu,
     Lock,
     Steam,
+    Apps,
     Store,
+}
+
+fn spawn_suite_app_detached(slug: &str, bin_name: &str) {
+    let bin = dotfiles_dir().join("scripts").join(bin_name);
+    let mut cmd = std::process::Command::new("setsid");
+    cmd.arg("-f").arg(bin);
+    match slug {
+        "audio" => {
+            cmd.arg("gui");
+        }
+        "overview" => {
+            cmd.arg("--open");
+        }
+        "polkit" => {
+            cmd.arg("--preview");
+        }
+        "shot" => {
+            cmd.arg("--full");
+        }
+        _ => {}
+    }
+    let _ = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn spawn_steam_detached() {
@@ -556,7 +689,44 @@ fn build_css(theme_id: u8) -> String {
     } else {
         None
     };
-    let st = studio_style(ext_ui.map(|u| u.theme_id).unwrap_or(theme_id));
+    let studio_ov = soberano_theme_style::read_app_theme_override("studio");
+    let (studio_override_ui, studio_mat_css) = if !studio_ov.is_default() {
+        let mut base_ui =
+            ext_ui.unwrap_or_else(|| soberano_theme_style::ThemeUiStyle::for_theme(theme_id));
+        let has_op = studio_ov.opacity.is_some();
+        if let Some(op) = studio_ov.opacity {
+            base_ui.shell_bg_alpha = (op.clamp(65, 100) as f32) / 100.0;
+        }
+        let (m_ui, m_css) = studio_ov.material.apply_to_suite_style_inner(
+            base_ui,
+            ".ts-shell",
+            "button.ts-card, button.ts-preset-card, .ts-store-bar",
+            "@accent_color",
+            "@window_fg_color",
+            soberano_theme_style::is_light_theme_active(),
+            has_op,
+        );
+        (Some(m_ui), m_css)
+    } else {
+        (ext_ui, String::new())
+    };
+    let st = studio_style(studio_override_ui.map(|u| u.theme_id).unwrap_or(theme_id));
+    let shell_bg_eff = if let Some(op) = studio_ov.opacity {
+        format!("alpha(@window_bg_color, {:.2})", (op.clamp(65, 100) as f32) / 100.0)
+    } else if !studio_ov.is_default() {
+        if let Some(m_ui) = studio_override_ui {
+            format!("alpha(@window_bg_color, {:.2})", m_ui.shell_bg_alpha)
+        } else {
+            st.shell_bg.to_string()
+        }
+    } else {
+        st.shell_bg.to_string()
+    };
+    let merged_extra = if studio_mat_css.is_empty() {
+        st.extra_css.to_string()
+    } else {
+        format!("{}\n{}", st.extra_css, studio_mat_css)
+    };
     format!(
         "{colors}
         window {{ background-color: transparent; }}
@@ -851,18 +1021,59 @@ fn build_css(theme_id: u8) -> String {
             background-color: alpha(@accent_color, 0.72);
         }}
         {extra_css}
+        .ts-backdrop.ts-backdrop-fullscreen {{
+            background-color: transparent;
+        }}
+        .ts-shell.ts-shell-fullscreen {{
+            border-radius: 0px;
+            border: none;
+            outline: none;
+            box-shadow: none;
+            padding: 20px 28px;
+        }}
+        .ts-shell.ts-shell-fullscreen .ts-thumb-wrap {{
+            min-width: 220px;
+        }}
+        button.ts-fullscreen-btn {{
+            padding: 5px 9px;
+        }}
+        button.ts-fullscreen-btn.ts-fullscreen-active {{
+            background-image: none;
+            background-color: alpha(@accent_color, 0.24);
+            border-color: @accent_color;
+            color: @accent_color;
+        }}
+        .ts-sidebar {{
+            background-color: alpha(@card_bg_color, 0.72);
+            border: 1px solid alpha(@accent_color, 0.28);
+            border-radius: {card_radius}px;
+            padding: 10px;
+        }}
+        .ts-bottom-dock {{
+            background-color: alpha(@card_bg_color, 0.78);
+            border: 1px solid alpha(@accent_color, 0.30);
+            border-radius: {card_radius}px;
+            padding: 8px 12px;
+        }}
+        .ts-studio-compact button.ts-card,
+        .ts-studio-compact button.ts-preset-card {{
+            padding: 5px;
+        }}
+        .ts-studio-minimal .ts-hdr {{
+            margin-bottom: 0px;
+        }}
         ",
-        shell_bg = st.shell_bg,
-        shell_bw = ext_ui.map(|u| u.shell_bw).unwrap_or(st.shell_bw),
+        shell_bg = shell_bg_eff,
+        shell_bw = studio_override_ui.map(|u| u.shell_bw).unwrap_or(st.shell_bw),
         shell_border = st.shell_border,
-        shell_radius = ext_ui.map(|u| u.shell_radius as u8).unwrap_or(st.shell_radius),
-        font_family = ext_ui.map(|u| u.font_family).unwrap_or(st.font_family),
-        card_radius = ext_ui.map(|u| u.card_radius as u8).unwrap_or(st.card_radius),
-        title_transform = ext_ui.map(|u| u.title_transform).unwrap_or(st.title_transform),
-        tab_radius = ext_ui.map(|u| u.control_radius).unwrap_or(st.tab_radius),
-        thumb_radius = ext_ui.map(|u| u.thumb_radius as u8).unwrap_or(st.thumb_radius),
-        chip_radius = ext_ui.map(|u| u.pill_radius.min(12) as u8).unwrap_or(st.chip_radius),
-        extra_css = st.extra_css,
+        shell_radius = studio_override_ui.map(|u| u.shell_radius as u8).unwrap_or(st.shell_radius),
+        font_family = studio_override_ui.map(|u| u.font_family).unwrap_or(st.font_family),
+        card_radius = studio_override_ui.map(|u| u.card_radius as u8).unwrap_or(st.card_radius),
+        title_transform = studio_override_ui.map(|u| u.title_transform).unwrap_or(st.title_transform),
+        tab_radius = studio_override_ui.map(|u| u.control_radius).unwrap_or(st.tab_radius),
+        thumb_radius = studio_override_ui.map(|u| u.thumb_radius as u8).unwrap_or(st.thumb_radius),
+        chip_radius = studio_override_ui.map(|u| u.pill_radius.min(12) as u8).unwrap_or(st.chip_radius),
+        extra_css = merged_extra,
     )
 }
 
@@ -906,7 +1117,7 @@ fn ensure_thumb_named(wp_path: &Path, thumb_dir: &Path, key: &str) -> Option<Pat
     if fresh {
         return Some(dst);
     }
-    let pb = Pixbuf::from_file_at_scale(wp_path, THUMB_W, THUMB_H, false).ok()?;
+    let pb = Pixbuf::from_file_at_scale(wp_path, THUMB_CACHE_W, THUMB_CACHE_H, false).ok()?;
     let _ = fs::create_dir_all(thumb_dir);
     pb.savev(&dst, "png", &[]).ok()?;
     Some(dst)
@@ -973,7 +1184,15 @@ fn load_emblem_image(dotfiles: &Path, icon_name: &str) -> Image {
     load_emblem_image_sized(dotfiles, None, None, icon_name, 18)
 }
 
-pub fn launch_picker(initial_tab: PickerTab) -> glib::ExitCode {
+pub fn launch_picker(initial_tab: PickerTab, fullscreen_override: Option<bool>) -> glib::ExitCode {
+    launch_picker_with_tool(initial_tab, fullscreen_override, None)
+}
+
+pub fn launch_picker_with_tool(
+    initial_tab: PickerTab,
+    fullscreen_override: Option<bool>,
+    initial_tool: Option<String>,
+) -> glib::ExitCode {
     if std::env::var_os("GTK_A11Y").is_none() {
         std::env::set_var("GTK_A11Y", "none");
     }
@@ -985,17 +1204,30 @@ pub fn launch_picker(initial_tab: PickerTab) -> glib::ExitCode {
     }
     let _ = fs::remove_file(&sock);
 
+    let initial_fullscreen = fullscreen_override.unwrap_or_else(read_studio_fullscreen_pref);
     let app = Application::builder().application_id(APP_ID).build();
     let sock_ui = sock.clone();
     app.connect_activate(move |app| {
-        build_picker_ui(app, initial_tab, sock_ui.clone());
+        build_picker_ui(
+            app,
+            initial_tab,
+            initial_fullscreen,
+            initial_tool.clone(),
+            sock_ui.clone(),
+        );
     });
     let code = app.run_with_args(&Vec::<String>::new());
     let _ = fs::remove_file(&sock);
     code
 }
 
-fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf) {
+fn build_picker_ui(
+    app: &Application,
+    initial_tab: PickerTab,
+    initial_fullscreen: bool,
+    initial_tool: Option<String>,
+    sock_path: PathBuf,
+) {
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(
             !soberano_theme_style::is_light_theme_active(),
@@ -1119,30 +1351,77 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         soberano_theme_style::STEAM_MATERIALS.len()
     ));
     tab_steam.add_css_class("ts-tab-btn");
+    let tab_apps = Button::with_label(&format!(
+        "+ Ferramentas · {}",
+        soberano_theme_style::SUITE_APPS.len()
+    ));
+    tab_apps.add_css_class("ts-tab-btn");
+    tab_apps.set_tooltip_text(Some(
+        "Ferramentas Soberanas — além de Menu, Bloqueio e Steam, personalize cada uma das 12 ferramentas nativas",
+    ));
     let tab_store = Button::with_label("Loja");
     tab_store.add_css_class("ts-tab-btn");
 
+    let tabs_box = GtkBox::new(Orientation::Horizontal, 6);
+    for tb in [
+        &tab_themes,
+        &tab_presets,
+        &tab_menu,
+        &tab_lock,
+        &tab_steam,
+        &tab_apps,
+        &tab_store,
+    ] {
+        tabs_box.append(tb);
+    }
+
+    let is_fullscreen = Rc::new(Cell::new(initial_fullscreen));
+
+    let btn_fullscreen = Button::from_icon_name(if initial_fullscreen {
+        "view-restore-symbolic"
+    } else {
+        "view-fullscreen-symbolic"
+    });
+    btn_fullscreen.add_css_class("ts-close");
+    btn_fullscreen.add_css_class("ts-fullscreen-btn");
+    btn_fullscreen.set_tooltip_text(Some(if initial_fullscreen {
+        "Voltar para janela compacta (F11)"
+    } else {
+        "Abrir em tela cheia (F11)"
+    }));
+
     let btn_close = Button::with_label("✕");
     btn_close.add_css_class("ts-close");
+    btn_close.set_tooltip_text(Some("Fechar (Esc)"));
 
     hdr.append(&hero_emblem);
     hdr.append(&title_col);
-    hdr.append(&tab_themes);
-    hdr.append(&tab_presets);
-    hdr.append(&tab_menu);
-    hdr.append(&tab_lock);
-    hdr.append(&tab_steam);
-    hdr.append(&tab_store);
+    hdr.append(&tabs_box);
+    hdr.append(&btn_fullscreen);
     hdr.append(&btn_close);
     shell.append(&hdr);
+
+    // Body split supports live Studio "Barra Lateral Esquerda" layout!
+    let studio_body_split = GtkBox::new(Orientation::Horizontal, 14);
+    studio_body_split.set_vexpand(true);
+    studio_body_split.set_hexpand(true);
+
+    let studio_sidebar = GtkBox::new(Orientation::Vertical, 8);
+    studio_sidebar.add_css_class("ts-sidebar");
+    studio_sidebar.set_width_request(196);
+    studio_sidebar.set_visible(false);
+
+    let studio_main_col = GtkBox::new(Orientation::Vertical, 10);
+    studio_main_col.set_vexpand(true);
+    studio_main_col.set_hexpand(true);
 
     // Live Search Bar
     let search = SearchEntry::new();
     search.add_css_class("ts-search");
     search.set_placeholder_text(Some(
-        "Buscar tema, barra, menu, material, bloqueio ou loja (ex: gnome, bento, glass, oled, stealth)...",
+        "Buscar tema, barra, menu, bloqueio, ferramenta soberana ou loja (ex: gnome, glass, oled, audio, files)...",
     ));
-    shell.append(&search);
+    studio_main_col.append(&search);
 
     // Stack with Themes Grid + Presets Grid + Store Tab
     let stack = Stack::new();
@@ -1188,6 +1467,9 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let pic = Picture::new();
         pic.set_content_fit(ContentFit::Cover);
         pic.set_size_request(THUMB_W, THUMB_H);
+        pic.set_hexpand(true);
+        pic.set_vexpand(false);
+        pic.set_valign(gtk4::Align::Start);
         pic.add_css_class("ts-thumb-wrap");
         pic.set_can_shrink(true);
         card.append(&pic);
@@ -1315,6 +1597,9 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let pic = Picture::new();
         pic.set_content_fit(ContentFit::Cover);
         pic.set_size_request(THUMB_W, THUMB_H);
+        pic.set_hexpand(true);
+        pic.set_vexpand(false);
+        pic.set_valign(gtk4::Align::Start);
         pic.add_css_class("ts-thumb-wrap");
         pic.set_can_shrink(true);
         card.append(&pic);
@@ -1433,6 +1718,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     preset_flow.set_selection_mode(gtk4::SelectionMode::None);
 
     let mut preset_cards: Vec<(String, gtk4::FlowBoxChild)> = Vec::with_capacity(PRESETS.len());
+    let mut preset_canvases: Vec<gtk4::DrawingArea> = Vec::with_capacity(PRESETS.len());
     for p in PRESETS {
         let btn = Button::new();
         btn.add_css_class("ts-preset-card");
@@ -1452,6 +1738,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         canvas.set_draw_func(move |_area, cr, w, h| {
             draw_preset_preview(cr, w as f64, h as f64, p, preview_palette);
         });
+        preset_canvases.push(canvas.clone());
         thumb_wrap.append(&canvas);
         col.append(&thumb_wrap);
 
@@ -1886,6 +2173,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
 
     let lock_card_handles: Rc<RefCell<Vec<(String, Button, Label)>>> =
         Rc::new(RefCell::new(Vec::new()));
+    let lock_canvases: Rc<RefCell<Vec<gtk4::DrawingArea>>> = Rc::new(RefCell::new(Vec::new()));
     let mut lock_cards: Vec<(String, gtk4::FlowBoxChild)> =
         Vec::with_capacity(THEMES.len() + installed_ext.len() + 1);
 
@@ -2013,6 +2301,8 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
 
     let mut add_lock_card = |key: String,
                              preview_style: &'static str,
+                             card_pal: PreviewPalette,
+                             store_emblem: bool,
                              title_text: String,
                              subtitle_text: String,
                              chip1: String,
@@ -2035,8 +2325,22 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         canvas.set_content_height(THUMB_H);
         canvas.set_hexpand(true);
         canvas.set_draw_func(move |_area, cr, w, h| {
-            draw_lock_preview(cr, w as f64, h as f64, preview_style, preview_palette);
+            draw_lock_preview(cr, w as f64, h as f64, preview_style, card_pal);
+            if store_emblem {
+                // Subtle top-right Store diamond emblem indicating an external Store theme
+                let ex = w as f64 - 13.0;
+                let ey = 13.0;
+                cr.new_path();
+                cr.move_to(ex, ey - 5.5);
+                cr.line_to(ex + 5.5, ey);
+                cr.line_to(ex, ey + 5.5);
+                cr.line_to(ex - 5.5, ey);
+                cr.close_path();
+                card_pal.accent.set_rgba(cr, 0.94);
+                let _ = cr.fill();
+            }
         });
+        lock_canvases.borrow_mut().push(canvas.clone());
         thumb_wrap.append(&canvas);
         col.append(&thumb_wrap);
 
@@ -2087,6 +2391,8 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     add_lock_card(
         "auto".to_string(),
         "auto",
+        preview_palette,
+        false,
         "Auto · Seguir Desktop".to_string(),
         "Sincroniza automaticamente com o tema e Wallpaper Engine ativos".to_string(),
         "Sincronizado".to_string(),
@@ -2095,31 +2401,14 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         "auto automatico seguir desktop sincronizado padrao default wallpaper engine".to_string(),
     );
 
-    // Installed Store external themes available exclusively for Lockscreen too
-    for ext in &installed_ext {
-        let subtitle = if ext.dir.join("lock.toml").is_file() {
-            format!("Arquitetura customizada da Loja • v{}", ext.version)
-        } else {
-            format!("Material exclusivo da Loja • {}", ext.author)
-        };
-        add_lock_card(
-            ext.slug.clone(),
-            "store",
-            format!("Loja · {}", ext.name),
-            subtitle,
-            "LOJA".to_string(),
-            ext.matugen_scheme.clone(),
-            "WGSL".to_string(),
-            format!("loja store {} {} {}", ext.slug, ext.name, ext.author),
-        );
-    }
-
-    // All 23 built-in living lockscreen architectures
+    // All 23 built-in living lockscreen architectures FIRST (100% distinct silhouettes)
     for t in THEMES {
         let lp = lock_profile_meta(t.id);
         add_lock_card(
             t.id.to_string(),
             lp.style,
+            preview_palette,
+            false,
             format!("#{:02} · {}", t.id, t.name),
             lp.architecture.to_string(),
             lp.fx_badge.to_string(),
@@ -2134,6 +2423,33 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 lp.architecture,
                 lp.fx_badge,
                 lp.material_badge
+            ),
+        );
+    }
+
+    // Installed Store external themes rendered with their REAL resolved lockscreen silhouette & polarity
+    for ext in &installed_ext {
+        let lp = resolve_external_lock_profile(ext);
+        let ext_pal = preview_palette.with_polarity(ext.matugen_light);
+        let subtitle = if ext.dir.join("lock.toml").is_file() {
+            format!("{} • custom Loja v{}", lp.architecture, ext.version)
+        } else {
+            format!("{} • Loja ({})", lp.architecture, ext.author)
+        };
+        let polarity_chip = if ext.matugen_light { "Claro" } else { "Escuro" };
+        add_lock_card(
+            ext.slug.clone(),
+            lp.style,
+            ext_pal,
+            true,
+            format!("Loja · {}", ext.name),
+            subtitle,
+            "LOJA".to_string(),
+            polarity_chip.to_string(),
+            lp.material_badge.to_string(),
+            format!(
+                "loja store {} {} {} {} {}",
+                ext.slug, ext.name, ext.author, lp.style, lp.architecture
             ),
         );
     }
@@ -2171,7 +2487,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
             .iter()
             .find(|x| x.slug == m_key)
             .map(|x| x.title)
-            .unwrap_or("Herda do Tema");
+            .unwrap_or("Tema do Sistema");
         format!(
             "✓ Soberano Steam · Layout: {l_title}  •  Material: {m_title}  •  Capas {sc}% · Vidro {op}% (hot-reload ao vivo)"
         )
@@ -2504,6 +2820,440 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     steam_page.append(&steam_scroll);
     stack.add_named(&steam_page, Some("steam"));
 
+    // --- Tab: + Ferramentas · 12 (49 Layouts Estruturais Reais + 9 Materiais + Transparência) ---
+    let apps_page = GtkBox::new(Orientation::Vertical, 10);
+    apps_page.set_vexpand(true);
+    apps_page.set_hexpand(true);
+
+    let init_tool_slug = initial_tool
+        .as_deref()
+        .and_then(|s| {
+            let low = s.trim().to_ascii_lowercase();
+            soberano_theme_style::SUITE_APPS
+                .iter()
+                .find(|a| a.slug == low)
+                .map(|a| a.slug.to_string())
+        })
+        .unwrap_or_else(|| "files".to_string());
+    let selected_app_slug: Rc<RefCell<String>> = Rc::new(RefCell::new(init_tool_slug));
+    let selected_app_material: Rc<Cell<soberano_theme_style::SuiteMaterial>> =
+        Rc::new(Cell::new(soberano_theme_style::SuiteMaterial::Auto));
+    let selected_app_opacity: Rc<Cell<Option<u8>>> = Rc::new(Cell::new(None));
+    let apps_status_lbl = Label::new(None);
+    apps_status_lbl.add_css_class("ts-store-status");
+    apps_status_lbl.set_halign(gtk4::Align::Start);
+    apps_status_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    apps_status_lbl.set_hexpand(true);
+
+    let apps_bar = GtkBox::new(Orientation::Horizontal, 8);
+    apps_bar.add_css_class("ts-store-bar");
+    let btn_open_app = Button::with_label("🚀 Abrir Ferramenta");
+    btn_open_app.add_css_class("ts-action-primary");
+    let btn_reset_one = Button::with_label("↩ Usar tema do sistema");
+    btn_reset_one.add_css_class("ts-action-secondary");
+    let btn_reset_all_apps = Button::with_label("↺ Resetar todas");
+    btn_reset_all_apps.add_css_class("ts-action-danger");
+    apps_bar.append(&apps_status_lbl);
+    apps_bar.append(&btn_open_app);
+    apps_bar.append(&btn_reset_one);
+    apps_bar.append(&btn_reset_all_apps);
+    apps_page.append(&apps_bar);
+
+    // Row of 12 Ferramentas Soberanas selector buttons
+    let app_selector_flow = FlowBox::new();
+    app_selector_flow.set_valign(gtk4::Align::Start);
+    app_selector_flow.set_max_children_per_line(6);
+    app_selector_flow.set_min_children_per_line(3);
+    app_selector_flow.set_column_spacing(6);
+    app_selector_flow.set_row_spacing(6);
+    app_selector_flow.set_selection_mode(gtk4::SelectionMode::None);
+
+    let app_pill_handles: Rc<RefCell<Vec<(&'static str, &'static str, Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+
+    // Material pill row (9 materials — exact same ergonomic bar as Menu & Steam, morphs all layout cards live!)
+    let tool_mat_bar = GtkBox::new(Orientation::Horizontal, 8);
+    tool_mat_bar.add_css_class("ts-store-bar");
+    let tm_lbl = Label::new(Some("Material:"));
+    tm_lbl.add_css_class("ts-store-status");
+    tm_lbl.set_valign(gtk4::Align::Start);
+    tm_lbl.set_margin_top(4);
+    tool_mat_bar.append(&tm_lbl);
+
+    let tool_mat_flow = FlowBox::new();
+    tool_mat_flow.add_css_class("ts-mat-flow");
+    tool_mat_flow.set_hexpand(true);
+    tool_mat_flow.set_valign(gtk4::Align::Start);
+    tool_mat_flow.set_selection_mode(gtk4::SelectionMode::None);
+    tool_mat_flow.set_homogeneous(false);
+    tool_mat_flow.set_min_children_per_line(4);
+    tool_mat_flow.set_max_children_per_line(9);
+    tool_mat_flow.set_column_spacing(6);
+    tool_mat_flow.set_row_spacing(6);
+    tool_mat_bar.append(&tool_mat_flow);
+
+    let tool_mat_btn_handles: Rc<RefCell<Vec<(soberano_theme_style::SuiteMaterial, Button)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+
+    // Opacity selector row
+    let app_op_bar = GtkBox::new(Orientation::Horizontal, 6);
+    app_op_bar.add_css_class("ts-store-bar");
+    let aop_lbl = Label::new(Some("Transparência da janela:"));
+    aop_lbl.add_css_class("ts-store-status");
+    app_op_bar.append(&aop_lbl);
+    let app_op_handles: Rc<RefCell<Vec<(Option<u8>, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+
+    // Main Visual Gallery: BIG Cairo cards showing each real structural LAYOUT of the selected Ferramenta!
+    let apps_mat_flow = FlowBox::new();
+    apps_mat_flow.set_valign(gtk4::Align::Start);
+    apps_mat_flow.set_max_children_per_line(2);
+    apps_mat_flow.set_min_children_per_line(2);
+    apps_mat_flow.set_homogeneous(true);
+    apps_mat_flow.set_column_spacing(10);
+    apps_mat_flow.set_row_spacing(10);
+    apps_mat_flow.set_selection_mode(gtk4::SelectionMode::None);
+
+    let app_layout_canvases: Rc<RefCell<Vec<gtk4::DrawingArea>>> = Rc::new(RefCell::new(Vec::new()));
+    let studio_live_relayout: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let mut apps_search_cards: Vec<(String, gtk4::FlowBoxChild)> = Vec::new();
+    let last_rendered_tool: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let app_layout_card_handles: Rc<
+        RefCell<Vec<(&'static str, &'static str, Button, Label, gtk4::DrawingArea)>>,
+    > = Rc::new(RefCell::new(Vec::new()));
+
+    let refresh_apps_ui_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let refresh_apps_ui: Rc<dyn Fn()> = {
+        let sel_slug = Rc::clone(&selected_app_slug);
+        let sel_mat = Rc::clone(&selected_app_material);
+        let sel_op = Rc::clone(&selected_app_opacity);
+        let st_lbl = apps_status_lbl.clone();
+        let pills = Rc::clone(&app_pill_handles);
+        let mat_pills = Rc::clone(&tool_mat_btn_handles);
+        let op_btns = Rc::clone(&app_op_handles);
+        let layout_flow = apps_mat_flow.clone();
+        let layout_handles = Rc::clone(&app_layout_card_handles);
+        let layout_canvases = Rc::clone(&app_layout_canvases);
+        let last_tool = Rc::clone(&last_rendered_tool);
+        let fs_flag_ref = Rc::clone(&is_fullscreen);
+        let relayout_studio = Rc::clone(&studio_live_relayout);
+        let self_slot = Rc::clone(&refresh_apps_ui_slot);
+        let prov = provider.clone();
+        Rc::new(move || {
+            let cur = sel_slug.borrow().clone();
+            let all_ov = soberano_theme_style::read_all_app_theme_overrides();
+            let ov = all_ov
+                .iter()
+                .find(|(s, _)| s == &cur)
+                .map(|(_, o)| o.clone())
+                .unwrap_or_default();
+            sel_mat.set(ov.material);
+            sel_op.set(ov.opacity);
+
+            let meta = soberano_theme_style::SUITE_APPS
+                .iter()
+                .find(|a| a.slug == cur)
+                .unwrap_or(&soberano_theme_style::SUITE_APPS[0]);
+            let cur_lay_slug = ov.layout.as_deref().unwrap_or("auto");
+            let layouts = soberano_theme_style::tool_layouts(&cur);
+            let lay_title = layouts
+                .iter()
+                .find(|l| l.slug == cur_lay_slug)
+                .map(|l| l.title)
+                .unwrap_or("Padrão");
+            let mat_title = soberano_theme_style::SUITE_MATERIALS
+                .iter()
+                .find(|m| m.material == ov.material)
+                .map(|m| m.title)
+                .unwrap_or("Tema do Sistema");
+            let op_txt = ov
+                .opacity
+                .map(|v| format!("{v}%"))
+                .unwrap_or_else(|| "Automática".to_string());
+            let status_txt = if ov.is_default() {
+                format!(
+                    "{} — Layout: {lay_title} • Tema do Sistema • {} ferramenta(s) personalizada(s)",
+                    meta.title,
+                    all_ov.len()
+                )
+            } else {
+                format!(
+                    "{} — Layout: {lay_title} • Material: {mat_title} • Transparência: {op_txt}",
+                    meta.title
+                )
+            };
+            st_lbl.set_text(&status_txt);
+
+            for (slug, title, b) in pills.borrow().iter() {
+                let is_custom = all_ov.iter().any(|(s, o)| s == slug && !o.is_default());
+                b.set_label(&if is_custom {
+                    format!("✦ {title}")
+                } else {
+                    (*title).to_string()
+                });
+                if *slug == cur {
+                    b.add_css_class("ts-tab-active");
+                } else {
+                    b.remove_css_class("ts-tab-active");
+                }
+            }
+
+            for (mat, b) in mat_pills.borrow().iter() {
+                if *mat == ov.material {
+                    b.add_css_class("ts-tab-active");
+                } else {
+                    b.remove_css_class("ts-tab-active");
+                }
+            }
+
+            for (op_val, b) in op_btns.borrow().iter() {
+                if *op_val == ov.opacity {
+                    b.add_css_class("ts-tab-active");
+                } else {
+                    b.remove_css_class("ts-tab-active");
+                }
+            }
+
+            // Rebuild visual layout cards whenever user switches to a different Ferramenta Soberana
+            if *last_tool.borrow() != cur {
+                *last_tool.borrow_mut() = cur.clone();
+                while let Some(child) = layout_flow.first_child() {
+                    layout_flow.remove(&child);
+                }
+                layout_handles.borrow_mut().clear();
+                layout_canvases.borrow_mut().clear();
+
+                let cols = if layouts.len() >= 5 { 3 } else { 2 };
+                layout_flow.set_min_children_per_line(cols);
+                layout_flow.set_max_children_per_line(cols);
+                let cv_h = if fs_flag_ref.get() { 164 } else { 118 };
+
+                for lm in layouts {
+                    let btn = Button::new();
+                    btn.add_css_class("ts-preset-card");
+                    let col = GtkBox::new(Orientation::Vertical, 6);
+
+                    let canvas = gtk4::DrawingArea::new();
+                    canvas.set_content_width(264);
+                    canvas.set_content_height(cv_h);
+                    canvas.set_hexpand(true);
+                    let tool_for_draw = cur.clone();
+                    let lay_slug_draw = lm.slug;
+                    let mat_draw = Rc::clone(&sel_mat);
+                    let op_draw = Rc::clone(&sel_op);
+                    canvas.set_draw_func(move |_, cr, w, h| {
+                        draw_suite_material_preview(
+                            cr,
+                            w as f64,
+                            h as f64,
+                            &tool_for_draw,
+                            Some(lay_slug_draw),
+                            mat_draw.get().slug(),
+                            op_draw.get(),
+                            preview_palette,
+                        );
+                    });
+                    col.append(&canvas);
+
+                    let top_r = GtkBox::new(Orientation::Horizontal, 6);
+                    let name_lbl = Label::new(Some(lm.title));
+                    name_lbl.add_css_class("ts-card-name");
+                    name_lbl.set_halign(gtk4::Align::Start);
+                    name_lbl.set_hexpand(true);
+                    let badge = Label::new(Some(lm.badge));
+                    badge.add_css_class("ts-chip");
+                    top_r.append(&name_lbl);
+                    top_r.append(&badge);
+
+                    let desc_lbl = Label::new(Some(lm.summary));
+                    desc_lbl.add_css_class("ts-card-sub");
+                    desc_lbl.set_halign(gtk4::Align::Start);
+                    desc_lbl.set_wrap(true);
+                    desc_lbl.set_xalign(0.0);
+
+                    col.append(&top_r);
+                    col.append(&desc_lbl);
+                    btn.set_child(Some(&col));
+
+                    let tool_click = cur.clone();
+                    let l_click = lm.slug;
+                    let self_ref = Rc::clone(&self_slot);
+                    btn.connect_clicked(move |_| {
+                        let mut next_ov =
+                            soberano_theme_style::read_app_theme_override(&tool_click);
+                        next_ov.layout = if l_click == "auto" {
+                            None
+                        } else {
+                            Some(l_click.to_string())
+                        };
+                        let _ =
+                            soberano_theme_style::write_app_theme_override(&tool_click, &next_ov);
+                        if let Some(f) = self_ref.borrow().as_ref() {
+                            f();
+                        }
+                    });
+
+                    layout_handles.borrow_mut().push((
+                        lm.slug,
+                        lm.badge,
+                        btn.clone(),
+                        badge,
+                        canvas.clone(),
+                    ));
+                    layout_canvases.borrow_mut().push(canvas);
+
+                    let child = gtk4::FlowBoxChild::new();
+                    child.set_child(Some(&btn));
+                    layout_flow.insert(&child, -1);
+                }
+            }
+
+            for (l_slug, default_badge, b, badge, canvas) in layout_handles.borrow().iter() {
+                let active = *l_slug == cur_lay_slug;
+                if active {
+                    b.add_css_class("ts-preset-active");
+                    badge.set_text("ATIVO");
+                    badge.add_css_class("ts-chip-accent");
+                } else {
+                    b.remove_css_class("ts-preset-active");
+                    badge.set_text(default_badge);
+                    badge.remove_css_class("ts-chip-accent");
+                }
+                canvas.queue_draw();
+            }
+
+            if cur == "studio" {
+                prov.load_from_string(&build_css(active_theme));
+                if let Some(relayout) = relayout_studio.borrow().as_ref() {
+                    relayout();
+                }
+            }
+        })
+    };
+    *refresh_apps_ui_slot.borrow_mut() = Some(Rc::clone(&refresh_apps_ui));
+
+    for app_meta in soberano_theme_style::SUITE_APPS {
+        let b = Button::with_label(app_meta.title);
+        b.add_css_class("ts-tab-btn");
+        b.set_tooltip_text(Some(app_meta.summary));
+        let sel = Rc::clone(&selected_app_slug);
+        let ref_fn = Rc::clone(&refresh_apps_ui);
+        let slug_s = app_meta.slug;
+        b.connect_clicked(move |_| {
+            *sel.borrow_mut() = slug_s.to_string();
+            ref_fn();
+        });
+        let child = gtk4::FlowBoxChild::new();
+        child.set_child(Some(&b));
+        app_selector_flow.insert(&child, -1);
+        app_pill_handles
+            .borrow_mut()
+            .push((app_meta.slug, app_meta.title, b));
+        apps_search_cards.push((
+            format!(
+                "ferramenta ferramentas soberana tool app {} {} {}",
+                app_meta.slug, app_meta.title, app_meta.summary
+            )
+            .to_ascii_lowercase(),
+            child,
+        ));
+    }
+
+    for mm in soberano_theme_style::SUITE_MATERIALS {
+        let b = Button::with_label(mm.title);
+        b.add_css_class("ts-tab-btn");
+        b.add_css_class("ts-mat-btn");
+        b.set_tooltip_text(Some(mm.summary));
+        let sel = Rc::clone(&selected_app_slug);
+        let ref_fn = Rc::clone(&refresh_apps_ui);
+        let mat_val = mm.material;
+        b.connect_clicked(move |_| {
+            let app_s = sel.borrow().clone();
+            let mut ov = soberano_theme_style::read_app_theme_override(&app_s);
+            ov.material = mat_val;
+            let _ = soberano_theme_style::write_app_theme_override(&app_s, &ov);
+            ref_fn();
+        });
+        let cell = gtk4::FlowBoxChild::new();
+        cell.set_focusable(false);
+        cell.set_child(Some(&b));
+        tool_mat_flow.insert(&cell, -1);
+        tool_mat_btn_handles.borrow_mut().push((mm.material, b));
+    }
+
+    for (val, txt) in [
+        (None, "Do Sistema"),
+        (Some(70u8), "70% Vidro"),
+        (Some(80u8), "80% Suave"),
+        (Some(88u8), "88% Equil."),
+        (Some(94u8), "94% Fosco"),
+        (Some(100u8), "100% Sólido"),
+    ] {
+        let b = Button::with_label(txt);
+        b.add_css_class("ts-tab-btn");
+        let sel = Rc::clone(&selected_app_slug);
+        let ref_fn = Rc::clone(&refresh_apps_ui);
+        b.connect_clicked(move |_| {
+            let app_s = sel.borrow().clone();
+            let mut ov = soberano_theme_style::read_app_theme_override(&app_s);
+            ov.opacity = val;
+            let _ = soberano_theme_style::write_app_theme_override(&app_s, &ov);
+            ref_fn();
+        });
+        app_op_bar.append(&b);
+        app_op_handles.borrow_mut().push((val, b));
+    }
+
+    {
+        let sel = Rc::clone(&selected_app_slug);
+        let closer = Rc::clone(&close_window);
+        btn_open_app.connect_clicked(move |_| {
+            let slug = sel.borrow().clone();
+            if let Some(meta) = soberano_theme_style::SUITE_APPS.iter().find(|a| a.slug == slug) {
+                if slug != "studio" {
+                    closer();
+                    spawn_suite_app_detached(&slug, meta.bin_name);
+                }
+            }
+        });
+    }
+    {
+        let sel = Rc::clone(&selected_app_slug);
+        let ref_fn = Rc::clone(&refresh_apps_ui);
+        btn_reset_one.connect_clicked(move |_| {
+            let slug = sel.borrow().clone();
+            let _ = soberano_theme_style::write_app_theme_override(
+                &slug,
+                &soberano_theme_style::AppThemeOverride::default(),
+            );
+            ref_fn();
+        });
+    }
+    {
+        let ref_fn = Rc::clone(&refresh_apps_ui);
+        let relayout_studio = Rc::clone(&studio_live_relayout);
+        let prov = provider.clone();
+        btn_reset_all_apps.connect_clicked(move |_| {
+            let _ = soberano_theme_style::reset_all_app_theme_overrides();
+            prov.load_from_string(&build_css(active_theme));
+            if let Some(rl) = relayout_studio.borrow().as_ref() {
+                rl();
+            }
+            ref_fn();
+        });
+    }
+
+    apps_page.append(&app_selector_flow);
+    apps_page.append(&tool_mat_bar);
+    apps_page.append(&app_op_bar);
+    let apps_scroll = ScrolledWindow::new();
+    apps_scroll.set_vexpand(true);
+    apps_scroll.set_hexpand(true);
+    apps_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    apps_scroll.set_child(Some(&apps_mat_flow));
+    apps_page.append(&apps_scroll);
+    refresh_apps_ui();
+    stack.add_named(&apps_page, Some("apps"));
+
     // --- Tab 3: GitHub Theme Store (Sob demanda, SHA-256 verificado) ---
     enum StoreMsg {
         Registry(Result<(StoreRegistry, bool), String>),
@@ -2620,6 +3370,8 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let closer_store = Rc::clone(&close_window);
         let reg_url_str = reg_url_display.clone();
         let dotfiles_store = dotfiles.clone();
+        let fs_flag_store = Rc::clone(&is_fullscreen);
+        let win_store = window.clone();
 
         Rc::new(move || {
             while let Some(child) = flow.first_child() {
@@ -2676,7 +3428,15 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
 
                 let pic = Picture::new();
                 pic.set_content_fit(ContentFit::Cover);
-                pic.set_size_request(380, 168);
+                let store_lay = compute_studio_grid_layout(
+                    detect_monitor_width(&win_store),
+                    fs_flag_store.get(),
+                );
+                pic.set_size_request(
+                    if fs_flag_store.get() { -1 } else { 380 },
+                    store_lay.store_thumb_h,
+                );
+                pic.set_hexpand(true);
                 pic.set_vexpand(false);
                 pic.set_valign(gtk4::Align::Start);
                 pic.add_css_class("ts-thumb-wrap");
@@ -2685,7 +3445,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 if is_active {
                     if let Some(inst) = installed_ext {
                         let dpath = inst.preview_path_for(current_dark);
-                        if let Ok(pb) = Pixbuf::from_file_at_scale(&dpath, 420, 168, false) {
+                        if let Ok(pb) = Pixbuf::from_file_at_scale(&dpath, 576, 260, false) {
                             #[allow(deprecated)]
                             let tex = gdk::Texture::for_pixbuf(&pb);
                             pic.set_paintable(Some(&tex));
@@ -2987,7 +3747,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                     }
                     StoreMsg::Preview(slug, path) => {
                         if let Some(pic) = pics_ref.borrow().get(&slug) {
-                            if let Ok(pb) = Pixbuf::from_file_at_scale(&path, 420, 168, false) {
+                            if let Ok(pb) = Pixbuf::from_file_at_scale(&path, 576, 260, false) {
                                 #[allow(deprecated)]
                                 let tex = gdk::Texture::for_pixbuf(&pb);
                                 pic.set_paintable(Some(&tex));
@@ -3064,9 +3824,18 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         });
     }
 
-    shell.append(&stack);
+    studio_main_col.append(&stack);
+    studio_body_split.append(&studio_sidebar);
+    studio_body_split.append(&studio_main_col);
+    shell.append(&studio_body_split);
 
-    // Tab switching state (6 tabs: Temas / Barras / Menu / Bloqueio / Steam / Loja)
+    let studio_bottom_dock = GtkBox::new(Orientation::Horizontal, 8);
+    studio_bottom_dock.add_css_class("ts-bottom-dock");
+    studio_bottom_dock.set_halign(gtk4::Align::Center);
+    studio_bottom_dock.set_visible(false);
+    shell.append(&studio_bottom_dock);
+
+    // Tab switching state (7 tabs: Temas / Barras / Menu / Bloqueio / Steam / Apps / Loja)
     let set_tab = {
         let st = stack.clone();
         let b1 = tab_themes.clone();
@@ -3074,6 +3843,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let b_menu = tab_menu.clone();
         let b3 = tab_lock.clone();
         let b_steam = tab_steam.clone();
+        let b_apps = tab_apps.clone();
         let b4 = tab_store.clone();
         let loaded_flag = Rc::clone(&store_loaded);
         let fetcher = Rc::clone(&trigger_store_fetch);
@@ -3083,6 +3853,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
             b_menu.remove_css_class("ts-tab-active");
             b3.remove_css_class("ts-tab-active");
             b_steam.remove_css_class("ts-tab-active");
+            b_apps.remove_css_class("ts-tab-active");
             b4.remove_css_class("ts-tab-active");
             match tab {
                 PickerTab::Themes => {
@@ -3104,6 +3875,10 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
                 PickerTab::Steam => {
                     st.set_visible_child_name("steam");
                     b_steam.add_css_class("ts-tab-active");
+                }
+                PickerTab::Apps => {
+                    st.set_visible_child_name("apps");
+                    b_apps.add_css_class("ts-tab-active");
                 }
                 PickerTab::Store => {
                     st.set_visible_child_name("store");
@@ -3138,6 +3913,10 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     }
     {
         let f = Rc::clone(&set_tab);
+        tab_apps.connect_clicked(move |_| f(PickerTab::Apps));
+    }
+    {
+        let f = Rc::clone(&set_tab);
         tab_store.connect_clicked(move |_| f(PickerTab::Store));
     }
     {
@@ -3152,6 +3931,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let mc = Rc::new(menu_cards);
         let lc = Rc::new(lock_cards);
         let stc = Rc::new(steam_cards);
+        let apc = Rc::new(apps_search_cards);
         let sc = Rc::clone(&store_cards_rc);
         search.connect_search_changed(move |entry| {
             let q = entry.text().trim().to_ascii_lowercase();
@@ -3170,6 +3950,9 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
             for (hay, child) in stc.iter() {
                 child.set_visible(q.is_empty() || hay.contains(&q));
             }
+            for (hay, child) in apc.iter() {
+                child.set_visible(q.is_empty() || hay.contains(&q));
+            }
             for (hay, child) in sc.borrow().iter() {
                 child.set_visible(q.is_empty() || hay.contains(&q));
             }
@@ -3177,7 +3960,8 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     }
 
     // Async Thumbnail Loader (background thread -> glib MainContext)
-    let thumb_dir = cache_dir().join("soberano-theme-thumbs");
+    let thumb_dir = cache_dir().join("soberano-theme-thumbs-v2");
+    let theme_pics: Vec<Picture> = thumb_slots.iter().map(|(_, _, p)| p.clone()).collect();
     let slots_map: Rc<RefCell<Vec<(String, Picture)>>> = Rc::new(RefCell::new(
         thumb_slots
             .iter()
@@ -3211,7 +3995,7 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         }
     });
 
-    // Backdrop + Click-outside close + Esc close
+    // Backdrop + Fullscreen layout controller + Click-outside close + Esc/F11 shortcuts
     let backdrop = GtkBox::new(Orientation::Vertical, 0);
     backdrop.add_css_class("ts-backdrop");
     backdrop.set_hexpand(true);
@@ -3223,12 +4007,249 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     backdrop.append(&shell);
     window.set_child(Some(&backdrop));
 
+    let last_applied_width = Rc::new(Cell::new(0i32));
+    let apply_fullscreen_mode: Rc<dyn Fn(bool)> = {
+        let win_fs = window.clone();
+        let bd_fs = backdrop.clone();
+        let sh_fs = shell.clone();
+        let btn_fs = btn_fullscreen.clone();
+        let tf_fs = theme_flow.clone();
+        let pf_fs = preset_flow.clone();
+        let mf_fs = menu_flow.clone();
+        let lf_fs = lock_flow.clone();
+        let stf_fs = steam_flow.clone();
+        let srf_fs = store_flow.clone();
+        let amf_fs = apps_mat_flow.clone();
+        let asf_fs = app_selector_flow.clone();
+        let mmf_fs = mat_flow.clone();
+        let theme_pics_fs = theme_pics;
+        let preset_cvs_fs = preset_canvases;
+        let menu_cvs_fs = Rc::clone(&menu_canvases);
+        let lock_cvs_fs = Rc::clone(&lock_canvases);
+        let steam_cvs_fs = Rc::clone(&steam_canvases);
+        let app_lay_cvs_fs = Rc::clone(&app_layout_canvases);
+        let store_pics_fs = Rc::clone(&store_pics_rc);
+        let last_w_fs = Rc::clone(&last_applied_width);
+        let hdr_fs = hdr.clone();
+        let sub_fs = sub.clone();
+        let tabs_fs = tabs_box.clone();
+        let body_split_fs = studio_body_split.clone();
+        let main_col_fs = studio_main_col.clone();
+        let sb_fs = studio_sidebar.clone();
+        let bdock_fs = studio_bottom_dock.clone();
+        let btn_full_fs = btn_fullscreen.clone();
+        let sel_tool_fs = Rc::clone(&selected_app_slug);
+        Rc::new(move |fs: bool| {
+            let mon_w = detect_monitor_width(&win_fs);
+            last_w_fs.set(mon_w);
+            let studio_lay = soberano_theme_style::read_tool_layout("studio");
+            let mut lay = compute_studio_grid_layout(mon_w, fs);
+
+            // Helper: move tabs cleanly to header, sidebar, or bottom dock
+            let move_tabs_to = |target: &GtkBox, orient: Orientation, after: Option<&gtk4::Widget>| {
+                if tabs_fs.parent().as_ref() != Some(target.upcast_ref::<gtk4::Widget>()) {
+                    if let Some(p) = tabs_fs.parent().and_then(|w| w.downcast::<GtkBox>().ok()) {
+                        p.remove(&tabs_fs);
+                    }
+                    tabs_fs.set_orientation(orient);
+                    tabs_fs.set_spacing(6);
+                    if let Some(a) = after {
+                        target.insert_child_after(&tabs_fs, Some(a));
+                    } else {
+                        target.append(&tabs_fs);
+                    }
+                }
+            };
+
+            // Studio's own 10 real live structural layouts
+            sh_fs.remove_css_class("ts-studio-compact");
+            sh_fs.remove_css_class("ts-studio-minimal");
+            sub_fs.set_visible(true);
+            sb_fs.set_visible(false);
+            bdock_fs.set_visible(false);
+
+            match studio_lay.as_str() {
+                "sidebar" => {
+                    move_tabs_to(&sb_fs, Orientation::Vertical, None);
+                    body_split_fs.reorder_child_after(&sb_fs, None::<&gtk4::Widget>);
+                    sb_fs.set_visible(true);
+                    if fs && lay.standard_cols > 3 {
+                        lay.standard_cols -= 1;
+                    }
+                }
+                "sidebar-right" => {
+                    move_tabs_to(&sb_fs, Orientation::Vertical, None);
+                    body_split_fs.reorder_child_after(&sb_fs, Some(&main_col_fs));
+                    sb_fs.set_visible(true);
+                    if fs && lay.standard_cols > 3 {
+                        lay.standard_cols -= 1;
+                    }
+                }
+                "sidebar-cinema" => {
+                    move_tabs_to(&sb_fs, Orientation::Vertical, None);
+                    body_split_fs.reorder_child_after(&sb_fs, None::<&gtk4::Widget>);
+                    sb_fs.set_visible(true);
+                    lay.standard_cols = lay.standard_cols.saturating_sub(1).max(2);
+                    lay.wide_cols = lay.wide_cols.saturating_sub(1).max(2);
+                    lay.thumb_h += 34;
+                    lay.store_thumb_h += 34;
+                }
+                "bottom-nav" => {
+                    move_tabs_to(&bdock_fs, Orientation::Horizontal, None);
+                    bdock_fs.set_visible(true);
+                }
+                "showcase" => {
+                    move_tabs_to(&hdr_fs, Orientation::Horizontal, btn_full_fs.prev_sibling().as_ref());
+                    lay.standard_cols = lay.standard_cols.saturating_sub(1).max(2);
+                    lay.wide_cols = lay.wide_cols.saturating_sub(1).max(2);
+                    lay.thumb_h += 34;
+                    lay.store_thumb_h += 34;
+                }
+                "editorial" => {
+                    move_tabs_to(&hdr_fs, Orientation::Horizontal, btn_full_fs.prev_sibling().as_ref());
+                    lay.standard_cols = 2;
+                    lay.wide_cols = 2;
+                    lay.thumb_h += 54;
+                    lay.store_thumb_h += 48;
+                }
+                "compact" => {
+                    move_tabs_to(&hdr_fs, Orientation::Horizontal, btn_full_fs.prev_sibling().as_ref());
+                    sh_fs.add_css_class("ts-studio-compact");
+                    lay.standard_cols = (lay.standard_cols + 1).min(8);
+                    lay.thumb_h = (lay.thumb_h - 18).max(106);
+                }
+                "wall" => {
+                    move_tabs_to(&hdr_fs, Orientation::Horizontal, btn_full_fs.prev_sibling().as_ref());
+                    sh_fs.add_css_class("ts-studio-compact");
+                    lay.standard_cols = (lay.standard_cols + 2).min(8);
+                    lay.wide_cols = (lay.wide_cols + 1).min(5);
+                    lay.thumb_h = (lay.thumb_h - 24).max(100);
+                }
+                "minimal" => {
+                    move_tabs_to(&hdr_fs, Orientation::Horizontal, btn_full_fs.prev_sibling().as_ref());
+                    sh_fs.add_css_class("ts-studio-minimal");
+                    sub_fs.set_visible(false);
+                }
+                _ => {
+                    move_tabs_to(&hdr_fs, Orientation::Horizontal, btn_full_fs.prev_sibling().as_ref());
+                }
+            }
+
+            if fs {
+                sh_fs.set_halign(gtk4::Align::Fill);
+                sh_fs.set_valign(gtk4::Align::Fill);
+                sh_fs.set_size_request(-1, -1);
+                sh_fs.add_css_class("ts-shell-fullscreen");
+                bd_fs.add_css_class("ts-backdrop-fullscreen");
+                btn_fs.set_icon_name("view-restore-symbolic");
+                btn_fs.set_tooltip_text(Some("Voltar para janela compacta (F11)"));
+                btn_fs.add_css_class("ts-fullscreen-active");
+            } else {
+                sh_fs.set_halign(gtk4::Align::Center);
+                sh_fs.set_valign(gtk4::Align::Center);
+                sh_fs.set_size_request(960, 636);
+                sh_fs.remove_css_class("ts-shell-fullscreen");
+                bd_fs.remove_css_class("ts-backdrop-fullscreen");
+                btn_fs.set_icon_name("view-fullscreen-symbolic");
+                btn_fs.set_tooltip_text(Some("Abrir em tela cheia (F11)"));
+                btn_fs.remove_css_class("ts-fullscreen-active");
+            }
+
+            for flow in [&tf_fs, &pf_fs, &mf_fs, &lf_fs] {
+                flow.set_min_children_per_line(lay.standard_cols);
+                flow.set_max_children_per_line(lay.standard_cols);
+            }
+            stf_fs.set_min_children_per_line(lay.steam_cols);
+            stf_fs.set_max_children_per_line(lay.steam_cols);
+            srf_fs.set_min_children_per_line(lay.wide_cols);
+            srf_fs.set_max_children_per_line(lay.wide_cols);
+
+            let cur_tool_lays = soberano_theme_style::tool_layouts(&sel_tool_fs.borrow()).len();
+            let tool_lay_cols = match studio_lay.as_str() {
+                "editorial" => 2,
+                "wall" => if fs { 5 } else { 3 },
+                _ => if cur_tool_lays >= 5 {
+                    if fs {
+                        if mon_w >= 2400 { 5 } else { 3 }
+                    } else {
+                        2
+                    }
+                } else {
+                    2
+                },
+            };
+            amf_fs.set_min_children_per_line(tool_lay_cols);
+            amf_fs.set_max_children_per_line(tool_lay_cols);
+            asf_fs.set_min_children_per_line(lay.app_pills_min);
+            asf_fs.set_max_children_per_line(lay.app_pills_max);
+            mmf_fs.set_max_children_per_line(lay.menu_mats_max);
+
+            let pic_w = if fs { -1 } else { THUMB_W };
+            for pic in &theme_pics_fs {
+                pic.set_size_request(pic_w, lay.thumb_h);
+            }
+            for cv in &preset_cvs_fs {
+                cv.set_content_height(lay.thumb_h);
+                cv.queue_draw();
+            }
+            for cv in menu_cvs_fs.borrow().iter() {
+                cv.set_content_height(lay.thumb_h);
+                cv.queue_draw();
+            }
+            for cv in lock_cvs_fs.borrow().iter() {
+                cv.set_content_height(lay.thumb_h);
+                cv.queue_draw();
+            }
+            for cv in steam_cvs_fs.borrow().iter() {
+                cv.set_content_height(lay.steam_canvas_h);
+                cv.queue_draw();
+            }
+            let tool_cv_h = if fs { 164 } else { 118 };
+            for cv in app_lay_cvs_fs.borrow().iter() {
+                cv.set_content_height(tool_cv_h);
+                cv.queue_draw();
+            }
+            let store_w = if fs { -1 } else { 380 };
+            for pic in store_pics_fs.borrow().values() {
+                pic.set_size_request(store_w, lay.store_thumb_h);
+            }
+        })
+    };
+    {
+        let fs_flag_rl = Rc::clone(&is_fullscreen);
+        let apply_rl = Rc::clone(&apply_fullscreen_mode);
+        *studio_live_relayout.borrow_mut() = Some(Rc::new(move || {
+            apply_rl(fs_flag_rl.get());
+        }));
+    }
+
+    let toggle_fullscreen: Rc<dyn Fn()> = {
+        let flag = Rc::clone(&is_fullscreen);
+        let apply = Rc::clone(&apply_fullscreen_mode);
+        Rc::new(move || {
+            let next = !flag.get();
+            flag.set(next);
+            let _ = write_studio_fullscreen_pref(next);
+            apply(next);
+        })
+    };
+    {
+        let toggle = Rc::clone(&toggle_fullscreen);
+        btn_fullscreen.connect_clicked(move |_| toggle());
+    }
+    apply_fullscreen_mode(is_fullscreen.get());
+
     let key_ctrl = EventControllerKey::new();
     {
         let closer = Rc::clone(&close_window);
+        let toggle = Rc::clone(&toggle_fullscreen);
         key_ctrl.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 closer();
+                return glib::Propagation::Stop;
+            }
+            if key == gdk::Key::F11 {
+                toggle();
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -3242,7 +4263,11 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
         let closer = Rc::clone(&close_window);
         let bd = backdrop.clone();
         let sh = shell.clone();
+        let fs_click = Rc::clone(&is_fullscreen);
         click_ctrl.connect_pressed(move |_, _, x, y| {
+            if fs_click.get() {
+                return;
+            }
             let pt = Point::new(x as f32, y as f32);
             let inside = sh
                 .compute_bounds(&bd)
@@ -3271,12 +4296,66 @@ fn build_picker_ui(app: &Application, initial_tab: PickerTab, sock_path: PathBuf
     }
 
     window.present();
+    {
+        let win_post = window.clone();
+        let fs_post = Rc::clone(&is_fullscreen);
+        let last_w_post = Rc::clone(&last_applied_width);
+        let apply_post = Rc::clone(&apply_fullscreen_mode);
+        glib::timeout_add_local_once(Duration::from_millis(60), move || {
+            if fs_post.get() {
+                let real_w = detect_monitor_width(&win_post);
+                if real_w != last_w_post.get() {
+                    apply_post(true);
+                }
+            }
+        });
+    }
     search.grab_focus();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_fullscreen_grid_scales_cleanly_across_resolutions() {
+        let compact = compute_studio_grid_layout(1920, false);
+        assert_eq!(compact.standard_cols, 3);
+        assert_eq!(compact.wide_cols, 2);
+        assert_eq!(compact.apps_mat_cols, 3);
+        assert_eq!(compact.thumb_h, THUMB_H);
+
+        let fhd = compute_studio_grid_layout(1920, true);
+        assert_eq!(fhd.standard_cols, 5);
+        assert_eq!(fhd.steam_cols, 2);
+        assert_eq!(fhd.wide_cols, 3);
+        assert_eq!(fhd.apps_mat_cols, 3);
+        assert_eq!(fhd.app_pills_max, 12);
+        assert_eq!(fhd.menu_mats_max, 11);
+        assert!(fhd.thumb_h > compact.thumb_h);
+        assert!(fhd.store_thumb_h > compact.store_thumb_h);
+
+        let qhd = compute_studio_grid_layout(2560, true);
+        assert_eq!(qhd.standard_cols, 6);
+        assert_eq!(qhd.steam_cols, 4);
+        assert_eq!(qhd.wide_cols, 4);
+        assert_eq!(qhd.apps_mat_cols, 4);
+
+        let uhd = compute_studio_grid_layout(3840, true);
+        assert_eq!(uhd.standard_cols, 7);
+        assert_eq!(uhd.wide_cols, 5);
+
+        let laptop = compute_studio_grid_layout(1366, true);
+        assert_eq!(laptop.standard_cols, 3);
+        assert_eq!(laptop.wide_cols, 2);
+        assert_eq!(laptop.app_pills_max, 6);
+
+        assert!(parse_fullscreen_flag("1\n"));
+        assert!(parse_fullscreen_flag("true"));
+        assert!(parse_fullscreen_flag("fullscreen"));
+        assert!(!parse_fullscreen_flag("0"));
+        assert!(!parse_fullscreen_flag(""));
+    }
 
     #[test]
     fn studio_style_covers_all_23_themes_with_zero_hardcoded_hex_in_extra_css() {

@@ -1,0 +1,20 @@
+[package]
+name = "soberano-files-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Soberano Files — Gerenciador de arquivos nativo em Rust + GTK4, leve, modular e 100% adaptativo aos 48 temas Matugen"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_12"] }
+glib = "0.22"
+soberano-theme-style = { path = "../soberano-theme-style" }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "0.8"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

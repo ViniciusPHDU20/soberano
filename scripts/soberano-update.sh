@@ -479,11 +479,17 @@ ensure_gtk_and_mime_defaults() {
         fi
     fi
 
-    if command -v xdg-mime >/dev/null 2>&1 && [ -f /usr/share/applications/nemo.desktop ]; then
+    if command -v xdg-mime >/dev/null 2>&1; then
         local cur_mime
         cur_mime="$(xdg-mime query default inode/directory 2>/dev/null || true)"
-        if [ -z "$cur_mime" ] || [ "$cur_mime" = "kitty-open.desktop" ]; then
-            xdg-mime default nemo.desktop inode/directory >/dev/null 2>&1 || true
+        if [ -f "$HOME/.local/share/applications/soberano-files.desktop" ]; then
+            if [ -z "$cur_mime" ] || [ "$cur_mime" = "kitty-open.desktop" ] || [ "$cur_mime" = "nemo.desktop" ]; then
+                xdg-mime default soberano-files.desktop inode/directory >/dev/null 2>&1 || true
+            fi
+        elif [ -f /usr/share/applications/nemo.desktop ]; then
+            if [ -z "$cur_mime" ] || [ "$cur_mime" = "kitty-open.desktop" ]; then
+                xdg-mime default nemo.desktop inode/directory >/dev/null 2>&1 || true
+            fi
         fi
     fi
 }
@@ -646,6 +652,42 @@ DESKTOP_EOF
     ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-session" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-bar-rs" "$HOME/.local/bin/soberano-bar-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-bar-rs" "$HOME/.local/bin/soberano-bar" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-files-rs" "$HOME/.local/bin/soberano-files-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-files-rs" "$HOME/.local/bin/soberano-files" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-welcome-rs" "$HOME/.local/bin/soberano-welcome-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-welcome-rs" "$HOME/.local/bin/soberano-welcome" 2>/dev/null || true
+    cat > "$HOME/.local/share/applications/soberano-welcome.desktop" << DESKTOP_EOF
+[Desktop Entry]
+Type=Application
+Name=Soberano Welcome
+GenericName=Apresentação do Sistema
+Comment=Tour interativo do projeto Soberano, arquitetura de pastas e atalhos essenciais
+Exec=${DOTFILES_DIR}/scripts/soberano-welcome-rs
+Icon=help-about
+Terminal=false
+Categories=System;Documentation;Settings;
+Keywords=welcome;boas-vindas;tour;apresentacao;pastas;arquitetura;guia;soberano;beastie;
+DESKTOP_EOF
+    cat > "$HOME/.local/share/applications/soberano-files.desktop" << DESKTOP_EOF
+[Desktop Entry]
+Type=Application
+Name=Soberano Files
+GenericName=Gerenciador de Arquivos
+Comment=Gerenciador de arquivos nativo em Rust + GTK4 do projeto Soberano
+Exec=${DOTFILES_DIR}/scripts/soberano-files-rs %U
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=arquivos;pastas;files;explorer;nemo;soberano;
+DESKTOP_EOF
+    if command -v xdg-mime >/dev/null 2>&1; then
+        local _cur_fm
+        _cur_fm="$(xdg-mime query default inode/directory 2>/dev/null || true)"
+        if [ -z "$_cur_fm" ] || [ "$_cur_fm" = "kitty-open.desktop" ] || [ "$_cur_fm" = "nemo.desktop" ]; then
+            xdg-mime default soberano-files.desktop inode/directory >/dev/null 2>&1 || true
+        fi
+    fi
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
@@ -771,6 +813,9 @@ LOCAL_BINARIES=(
     "scripts/soberano-polkit-rs"
     "scripts/soberano-polkitd"
     "scripts/soberano-session-rs"
+    "scripts/soberano-bar-rs"
+    "scripts/soberano-files-rs"
+    "scripts/soberano-welcome-rs"
     "scripts/soberano-steam-rs"
 )
 BACKED_UP_RUNTIME=()
@@ -1130,7 +1175,7 @@ post_pull() {
     # 1. Selectively compile changed/missing/broken Rust crates FIRST so newly linked
     # tools and preset HUD daemons already run native code before restarting desktop UI.
     CRATES_TO_BUILD=()
-    _CANDIDATE_CRATES=(wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-session-rs soberano-bar-rs)
+    _CANDIDATE_CRATES=(wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-session-rs soberano-bar-rs soberano-files-rs soberano-welcome-rs)
     if [ "$_steam_enabled" = true ]; then
         _CANDIDATE_CRATES+=(soberano-steam-rs)
     fi
@@ -1388,38 +1433,49 @@ post_pull() {
         fi
     fi
 
-    # Native audio manager daemon (soberano-audiod): enable always; restart when the
-    # crate/binary/unit changed, when it is disabled/inactive, when the running process
-    # still maps an older binary inode (manual pull/interrupted update), or when PipeWire
-    # is up. PipeWire detection accepts the user unit, runtime socket or raw process so
-    # sessions that start PipeWire outside systemd are also recovered.
+    # Native audio manager daemon (soberano-audiod): respect explicit user opt-out
+    # (`systemctl --user disable/mask soberano-audiod.service` or ~/.config/soberano/audio/disabled).
+    # Never re-enable a disabled/masked service on update; only restart when already enabled or
+    # running and the binary/crate/unit changed, the running process maps an older inode, or the
+    # enabled service died while PipeWire is up.
     if command -v systemctl >/dev/null 2>&1 && [ -f "$CONFIG_DIR/systemd/user/soberano-audiod.service" ]; then
-        systemctl --user enable soberano-audiod.service >/dev/null 2>&1 || true
-        _audiod_pw_up=false
-        if systemctl --user is-active --quiet pipewire.service 2>/dev/null \
-            || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" ] \
-            || pgrep -u "$(id -u)" -x pipewire >/dev/null 2>&1; then
-            _audiod_pw_up=true
+        _audiod_enabled="$(systemctl --user is-enabled soberano-audiod.service 2>/dev/null || true)"
+        _audiod_active=false
+        systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null && _audiod_active=true
+        _audiod_optout=false
+        if [ -f "$CONFIG_DIR/soberano/audio/disabled" ] \
+            || [ "$_audiod_enabled" = "masked" ] \
+            || [ "$_audiod_enabled" = "masked-runtime" ] \
+            || { [ "$_audiod_enabled" = "disabled" ] && [ "$_audiod_active" = false ]; }; then
+            _audiod_optout=true
         fi
-        _audiod_restart=false
-        if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-audiod(-rs)?$|tools/soberano-audiod-rs/|config/systemd/user/soberano-audiod\.service$)" \
-            || ! systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null; then
-            _audiod_restart=true
-        elif [ -x "$DOTFILES_DIR/scripts/soberano-audiod" ]; then
-            _audiod_pid="$(systemctl --user show -p MainPID --value soberano-audiod.service 2>/dev/null | tr -d '[:space:]' || true)"
-            if [ -n "$_audiod_pid" ] && [ "$_audiod_pid" != "0" ]; then
-                _audiod_proc_key="$(stat -Lc '%d:%i' "/proc/$_audiod_pid/exe" 2>/dev/null || true)"
-                _audiod_bin_key="$(stat -Lc '%d:%i' "$DOTFILES_DIR/scripts/soberano-audiod" 2>/dev/null || true)"
-                if [ -n "$_audiod_bin_key" ] && [ "$_audiod_proc_key" != "$_audiod_bin_key" ]; then
+        if [ "$_audiod_optout" = false ]; then
+            _audiod_pw_up=false
+            if systemctl --user is-active --quiet pipewire.service 2>/dev/null \
+                || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" ] \
+                || pgrep -u "$(id -u)" -x pipewire >/dev/null 2>&1; then
+                _audiod_pw_up=true
+            fi
+            _audiod_restart=false
+            if printf '%s\n' "$CHANGED_FILES" | grep -qE "^(scripts/soberano-audiod(-rs)?$|tools/soberano-audiod-rs/|config/systemd/user/soberano-audiod\.service$)" \
+                || [ "$_audiod_active" = false ]; then
+                _audiod_restart=true
+            elif [ -x "$DOTFILES_DIR/scripts/soberano-audiod" ]; then
+                _audiod_pid="$(systemctl --user show -p MainPID --value soberano-audiod.service 2>/dev/null | tr -d '[:space:]' || true)"
+                if [ -n "$_audiod_pid" ] && [ "$_audiod_pid" != "0" ]; then
+                    _audiod_proc_key="$(stat -Lc '%d:%i' "/proc/$_audiod_pid/exe" 2>/dev/null || true)"
+                    _audiod_bin_key="$(stat -Lc '%d:%i' "$DOTFILES_DIR/scripts/soberano-audiod" 2>/dev/null || true)"
+                    if [ -n "$_audiod_bin_key" ] && [ "$_audiod_proc_key" != "$_audiod_bin_key" ]; then
+                        _audiod_restart=true
+                    fi
+                else
                     _audiod_restart=true
                 fi
-            else
-                _audiod_restart=true
             fi
-        fi
-        if [ "$_audiod_restart" = true ] && [ "$_audiod_pw_up" = true ]; then
-            systemctl --user reset-failed soberano-audiod.service >/dev/null 2>&1 || true
-            systemctl --user restart soberano-audiod.service >/dev/null 2>&1 || true
+            if [ "$_audiod_restart" = true ] && [ "$_audiod_pw_up" = true ]; then
+                systemctl --user reset-failed soberano-audiod.service >/dev/null 2>&1 || true
+                systemctl --user restart soberano-audiod.service >/dev/null 2>&1 || true
+            fi
         fi
     fi
 

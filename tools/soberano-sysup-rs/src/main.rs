@@ -418,10 +418,13 @@ fn apply_preferences(cfg: &SystemConf) -> Result<String, String> {
 
 fn build_css() -> String {
     let colors = soberano_theme_style::load_matugen_gtk_css();
-    let st = soberano_theme_style::ThemeUiStyle::active();
+    let (st, texture) = soberano_theme_style::ThemeUiStyle::resolve_for_app(
+        "sysup",
+        ".sysup-shell",
+        ".sysup-stats, .sysup-card, button.mode-btn",
+    );
     let shell_bg = st.shell_bg_css("@window_bg_color");
     let shell_border = st.shell_border_css("@accent_color", "@window_fg_color");
-    let texture = st.texture_css(".sysup-shell", ".sysup-stats, .sysup-card, button.mode-btn");
     let entry_sb = st.entry_and_scrollbar_css("@accent_color", "@window_fg_color");
     format!(
         "{colors}
@@ -439,6 +442,15 @@ fn build_css() -> String {
             padding: 18px 20px;
             box-shadow: 0 22px 52px rgba(0, 0, 0, 0.58);
             font-family: {font_family};
+        }}
+        .sysup-shell.sysup-terminal {{
+            border-radius: 0px;
+            font-family: 'JetBrainsMono Nerd Font', monospace;
+        }}
+        .sysup-shell.sysup-terminal .mode-card,
+        .sysup-shell.sysup-terminal .sysup-stat-box,
+        .sysup-shell.sysup-terminal .sched-card {{
+            border-radius: 0px;
         }}
         .sysup-title {{
             font-size: 16px;
@@ -728,6 +740,7 @@ fn watch_theme_changes(
                 soberano_theme_style::ACTIVE_EXT_SLUG_FILE,
                 soberano_theme_style::ACTIVE_UI_OVERRIDE_FILE,
                 soberano_theme_style::MATUGEN_LIGHT_FILE,
+                soberano_theme_style::APP_THEMES_FILE,
             ],
         ),
     ];
@@ -1015,13 +1028,101 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     backdrop.set_hexpand(true);
     backdrop.set_vexpand(true);
 
-    let shell = GtkBox::new(Orientation::Vertical, 10);
+    let sysup_layout = soberano_theme_style::read_tool_layout("sysup");
+
+    let shell = GtkBox::new(
+        Orientation::Vertical,
+        if matches!(sysup_layout.as_str(), "compact" | "minimal") {
+            7
+        } else {
+            10
+        },
+    );
     shell.add_css_class("sysup-shell");
-    shell.set_size_request(580, -1);
-    shell.set_halign(gtk4::Align::Center);
-    shell.set_valign(gtk4::Align::Center);
-    shell.set_hexpand(true);
-    shell.set_vexpand(true);
+    match sysup_layout.as_str() {
+        "wide" | "split-flipped" => {
+            shell.set_size_request(980, -1);
+            shell.set_halign(gtk4::Align::Center);
+            shell.set_valign(gtk4::Align::Center);
+            shell.set_hexpand(true);
+            shell.set_vexpand(true);
+        }
+        "banner-top" => {
+            shell.set_size_request(1140, -1);
+            shell.set_halign(gtk4::Align::Center);
+            shell.set_valign(gtk4::Align::Start);
+            shell.set_hexpand(true);
+            shell.set_vexpand(true);
+            shell.set_margin_top(28);
+        }
+        "cards-row" => {
+            shell.set_size_request(1060, -1);
+            shell.set_halign(gtk4::Align::Center);
+            shell.set_valign(gtk4::Align::Center);
+            shell.set_hexpand(true);
+            shell.set_vexpand(true);
+        }
+        "dock" => {
+            shell.set_size_request(490, -1);
+            shell.set_halign(gtk4::Align::End);
+            shell.set_valign(gtk4::Align::Fill);
+            shell.set_hexpand(true);
+            shell.set_vexpand(true);
+            shell.set_margin_top(16);
+            shell.set_margin_bottom(16);
+            shell.set_margin_end(16);
+        }
+        "dock-left" => {
+            shell.set_size_request(490, -1);
+            shell.set_halign(gtk4::Align::Start);
+            shell.set_valign(gtk4::Align::Fill);
+            shell.set_hexpand(true);
+            shell.set_vexpand(true);
+            shell.set_margin_top(16);
+            shell.set_margin_bottom(16);
+            shell.set_margin_start(16);
+        }
+        "terminal" => {
+            shell.add_css_class("sysup-terminal");
+            shell.set_size_request(760, -1);
+            shell.set_halign(gtk4::Align::Center);
+            shell.set_valign(gtk4::Align::Center);
+            shell.set_hexpand(true);
+            shell.set_vexpand(true);
+        }
+        "compact" | "minimal" => {
+            shell.set_size_request(if sysup_layout == "minimal" { 460 } else { 480 }, -1);
+            shell.set_halign(gtk4::Align::Center);
+            shell.set_valign(gtk4::Align::Center);
+            shell.set_hexpand(true);
+            shell.set_vexpand(true);
+        }
+        _ => {
+            shell.set_size_request(580, -1);
+            shell.set_halign(gtk4::Align::Center);
+            shell.set_valign(gtk4::Align::Center);
+            shell.set_hexpand(true);
+            shell.set_vexpand(true);
+        }
+    }
+
+    let wide_split = GtkBox::new(Orientation::Horizontal, 16);
+    let left_col = GtkBox::new(Orientation::Vertical, 10);
+    left_col.set_hexpand(true);
+    let right_col = GtkBox::new(Orientation::Vertical, 8);
+    right_col.set_hexpand(true);
+    let modes_row = GtkBox::new(Orientation::Horizontal, 10);
+    modes_row.set_homogeneous(true);
+    let is_wide = matches!(sysup_layout.as_str(), "wide" | "split-flipped");
+    let is_cards_row = matches!(sysup_layout.as_str(), "banner-top" | "cards-row");
+    let main_target: &GtkBox = if is_wide { &left_col } else { &shell };
+    let modes_target: &GtkBox = if is_wide {
+        &right_col
+    } else if is_cards_row {
+        &modes_row
+    } else {
+        &shell
+    };
 
     // Header
     let hdr_box = GtkBox::new(Orientation::Vertical, 3);
@@ -1058,7 +1159,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     stats_row.append(&b_repo);
     stats_row.append(&b_aur);
     stats_row.append(&b_dot);
-    shell.append(&stats_row);
+    main_target.append(&stats_row);
 
     // Optional Legacy Cleanup Banner (visible whenever any of the 12 retired legacy packages are removable)
     let legacy_row = GtkBox::new(Orientation::Horizontal, 10);
@@ -1080,7 +1181,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     }
     legacy_row.append(&legacy_lbl);
     legacy_row.append(&legacy_btn);
-    shell.append(&legacy_row);
+    main_target.append(&legacy_row);
 
     // Optional Strict Orphan Cleanup Banner (visible whenever `pacman -Qdtq` is non-empty)
     let orphan_row = GtkBox::new(Orientation::Horizontal, 10);
@@ -1102,7 +1203,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     }
     orphan_row.append(&orphan_lbl);
     orphan_row.append(&orphan_btn);
-    shell.append(&orphan_row);
+    main_target.append(&orphan_row);
 
     // Fetch pending stats, legacy packages & autonomous status off the UI thread
     let (tx, rx) = mpsc::channel();
@@ -1404,7 +1505,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
         }
 
         mode_buttons.borrow_mut().push((btn.clone(), mode));
-        shell.append(&btn);
+        modes_target.append(&btn);
     }
 
     {
@@ -1469,8 +1570,26 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
         });
     }
 
-    shell.append(&scope_row);
-    shell.append(&sched_card);
+    if is_cards_row {
+        shell.append(&modes_row);
+        shell.append(&scope_row);
+    } else {
+        modes_target.append(&scope_row);
+    }
+    if sysup_layout == "minimal" {
+        sched_card.set_visible(false);
+    }
+    main_target.append(&sched_card);
+    if is_wide {
+        if sysup_layout == "split-flipped" {
+            wide_split.append(&right_col);
+            wide_split.append(&left_col);
+        } else {
+            wide_split.append(&left_col);
+            wide_split.append(&right_col);
+        }
+        shell.append(&wide_split);
+    }
     sync_ui_selection();
 
     // Populate pending stats, legacy banner & autonomous status once worker finishes

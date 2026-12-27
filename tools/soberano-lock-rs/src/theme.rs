@@ -809,6 +809,7 @@ struct ExternalInfo {
     lock_toml: Option<PathBuf>,
     base_theme_id: Option<u8>,
     texture_preset: Option<u8>,
+    hud_mode: Option<String>,
 }
 
 fn clean_font_name(raw: &str) -> String {
@@ -837,6 +838,7 @@ fn inspect_external(dir: &Path, slug: &str) -> ExternalInfo {
         lock_toml: None,
         base_theme_id: None,
         texture_preset: None,
+        hud_mode: None,
     };
     let lock = dir.join("lock.toml");
     if lock.is_file() {
@@ -863,6 +865,11 @@ fn inspect_external(dir: &Path, slug: &str) -> ExternalInfo {
             .and_then(|x| x.as_integer())
             .filter(|id| (1..=soberano_theme_style::MATERIAL_COUNT as i64).contains(id))
             .map(|id| id as u8);
+        info.hud_mode = v
+            .get("hud_mode")
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         // External theme wallpaper path (relative to the theme directory).
         if let Some(wp) = v.get("wallpaper").and_then(|x| x.as_str()) {
             let rel = Path::new(wp.trim());
@@ -1330,7 +1337,12 @@ pub fn load_effective(paths: &EnvPaths, config_arg: Option<&Path>) -> Result<Res
         ProfileKind::Builtin { id } => presets::preset_for_builtin(*id),
         ProfileKind::External { slug, dir } => {
             let info = inspect_external(dir, slug);
-            presets::preset_for_external(info.texture_preset, info.base_theme_id, &info.name)
+            presets::preset_for_external(
+                info.hud_mode.as_deref(),
+                info.texture_preset,
+                info.base_theme_id,
+                &info.name,
+            )
         }
     };
     let mut layered = toml::Value::try_from(&base_preset)
@@ -1629,7 +1641,7 @@ blur = 14.0
         assert_eq!(styles.len(), 23);
 
         for mat in 24..=soberano_theme_style::MATERIAL_COUNT {
-            let cfg = presets::preset_for_external(Some(mat), Some(1), "Store Test");
+            let cfg = presets::preset_for_external(None, Some(mat), Some(1), "Store Test");
             cfg.validate().unwrap_or_else(|e| panic!("material #{mat} failed validate: {e}"));
             Palette::resolve(&cfg.palette, None, "dark").expect("dark material palette");
         }

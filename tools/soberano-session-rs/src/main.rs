@@ -180,9 +180,9 @@ fn read_power_profile() -> String {
 }
 
 fn build_css() -> String {
-    let st = ThemeUiStyle::active();
+    let (st, texture) =
+        ThemeUiStyle::resolve_for_app("session", ".session-shell", "button.session-card");
     let colors = load_matugen_gtk_css();
-    let texture = st.texture_css(".session-shell", ".session-card");
     let resets = st.entry_and_scrollbar_css("@accent_color", "@window_fg_color");
 
     let border_col = if st.neutral_shell_border {
@@ -237,6 +237,43 @@ fn build_css() -> String {
             padding: 18px 14px;\n\
             min-width: 176px;\n\
             min-height: 118px;\n\
+        }}\n\
+        button.session-card.session-dock-card {{\n\
+            min-width: 126px;\n\
+            min-height: 108px;\n\
+            padding: 14px 10px;\n\
+        }}\n\
+        button.session-card.session-medallion-card {{\n\
+            border-radius: 999px;\n\
+            min-width: 118px;\n\
+            min-height: 118px;\n\
+            padding: 14px;\n\
+        }}\n\
+        button.session-card.session-vertical-card {{\n\
+            min-width: 340px;\n\
+            min-height: 52px;\n\
+            padding: 10px 14px;\n\
+        }}\n\
+        button.session-card.session-hero-card {{\n\
+            min-width: 248px;\n\
+            min-height: 92px;\n\
+            padding: 16px 18px;\n\
+        }}\n\
+        button.session-card.session-pill-card {{\n\
+            border-radius: 999px;\n\
+            min-width: 210px;\n\
+            min-height: 54px;\n\
+            padding: 10px 20px;\n\
+        }}\n\
+        .session-shell.session-terminal {{\n\
+            border-radius: 0px;\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+        }}\n\
+        .session-shell.session-terminal button.session-card {{\n\
+            border-radius: 0px;\n\
+            min-width: 400px;\n\
+            min-height: 44px;\n\
+            padding: 8px 14px;\n\
         }}\n\
         button.session-card:hover, button.session-card:focus {{\n\
             background-color: alpha(@accent_color, 0.20);\n\
@@ -423,10 +460,27 @@ fn build_ui(app: &Application) {
     backdrop.set_hexpand(true);
     backdrop.set_vexpand(true);
 
+    let session_layout = soberano_theme_style::read_tool_layout("session");
+
     let shell = GtkBox::new(Orientation::Vertical, 18);
     shell.add_css_class("session-shell");
+    if session_layout == "terminal" {
+        shell.add_css_class("session-terminal");
+    }
     shell.set_halign(Align::Center);
-    shell.set_valign(Align::Center);
+    match session_layout.as_str() {
+        "top-bar" => {
+            shell.set_valign(Align::Start);
+            shell.set_margin_top(38);
+        }
+        "bottom-dock" => {
+            shell.set_valign(Align::End);
+            shell.set_margin_bottom(38);
+        }
+        _ => {
+            shell.set_valign(Align::Center);
+        }
+    }
     shell.set_vexpand(true);
 
     let bg_click = GestureClick::new();
@@ -463,12 +517,24 @@ fn build_ui(app: &Application) {
     let profile = Label::new(Some(&format!("⚡ {}", read_power_profile().to_uppercase())));
     profile.add_css_class("session-pill");
 
-    header.append(&title);
-    header.append(&meta);
-    header.append(&profile);
-    shell.append(&header);
+    if session_layout == "split-info" {
+        header.set_orientation(Orientation::Vertical);
+        header.set_valign(Align::Center);
+        header.set_width_request(210);
+        title.set_halign(Align::Start);
+        meta.set_halign(Align::Start);
+        profile.set_halign(Align::Start);
+        header.append(&title);
+        header.append(&meta);
+        header.append(&profile);
+    } else {
+        header.append(&title);
+        header.append(&meta);
+        header.append(&profile);
+        shell.append(&header);
+    }
 
-    // 3x2 grid of session cards
+    // Session cards
     let (hib_ok, hib_msg) = check_hibernate_ready();
     let armed: Rc<Cell<Option<SessionAction>>> = Rc::new(Cell::new(None));
     let footer_lbl = Label::new(Some(
@@ -478,8 +544,12 @@ fn build_ui(app: &Application) {
     footer_lbl.set_halign(Align::Center);
 
     let grid = Grid::new();
-    grid.set_row_spacing(12);
-    grid.set_column_spacing(12);
+    grid.set_row_spacing(if matches!(session_layout.as_str(), "vertical" | "terminal") {
+        8
+    } else {
+        12
+    });
+    grid.set_column_spacing(if session_layout == "medallions" { 16 } else { 12 });
 
     let defs = [
         (SessionAction::Lock, "Tela 60 FPS + PAM", true, 0, 0),
@@ -491,7 +561,7 @@ fn build_ui(app: &Application) {
     ];
 
     let mut cards: Vec<(SessionAction, Button)> = Vec::new();
-    for (act, subtitle, enabled, col, row) in defs {
+    for (idx, (act, subtitle, enabled, col, row)) in defs.into_iter().enumerate() {
         let btn = Button::new();
         btn.add_css_class("session-card");
         if act.is_destructive() {
@@ -499,28 +569,140 @@ fn build_ui(app: &Application) {
         }
         btn.set_sensitive(enabled);
 
-        let inner = GtkBox::new(Orientation::Vertical, 6);
-        inner.set_halign(Align::Center);
-        inner.set_valign(Align::Center);
-
-        let glyph = Label::new(Some(act.icon()));
-        glyph.add_css_class("card-glyph");
-        let name = Label::new(Some(act.title()));
-        name.add_css_class("card-title");
-        let sub = Label::new(Some(subtitle));
-        sub.add_css_class("card-sub");
-        sub.set_wrap(true);
-        let key = Label::new(Some(act.key_hint()));
-        key.add_css_class("card-key");
-        key.set_halign(Align::Center);
-
-        inner.append(&glyph);
-        inner.append(&name);
-        inner.append(&sub);
-        inner.append(&key);
-        btn.set_child(Some(&inner));
-
-        grid.attach(&btn, col, row, 1, 1);
+        match session_layout.as_str() {
+            "dock" | "top-bar" | "bottom-dock" => {
+                btn.add_css_class("session-dock-card");
+                let inner = GtkBox::new(Orientation::Vertical, 5);
+                inner.set_halign(Align::Center);
+                inner.set_valign(Align::Center);
+                let glyph = Label::new(Some(act.icon()));
+                glyph.add_css_class("card-glyph");
+                let name = Label::new(Some(act.title()));
+                name.add_css_class("card-title");
+                let key = Label::new(Some(act.key_hint()));
+                key.add_css_class("card-key");
+                key.set_halign(Align::Center);
+                inner.append(&glyph);
+                inner.append(&name);
+                inner.append(&key);
+                btn.set_child(Some(&inner));
+                grid.attach(&btn, idx as i32, 0, 1, 1);
+            }
+            "medallions" => {
+                btn.add_css_class("session-medallion-card");
+                let inner = GtkBox::new(Orientation::Vertical, 4);
+                inner.set_halign(Align::Center);
+                inner.set_valign(Align::Center);
+                let glyph = Label::new(Some(act.icon()));
+                glyph.add_css_class("card-glyph");
+                let name = Label::new(Some(act.title()));
+                name.add_css_class("card-title");
+                let key = Label::new(Some(act.key_hint()));
+                key.add_css_class("card-key");
+                key.set_halign(Align::Center);
+                inner.append(&glyph);
+                inner.append(&name);
+                inner.append(&key);
+                btn.set_child(Some(&inner));
+                grid.attach(&btn, idx as i32, 0, 1, 1);
+            }
+            "vertical" | "terminal" => {
+                btn.add_css_class("session-vertical-card");
+                let inner = GtkBox::new(Orientation::Horizontal, 12);
+                inner.set_valign(Align::Center);
+                let glyph = Label::new(Some(if session_layout == "terminal" {
+                    ">"
+                } else {
+                    act.icon()
+                }));
+                glyph.add_css_class("card-glyph");
+                let texts = GtkBox::new(Orientation::Vertical, 2);
+                texts.set_hexpand(true);
+                let title_str = if session_layout == "terminal" {
+                    format!("[{}] {}", act.key_hint(), act.title().to_uppercase())
+                } else {
+                    act.title().to_string()
+                };
+                let name = Label::new(Some(&title_str));
+                name.add_css_class("card-title");
+                name.set_halign(Align::Start);
+                let sub = Label::new(Some(subtitle));
+                sub.add_css_class("card-sub");
+                sub.set_halign(Align::Start);
+                texts.append(&name);
+                texts.append(&sub);
+                let key = Label::new(Some(act.key_hint()));
+                key.add_css_class("card-key");
+                key.set_valign(Align::Center);
+                inner.append(&glyph);
+                inner.append(&texts);
+                inner.append(&key);
+                btn.set_child(Some(&inner));
+                grid.attach(&btn, 0, idx as i32, 1, 1);
+            }
+            "hero-2x3" => {
+                btn.add_css_class("session-hero-card");
+                let inner = GtkBox::new(Orientation::Horizontal, 14);
+                inner.set_valign(Align::Center);
+                let glyph = Label::new(Some(act.icon()));
+                glyph.add_css_class("card-glyph");
+                let texts = GtkBox::new(Orientation::Vertical, 3);
+                texts.set_hexpand(true);
+                let name = Label::new(Some(act.title()));
+                name.add_css_class("card-title");
+                name.set_halign(Align::Start);
+                let sub = Label::new(Some(subtitle));
+                sub.add_css_class("card-sub");
+                sub.set_halign(Align::Start);
+                texts.append(&name);
+                texts.append(&sub);
+                let key = Label::new(Some(act.key_hint()));
+                key.add_css_class("card-key");
+                inner.append(&glyph);
+                inner.append(&texts);
+                inner.append(&key);
+                btn.set_child(Some(&inner));
+                grid.attach(&btn, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+            }
+            "pills" => {
+                btn.add_css_class("session-pill-card");
+                let inner = GtkBox::new(Orientation::Horizontal, 10);
+                inner.set_halign(Align::Center);
+                inner.set_valign(Align::Center);
+                let glyph = Label::new(Some(act.icon()));
+                glyph.add_css_class("card-glyph");
+                let name = Label::new(Some(act.title()));
+                name.add_css_class("card-title");
+                let key = Label::new(Some(act.key_hint()));
+                key.add_css_class("card-key");
+                inner.append(&glyph);
+                inner.append(&name);
+                inner.append(&key);
+                btn.set_child(Some(&inner));
+                grid.attach(&btn, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+            }
+            _ => {
+                let inner = GtkBox::new(Orientation::Vertical, 6);
+                inner.set_halign(Align::Center);
+                inner.set_valign(Align::Center);
+                let glyph = Label::new(Some(act.icon()));
+                glyph.add_css_class("card-glyph");
+                let name = Label::new(Some(act.title()));
+                name.add_css_class("card-title");
+                let sub = Label::new(Some(subtitle));
+                sub.add_css_class("card-sub");
+                sub.set_wrap(true);
+                let key = Label::new(Some(act.key_hint()));
+                key.add_css_class("card-key");
+                key.set_halign(Align::Center);
+                inner.append(&glyph);
+                inner.append(&name);
+                inner.append(&sub);
+                inner.append(&key);
+                btn.set_child(Some(&inner));
+                grid.attach(&btn, col, row, 1, 1);
+            }
+        }
         cards.push((act, btn));
     }
 
@@ -562,7 +744,14 @@ fn build_ui(app: &Application) {
         btn.connect_clicked(move |_| trig(act));
     }
 
-    shell.append(&grid);
+    if session_layout == "split-info" {
+        let split_row = GtkBox::new(Orientation::Horizontal, 20);
+        split_row.append(&header);
+        split_row.append(&grid);
+        shell.append(&split_row);
+    } else {
+        shell.append(&grid);
+    }
     shell.append(&footer_lbl);
     backdrop.append(&shell);
     win.set_child(Some(&backdrop));

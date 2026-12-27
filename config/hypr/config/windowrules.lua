@@ -166,3 +166,11 @@ hl.window_rule({
     pin = true,
     no_shadow = false,
 })
+
+-- Soberano Welcome Interactive Presentation
+hl.window_rule({
+    match = { class = "^(org\\.soberano\\.welcome)$" },
+    float = true,
+    center = true,
+    size = { 1160, 760 },
+})

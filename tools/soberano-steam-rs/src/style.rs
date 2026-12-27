@@ -75,13 +75,13 @@ pub fn build_css_with_appearance(app: &SteamAppearanceConfig) -> String {
 
     format!(
         "{palette}\n\
-        window.steam-window {{\n\
-            background-color: @window_bg_color;\n\
+        window.steam-window, window.steam-window.background {{\n\
+            background-color: transparent;\n\
             color: @window_fg_color;\n\
             font-family: {font};\n\
         }}\n\
         .steam-root {{\n\
-            background-color: @window_bg_color;\n\
+            background-color: alpha(@window_bg_color, {op:.2});\n\
             color: @window_fg_color;\n\
         }}\n\
         scrolledwindow, scrolledwindow > viewport, viewport {{\n\

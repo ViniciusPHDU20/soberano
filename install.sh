@@ -1288,10 +1288,44 @@ if [ "$DRY_RUN" != true ]; then
         gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' >/dev/null 2>&1 || true
         gsettings set org.gnome.desktop.interface gtk-theme "$GTK_THEME_TARGET" >/dev/null 2>&1 || true
     fi
-    if command -v xdg-mime >/dev/null 2>&1 && [ -f /usr/share/applications/nemo.desktop ]; then
+    if [ "$DRY_RUN" != true ]; then
+        mkdir -p "$HOME/.local/share/applications"
+        cat > "$HOME/.local/share/applications/soberano-files.desktop" << DESKTOP_EOF
+[Desktop Entry]
+Type=Application
+Name=Soberano Files
+GenericName=Gerenciador de Arquivos
+Comment=Gerenciador de arquivos nativo em Rust + GTK4 do projeto Soberano
+Exec=${DOTFILES_DIR}/scripts/soberano-files-rs %U
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=arquivos;pastas;files;explorer;nemo;soberano;
+DESKTOP_EOF
+        cat > "$HOME/.local/share/applications/soberano-welcome.desktop" << DESKTOP_EOF
+[Desktop Entry]
+Type=Application
+Name=Soberano Welcome
+GenericName=Apresentação do Sistema
+Comment=Tour interativo do projeto Soberano, arquitetura de pastas e atalhos essenciais
+Exec=${DOTFILES_DIR}/scripts/soberano-welcome-rs
+Icon=help-about
+Terminal=false
+Categories=System;Documentation;Settings;
+Keywords=welcome;boas-vindas;tour;apresentacao;pastas;arquitetura;guia;soberano;beastie;
+DESKTOP_EOF
+    fi
+    if command -v xdg-mime >/dev/null 2>&1; then
         _cur_dir_mime="$(xdg-mime query default inode/directory 2>/dev/null || true)"
-        if [ -z "$_cur_dir_mime" ] || [ "$_cur_dir_mime" = "kitty-open.desktop" ]; then
-            xdg-mime default nemo.desktop inode/directory >/dev/null 2>&1 || true
+        if [ -f "$HOME/.local/share/applications/soberano-files.desktop" ]; then
+            if [ -z "$_cur_dir_mime" ] || [ "$_cur_dir_mime" = "kitty-open.desktop" ] || [ "$_cur_dir_mime" = "nemo.desktop" ]; then
+                xdg-mime default soberano-files.desktop inode/directory >/dev/null 2>&1 || true
+            fi
+        elif [ -f /usr/share/applications/nemo.desktop ]; then
+            if [ -z "$_cur_dir_mime" ] || [ "$_cur_dir_mime" = "kitty-open.desktop" ]; then
+                xdg-mime default nemo.desktop inode/directory >/dev/null 2>&1 || true
+            fi
         fi
     fi
 fi
@@ -1350,6 +1384,10 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-s
 ln -sfn "$DOTFILES_DIR/scripts/soberano-session-rs" "$HOME/.local/bin/soberano-session" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-bar-rs" "$HOME/.local/bin/soberano-bar-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-bar-rs" "$HOME/.local/bin/soberano-bar" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-files-rs" "$HOME/.local/bin/soberano-files-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-files-rs" "$HOME/.local/bin/soberano-files" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-welcome-rs" "$HOME/.local/bin/soberano-welcome-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-welcome-rs" "$HOME/.local/bin/soberano-welcome" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
@@ -1525,6 +1563,16 @@ fi
 info "Configurando serviços systemd do usuário..."
 systemctl --user daemon-reload >/dev/null 2>&1 || true
 systemctl --user enable --now pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
+_audiod_preserve_optout=false
+if [ "$INSTALL_STATE" = "soberano_installed" ] || [ -f "$HOME/.config/soberano/audio/disabled" ]; then
+    _audiod_en="$(systemctl --user is-enabled soberano-audiod.service 2>/dev/null || true)"
+    if [ -f "$HOME/.config/soberano/audio/disabled" ] \
+        || [ "$_audiod_en" = "masked" ] \
+        || [ "$_audiod_en" = "masked-runtime" ] \
+        || { [ "$_audiod_en" = "disabled" ] && ! systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null; }; then
+        _audiod_preserve_optout=true
+    fi
+fi
 if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
     systemctl --user try-restart pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
     systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
@@ -1533,7 +1581,9 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; t
     systemctl --user enable --now soberano-bar.service >/dev/null 2>&1 || true
     systemctl --user enable --now awww-daemon.service >/dev/null 2>&1 || true
     systemctl --user enable --now soberano-soundd.service >/dev/null 2>&1 || true
-    systemctl --user enable --now soberano-audiod.service >/dev/null 2>&1 || true
+    if [ "$_audiod_preserve_optout" = false ]; then
+        systemctl --user enable --now soberano-audiod.service >/dev/null 2>&1 || true
+    fi
 else
     # Sem sessão gráfica ativa (SSH/TTY): apenas habilita para evitar processo zumbi fora da sessão Wayland
     systemctl --user disable hyprpolkitagent.service >/dev/null 2>&1 || true
@@ -1542,7 +1592,9 @@ else
     systemctl --user enable soberano-bar.service >/dev/null 2>&1 || true
     systemctl --user enable awww-daemon.service >/dev/null 2>&1 || true
     systemctl --user enable soberano-soundd.service >/dev/null 2>&1 || true
-    systemctl --user enable soberano-audiod.service >/dev/null 2>&1 || true
+    if [ "$_audiod_preserve_optout" = false ]; then
+        systemctl --user enable soberano-audiod.service >/dev/null 2>&1 || true
+    fi
 fi
 if [ "$INSTALL_AUTOUPDATE" = true ]; then
     systemctl --user enable --now soberano-autoupdate.timer >/dev/null 2>&1 || true

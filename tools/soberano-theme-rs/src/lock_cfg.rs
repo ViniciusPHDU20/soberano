@@ -67,7 +67,7 @@ pub const LOCK_PROFILES: &[LockProfileMeta] = &[
     LockProfileMeta {
         id: 3,
         style: "velvet-card",
-        architecture: "Cartão aveludado central + coroa pílula 3 pérolas",
+        architecture: "Céu bokeh aberto + cápsula aveludada dupla na base",
         fx_badge: "Bokeh Quente",
         material_badge: "Aurora",
     },
@@ -95,7 +95,7 @@ pub const LOCK_PROFILES: &[LockProfileMeta] = &[
     LockProfileMeta {
         id: 7,
         style: "aurora-dual",
-        architecture: "Duas cápsulas topo/base + céu livre + EQ 9 bandas",
+        architecture: "Faixa topo Soundstage (relógio + EQ 16 bandas) + pílula base",
         fx_badge: "Aurora + EQ",
         material_badge: "Aurora",
     },
@@ -109,14 +109,14 @@ pub const LOCK_PROFILES: &[LockProfileMeta] = &[
     LockProfileMeta {
         id: 9,
         style: "frost-glass",
-        architecture: "Lente dupla cristal glacial + 4 vértices luminosos",
+        architecture: "Faixa horizontal de vidro glacial de ponta a ponta + prisma central",
         fx_badge: "Vidro Líquido",
         material_badge: "Frost",
     },
     LockProfileMeta {
         id: 10,
         style: "rog-deck",
-        architecture: "Colchetes L + cockpit esquerda + barras Armory direita",
+        architecture: "Barra topo Armory + cockpit chanfrado no canto inferior direito",
         fx_badge: "Scanner ROG",
         material_badge: "Hatch",
     },
@@ -165,35 +165,35 @@ pub const LOCK_PROFILES: &[LockProfileMeta] = &[
     LockProfileMeta {
         id: 17,
         style: "portal-ring",
-        architecture: "Vórtice dimensional + anéis + 2 satélites orbitais",
+        architecture: "Vórtice dimensional à esquerda + feixe + terminal lab à direita",
         fx_badge: "Vórtice Espiral",
         material_badge: "Vignette",
     },
     LockProfileMeta {
         id: 18,
         style: "baphomet-altar",
-        architecture: "Monólito gravado duplo + selo giratório + brasas",
+        architecture: "Obelisco vertical de ponta a ponta + selo oculto + colunas",
         fx_badge: "Brasas + Selo",
         material_badge: "Vignette",
     },
     LockProfileMeta {
         id: 19,
         style: "chronos-astrolabe",
-        architecture: "Astrolábio triplo + pontos cardeais + planeta orbital",
+        architecture: "Astrolábio triplo gigante à direita + coluna gravada à esquerda",
         fx_badge: "Órbita Horol.",
         material_badge: "Vignette",
     },
     LockProfileMeta {
         id: 20,
         style: "sonar-radar",
-        architecture: "Escopo PPI com feixe rotativo + 3 blips reativos",
+        architecture: "Escopo PPI radar topo-esquerda + baia tática inferior direita",
         fx_badge: "Radar + Blips",
         material_badge: "Grid",
     },
     LockProfileMeta {
         id: 21,
         style: "origami-fold",
-        architecture: "Relógio direita + cartão 0px sombra dura esquerda",
+        architecture: "Relógio topo-esquerda + asa vertical origami 0px à direita",
         fx_badge: "Névoa Seda",
         material_badge: "Washi",
     },
@@ -207,7 +207,7 @@ pub const LOCK_PROFILES: &[LockProfileMeta] = &[
     LockProfileMeta {
         id: 23,
         style: "biolum-dome",
-        architecture: "Domo abissal + 2 bolhas orbitando + esporos",
+        architecture: "Arco semi-domo abissal na base + relógio livre no oceano",
         fx_badge: "Esporos + Água",
         material_badge: "Aurora",
     },
@@ -218,6 +218,80 @@ pub fn lock_profile_meta(id: u8) -> &'static LockProfileMeta {
         .iter()
         .find(|p| p.id == id)
         .unwrap_or(&LOCK_PROFILES[0])
+}
+
+/// Resolves the exact lockscreen architecture an installed Store theme uses in
+/// `soberano-lock-rs`, keeping Studio miniatures 1:1 faithful with live rendering.
+pub fn resolve_external_lock_profile(ext: &crate::store::ExternalTheme) -> &'static LockProfileMeta {
+    // 1. Explicit lock.toml `style = "..."` takes precedence if present
+    if let Ok(raw) = fs::read_to_string(ext.dir.join("lock.toml")) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("style") {
+                if let Some((_, val)) = rest.split_once('=') {
+                    let s = val.trim().trim_matches('"').trim_matches('\'');
+                    if let Some(found) = LOCK_PROFILES.iter().find(|p| p.style.eq_ignore_ascii_case(s)) {
+                        return found;
+                    }
+                }
+            }
+        }
+    }
+    // 2. Match hud_mode 1:1 with `soberano-lock-rs::presets::builtin_id_for_external`
+    if let Some(hm) = ext.hud_mode.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+        let id = match hm.as_str() {
+            "acrylic-rings" => Some(9),
+            "viewfinder" => Some(10),
+            "alpine-compass" => Some(19),
+            "vfd-spectrum" => Some(7),
+            "aperture-overgrown" => Some(17),
+            "hydrophone-strip" => Some(20),
+            "hev-biosuit" => Some(6),
+            "cassette-deck" => Some(22),
+            "celadon-seal" => Some(4),
+            "combine-citadel" => Some(15),
+            "copper-astrolabe" => Some(19),
+            "cs-tactical" => Some(2),
+            "cad-schematic" => Some(16),
+            "ancient-battle" => Some(18),
+            "eink-folio" => Some(11),
+            "bezel-pill" => Some(8),
+            "mannco-brass" => Some(22),
+            "lframe-rail" => Some(16),
+            "telemetry-tower" => Some(2),
+            "phosphor-matrix" => Some(12),
+            "ruled-marginalia" => Some(21),
+            "editorial-ticker" => Some(3),
+            "op1-scope" => Some(20),
+            "terracotta-sundial" => Some(23),
+            "yamanote-station" => Some(13),
+            _ => None,
+        };
+        if let Some(id) = id {
+            return lock_profile_meta(id);
+        }
+    }
+    // 3. Fallback to texture_preset in ui_toml
+    let texture_preset = ext.ui_toml.lines().find_map(|line| {
+        let trimmed = line.trim();
+        let rest = trimmed.strip_prefix("texture_preset")?;
+        let (_, val) = rest.split_once('=')?;
+        val.trim().parse::<u8>().ok()
+    });
+    let id = match texture_preset {
+        Some(id @ 1..=23) => id,
+        Some(24) => 13,
+        Some(25) => 21,
+        Some(26) => 20,
+        Some(27) => 11,
+        Some(28) => 4,
+        Some(29) => 9,
+        Some(30) => 12,
+        Some(31) => 19,
+        Some(32) => 23,
+        _ => ext.base_theme_id.clamp(1, 23),
+    };
+    lock_profile_meta(id)
 }
 
 pub fn lock_config_path() -> PathBuf {
@@ -244,6 +318,12 @@ pub fn normalize_lock_theme_value(raw: &str) -> String {
             || t.aliases.iter().any(|a| a.eq_ignore_ascii_case(slug))
     }) {
         return t.id.to_string();
+    }
+    if let Some(p) = LOCK_PROFILES
+        .iter()
+        .find(|p| p.style.eq_ignore_ascii_case(slug))
+    {
+        return p.id.to_string();
     }
     slug.to_string()
 }

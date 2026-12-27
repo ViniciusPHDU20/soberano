@@ -23,7 +23,7 @@ use crate::store::{
     install_store_theme, is_version_newer, list_installed_external_themes, remove_external_theme,
     upgrade_installed_store_themes,
 };
-use crate::ui::{launch_picker, PickerTab};
+use crate::ui::{launch_picker, launch_picker_with_tool, PickerTab};
 
 fn print_help() {
     println!(
@@ -41,6 +41,8 @@ fn print_help() {
            soberano-theme-rs lock <auto|1..23|slug> Define o tema exclusivo da tela de bloqueio\n\
            soberano-theme-rs steam                 Abre o Soberano Studio (aba Steam · 8 materiais)\n\
            soberano-theme-rs steam <layout> [mat]  Define layout e material do Soberano Steam ao vivo\n\
+           soberano-theme-rs ferramentas           Abre o Soberano Studio (aba + Ferramentas · 12)\n\
+           soberano-theme-rs ferramentas <slug> [mat] [op] [layout] Define estilo de uma Ferramenta Soberana (ou 'reset')\n\
            soberano-theme-rs store                 Abre o Soberano Studio (aba Loja GitHub)\n\
            soberano-theme-rs store list            Lista os temas disponíveis no catálogo remoto\n\
            soberano-theme-rs store install <slug> [--apply] Baixa, valida SHA-256 e instala tema\n\
@@ -54,6 +56,8 @@ fn print_help() {
                                                     Seleciona curva de animação Hyprland\n\
            soberano-theme-rs restore-hud           Restaura o HUD secundário do tema/preset ativo\n\
            soberano-theme-rs list [presets]        Lista temas (oficiais + Loja) ou 26 presets\n\
+           soberano-theme-rs --fullscreen, -f      Abre o Studio em tela cheia (pode combinar com qualquer aba)\n\
+           soberano-theme-rs --compact             Abre o Studio em janela compacta centralizada\n\
            soberano-theme-rs -h, --help            Exibe esta ajuda\n\
            soberano-theme-rs -V, --version         Exibe a versão",
         env!("CARGO_PKG_VERSION")
@@ -89,12 +93,12 @@ fn print_presets_list() {
     }
 }
 
-fn handle_store_cli(args: &[String]) {
+fn handle_store_cli(args: &[String], fullscreen_override: Option<bool>) {
     let sub = args.get(1).map(String::as_str);
     match sub {
         None => {
             if has_wayland() {
-                let code = launch_picker(PickerTab::Store);
+                let code = launch_picker(PickerTab::Store, fullscreen_override);
                 process::exit(code.into());
             } else {
                 handle_store_list();
@@ -363,7 +367,25 @@ fn handle_variant_cli(extra_args: &[String]) {
 }
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+    let mut fullscreen_override: Option<bool> = None;
+    let mut initial_tool: Option<String> = None;
+    let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
+    let mut idx = 0usize;
+    while idx < raw_args.len() {
+        match raw_args[idx].as_str() {
+            "--fullscreen" | "-f" => fullscreen_override = Some(true),
+            "--compact" | "--windowed" => fullscreen_override = Some(false),
+            "--tool" | "--ferramenta" => {
+                idx += 1;
+                if let Some(slug) = raw_args.get(idx) {
+                    initial_tool = Some(slug.clone());
+                }
+            }
+            _ => args.push(raw_args[idx].clone()),
+        }
+        idx += 1;
+    }
     if let Some(first) = args.first().map(String::as_str) {
         match first {
             "-h" | "--help" => {
@@ -393,7 +415,7 @@ fn main() {
                         process::exit(1);
                     }
                 } else if has_wayland() {
-                    let code = launch_picker(PickerTab::Presets);
+                    let code = launch_picker(PickerTab::Presets, fullscreen_override);
                     process::exit(code.into());
                 } else {
                     print_presets_list();
@@ -416,7 +438,7 @@ fn main() {
                     let cur_m = soberano_theme_style::read_launcher_material_setting();
                     println!("✓ Menu configurado: layout='{cur_l}' material='{cur_m}'");
                 } else if has_wayland() {
-                    let code = launch_picker(PickerTab::Menu);
+                    let code = launch_picker(PickerTab::Menu, fullscreen_override);
                     process::exit(code.into());
                 } else {
                     let cur_l = soberano_theme_style::read_launcher_layout_setting();
@@ -452,7 +474,7 @@ fn main() {
                         }
                     }
                 } else if has_wayland() {
-                    let code = launch_picker(PickerTab::Lock);
+                    let code = launch_picker(PickerTab::Lock, fullscreen_override);
                     process::exit(code.into());
                 } else {
                     let cfg = load_lock_settings();
@@ -496,7 +518,7 @@ fn main() {
                         println!("✓ Soberano Steam configurado: layout='{norm_l}' (hot-reload ao vivo)");
                     }
                 } else if has_wayland() {
-                    let code = launch_picker(PickerTab::Steam);
+                    let code = launch_picker(PickerTab::Steam, fullscreen_override);
                     process::exit(code.into());
                 } else {
                     let cur_l = soberano_theme_style::read_steam_layout_setting()
@@ -515,8 +537,79 @@ fn main() {
                 }
                 return;
             }
+            "ferramentas" | "--ferramentas" | "tools" | "--tools" | "apps" | "--apps" => {
+                if let Some(arg1) = args.get(1) {
+                    if arg1 == "reset" {
+                        if let Err(e) = soberano_theme_style::reset_all_app_theme_overrides() {
+                            eprintln!("Erro ao resetar estilos das Ferramentas Soberanas: {e}");
+                            process::exit(1);
+                        }
+                        println!("✓ Todas as Ferramentas Soberanas voltaram a seguir o Tema do Sistema.");
+                        return;
+                    }
+                    let Some(meta) = soberano_theme_style::SUITE_APPS
+                        .iter()
+                        .find(|a| a.slug == arg1.trim().to_ascii_lowercase())
+                    else {
+                        eprintln!("Ferramenta Soberana desconhecida: '{arg1}'. Disponíveis:");
+                        for a in soberano_theme_style::SUITE_APPS {
+                            eprintln!("  {:<10} — {}", a.slug, a.title);
+                        }
+                        process::exit(1);
+                    };
+                    let mut ov = soberano_theme_style::read_app_theme_override(meta.slug);
+                    if let Some(mat_s) = args.get(2) {
+                        ov.material = soberano_theme_style::SuiteMaterial::from_slug(mat_s)
+                            .unwrap_or(soberano_theme_style::SuiteMaterial::Auto);
+                    }
+                    if let Some(op_s) = args.get(3) {
+                        if op_s.eq_ignore_ascii_case("auto") {
+                            ov.opacity = None;
+                        } else if let Ok(v) = op_s.parse::<u8>() {
+                            ov.opacity = Some(v.clamp(65, 100));
+                        }
+                    }
+                    if let Some(lay_s) = args.get(4) {
+                        ov.layout = if lay_s.eq_ignore_ascii_case("auto") {
+                            None
+                        } else {
+                            Some(lay_s.to_ascii_lowercase())
+                        };
+                    }
+                    if let Err(e) = soberano_theme_style::write_app_theme_override(meta.slug, &ov) {
+                        eprintln!("Erro ao salvar override de '{}': {e}", meta.slug);
+                        process::exit(1);
+                    }
+                    println!(
+                        "✓ {} atualizado: material='{}' opacity={:?} layout={:?}",
+                        meta.title,
+                        ov.material.slug(),
+                        ov.opacity,
+                        ov.layout
+                    );
+                } else if has_wayland() {
+                    let code = launch_picker_with_tool(
+                        PickerTab::Apps,
+                        fullscreen_override,
+                        initial_tool,
+                    );
+                    process::exit(code.into());
+                } else {
+                    println!("Ferramentas Soberanas personalizáveis (Tema do Sistema por padrão + estilo próprio opcional):");
+                    for a in soberano_theme_style::SUITE_APPS {
+                        let ov = soberano_theme_style::read_app_theme_override(a.slug);
+                        let state = if ov.is_default() {
+                            "Tema do Sistema".to_string()
+                        } else {
+                            format!("material={} opacity={:?}", ov.material.slug(), ov.opacity)
+                        };
+                        println!("  {:<10} — {:<22} [{}]", a.slug, a.title, state);
+                    }
+                }
+                return;
+            }
             "store" | "--store" | "loja" => {
-                handle_store_cli(&args);
+                handle_store_cli(&args, fullscreen_override);
                 return;
             }
             "variant" | "--variant" => {
@@ -594,7 +687,7 @@ fn main() {
     }
 
     if has_wayland() {
-        let code = launch_picker(PickerTab::Themes);
+        let code = launch_picker(PickerTab::Themes, fullscreen_override);
         process::exit(code.into());
     } else {
         print_themes_list();

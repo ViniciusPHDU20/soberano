@@ -222,6 +222,25 @@ pub fn builtin_default_scene() -> Scene {
     }
 }
 
+/// Strip PipeWire/WirePlumber numeric disambiguation suffixes (e.g. `.2`, `.99`)
+/// from hardware node names (`alsa_output.usb-foo.analog-stereo.99` ->
+/// `alsa_output.usb-foo.analog-stereo`) so pinned targets survive USB re-enumeration.
+pub fn strip_pw_node_suffix(name: &str) -> &str {
+    let is_hw = name.starts_with("alsa_output.")
+        || name.starts_with("alsa_input.")
+        || name.starts_with("bluez_output.")
+        || name.starts_with("bluez_input.");
+    if !is_hw {
+        return name;
+    }
+    if let Some((head, tail)) = name.rsplit_once('.') {
+        if !head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return head;
+        }
+    }
+    name
+}
+
 /// Channel/scene ids are stable ASCII slugs (`[a-z0-9_-]+`, 1..=48 chars).
 pub fn is_valid_slug(s: &str) -> bool {
     !s.is_empty()
@@ -748,5 +767,29 @@ mod tests {
         let mut s = builtin_default_scene();
         s.mics[0].mix = vec!["  ".into()];
         assert!(validate_scene(&s).is_err());
+    }
+
+    #[test]
+    fn strip_pw_node_suffix_handles_usb_renumbering_safely() {
+        assert_eq!(
+            strip_pw_node_suffix("alsa_output.usb-3142_fifine_Microphone-00.analog-stereo.99"),
+            "alsa_output.usb-3142_fifine_Microphone-00.analog-stereo"
+        );
+        assert_eq!(
+            strip_pw_node_suffix("alsa_input.usb-Jieli_Captain_400-00.mono-fallback.2"),
+            "alsa_input.usb-Jieli_Captain_400-00.mono-fallback"
+        );
+        assert_eq!(
+            strip_pw_node_suffix("alsa_output.pci-0000_01_00.1.hdmi-stereo"),
+            "alsa_output.pci-0000_01_00.1.hdmi-stereo"
+        );
+        assert_eq!(
+            strip_pw_node_suffix("bluez_output.AA_BB_CC.1"),
+            "bluez_output.AA_BB_CC"
+        );
+        assert_eq!(
+            strip_pw_node_suffix("soberano.channel.mix"),
+            "soberano.channel.mix"
+        );
     }
 }

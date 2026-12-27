@@ -176,9 +176,8 @@ fn print_help() {
 }
 
 fn build_css() -> String {
-    let st = ThemeUiStyle::active();
+    let (st, texture) = ThemeUiStyle::resolve_for_app("polkit", ".polkit-shell", ".polkit-card");
     let colors = load_matugen_gtk_css();
-    let texture = st.texture_css(".polkit-shell", ".polkit-card");
     let resets = st.entry_and_scrollbar_css("@accent_color", "@window_fg_color");
 
     let border_col = if st.neutral_shell_border {
@@ -259,6 +258,7 @@ fn build_css() -> String {
             border-color: @accent_color;\n\
         }}\n\
         button.polkit-cancel {{\n\
+            background-image: none;\n\
             background-color: alpha(@card_bg_color, 0.70);\n\
             border: 1px solid alpha(@window_fg_color, 0.20);\n\
             border-radius: {pill_r}px;\n\
@@ -267,8 +267,9 @@ fn build_css() -> String {
             font-size: 12.5px;\n\
             font-weight: 700;\n\
         }}\n\
-        button.polkit-cancel:hover {{ background-color: alpha(@window_fg_color, 0.14); }}\n\
+        button.polkit-cancel:hover {{ background-image: none; background-color: alpha(@window_fg_color, 0.14); }}\n\
         button.polkit-submit {{\n\
+            background-image: none;\n\
             background-color: @accent_color;\n\
             border: none;\n\
             border-radius: {pill_r}px;\n\
@@ -277,7 +278,16 @@ fn build_css() -> String {
             font-size: 12.5px;\n\
             font-weight: 800;\n\
         }}\n\
-        button.polkit-submit:hover {{ opacity: 0.90; }}\n\
+        button.polkit-submit:hover {{ background-image: none; opacity: 0.90; }}\n\
+        .polkit-shell.polkit-terminal {{\n\
+            border-radius: 0px;\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+        }}\n\
+        .polkit-shell.polkit-terminal .polkit-card,\n\
+        .polkit-shell.polkit-terminal .polkit-input,\n\
+        .polkit-shell.polkit-terminal button {{\n\
+            border-radius: 0px;\n\
+        }}\n\
         {texture}\n\
         {resets}\n"
     )
@@ -603,22 +613,95 @@ fn show_auth_dialog(
     backdrop.set_hexpand(true);
     backdrop.set_vexpand(true);
 
-    let shell = GtkBox::new(Orientation::Vertical, 12);
+    let polkit_layout = soberano_theme_style::read_tool_layout("polkit");
+    let is_split = matches!(polkit_layout.as_str(), "split" | "split-right");
+    let is_banner = matches!(polkit_layout.as_str(), "banner" | "bottom-banner");
+
+    let shell = GtkBox::new(
+        if is_split || is_banner {
+            Orientation::Horizontal
+        } else {
+            Orientation::Vertical
+        },
+        if polkit_layout == "compact" { 8 } else { 14 },
+    );
     shell.add_css_class("polkit-shell");
-    shell.set_width_request(460);
-    shell.set_halign(Align::Center);
-    shell.set_valign(Align::Center);
-    shell.set_vexpand(true);
+    if polkit_layout == "terminal" {
+        shell.add_css_class("polkit-terminal");
+    }
+    match polkit_layout.as_str() {
+        "split" | "split-right" => {
+            shell.set_width_request(660);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::Center);
+            shell.set_vexpand(true);
+        }
+        "banner" => {
+            shell.set_width_request(820);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::Start);
+            shell.set_margin_top(72);
+        }
+        "bottom-banner" => {
+            shell.set_width_request(820);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::End);
+            shell.set_vexpand(true);
+            shell.set_margin_bottom(48);
+        }
+        "compact" => {
+            shell.set_width_request(360);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::Center);
+            shell.set_vexpand(true);
+        }
+        "tower" => {
+            shell.set_width_request(420);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::Center);
+            shell.set_vexpand(true);
+        }
+        "terminal" => {
+            shell.set_width_request(540);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::Center);
+            shell.set_vexpand(true);
+        }
+        "wide-card" => {
+            shell.set_width_request(620);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::Center);
+            shell.set_vexpand(true);
+        }
+        "corner" => {
+            shell.set_width_request(400);
+            shell.set_halign(Align::End);
+            shell.set_valign(Align::Start);
+            shell.set_margin_top(58);
+            shell.set_margin_end(28);
+        }
+        _ => {
+            shell.set_width_request(460);
+            shell.set_halign(Align::Center);
+            shell.set_valign(Align::Center);
+            shell.set_vexpand(true);
+        }
+    }
 
     // Header
-    let header = GtkBox::new(Orientation::Horizontal, 12);
     let icon_name = if req.icon_name.is_empty() {
         "dialog-password-symbolic"
     } else {
         &req.icon_name
     };
-    let icon = safe_icon_image(icon_name, 34);
-    header.append(&icon);
+    let icon_sz = if polkit_layout == "tower" {
+        56
+    } else if is_split {
+        48
+    } else {
+        34
+    };
+    let icon = safe_icon_image(icon_name, icon_sz);
 
     let title_col = GtkBox::new(Orientation::Vertical, 3);
     title_col.set_hexpand(true);
@@ -640,8 +723,6 @@ fn show_auth_dialog(
 
     title_col.append(&top_row);
     title_col.append(&msg);
-    header.append(&title_col);
-    shell.append(&header);
 
     // Identity + details card
     let card = GtkBox::new(Orientation::Vertical, 6);
@@ -650,7 +731,9 @@ fn show_auth_dialog(
     let user_lbl = Label::new(Some(&format!("󰀄  Usuário: {chosen_user}")));
     user_lbl.add_css_class("polkit-user");
     user_lbl.set_halign(Align::Start);
-    card.append(&user_lbl);
+    if !is_banner {
+        card.append(&user_lbl);
+    }
 
     let details_box = GtkBox::new(Orientation::Vertical, 2);
     let act_lbl = Label::new(Some(&format!("Ação: {}", req.action_id)));
@@ -667,26 +750,24 @@ fn show_auth_dialog(
     }
     let exp = Expander::new(Some("Detalhes técnicos"));
     exp.set_child(Some(&details_box));
-    card.append(&exp);
-    shell.append(&card);
+    if polkit_layout != "compact" && !is_banner {
+        card.append(&exp);
+    }
 
     // Password input
     let prompt_lbl = Label::new(Some("Digite sua senha:"));
     prompt_lbl.add_css_class("polkit-detail");
     prompt_lbl.set_halign(Align::Start);
-    shell.append(&prompt_lbl);
 
     let pass_entry = PasswordEntry::new();
     pass_entry.add_css_class("polkit-input");
     pass_entry.set_show_peek_icon(true);
-    shell.append(&pass_entry);
 
     let error_lbl = Label::new(None);
     error_lbl.add_css_class("polkit-error");
     error_lbl.set_halign(Align::Start);
     error_lbl.set_wrap(true);
     error_lbl.set_visible(false);
-    shell.append(&error_lbl);
 
     // Action buttons
     let actions = GtkBox::new(Orientation::Horizontal, 8);
@@ -697,7 +778,80 @@ fn show_auth_dialog(
     btn_ok.add_css_class("polkit-submit");
     actions.append(&btn_cancel);
     actions.append(&btn_ok);
-    shell.append(&actions);
+
+    match polkit_layout.as_str() {
+        "split" | "split-right" => {
+            let id_col = GtkBox::new(Orientation::Vertical, 10);
+            id_col.set_width_request(210);
+            id_col.set_valign(Align::Center);
+            icon.set_halign(Align::Center);
+            id_col.append(&icon);
+            id_col.append(&card);
+
+            let pwd_col = GtkBox::new(Orientation::Vertical, 10);
+            pwd_col.set_hexpand(true);
+            pwd_col.append(&title_col);
+            pwd_col.append(&prompt_lbl);
+            pwd_col.append(&pass_entry);
+            pwd_col.append(&error_lbl);
+            pwd_col.append(&actions);
+
+            if polkit_layout == "split-right" {
+                shell.append(&pwd_col);
+                shell.append(&id_col);
+            } else {
+                shell.append(&id_col);
+                shell.append(&pwd_col);
+            }
+        }
+        "banner" | "bottom-banner" => {
+            let left_col = GtkBox::new(Orientation::Horizontal, 10);
+            left_col.set_hexpand(true);
+            left_col.set_valign(Align::Center);
+            left_col.append(&icon);
+            left_col.append(&title_col);
+
+            let right_col = GtkBox::new(Orientation::Vertical, 6);
+            right_col.set_width_request(310);
+            right_col.set_valign(Align::Center);
+            let inline_row = GtkBox::new(Orientation::Horizontal, 8);
+            pass_entry.set_hexpand(true);
+            inline_row.append(&pass_entry);
+            inline_row.append(&btn_ok);
+            inline_row.append(&btn_cancel);
+            right_col.append(&user_lbl);
+            right_col.append(&inline_row);
+            right_col.append(&error_lbl);
+
+            shell.append(&left_col);
+            shell.append(&right_col);
+        }
+        "tower" => {
+            icon.set_halign(Align::Center);
+            actions.set_orientation(Orientation::Vertical);
+            actions.set_halign(Align::Fill);
+            btn_ok.set_hexpand(true);
+            btn_cancel.set_hexpand(true);
+            shell.append(&icon);
+            shell.append(&title_col);
+            shell.append(&card);
+            shell.append(&prompt_lbl);
+            shell.append(&pass_entry);
+            shell.append(&error_lbl);
+            shell.append(&actions);
+        }
+        _ => {
+            let header = GtkBox::new(Orientation::Horizontal, 12);
+            header.append(&icon);
+            header.append(&title_col);
+            shell.append(&header);
+            shell.append(&card);
+            shell.append(&prompt_lbl);
+            shell.append(&pass_entry);
+            shell.append(&error_lbl);
+            shell.append(&actions);
+        }
+    }
 
     backdrop.append(&shell);
     win.set_child(Some(&backdrop));

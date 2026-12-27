@@ -1,0 +1,17 @@
+[package]
+name = "soberano-welcome-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Soberano Welcome — Apresentação interativa em Rust + GTK4 ilustrada pelo mascote FreeBSD, com arquitetura de pastas e controle de inicialização"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_12"] }
+glib = "0.22"
+soberano-theme-style = { path = "../soberano-theme-style" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

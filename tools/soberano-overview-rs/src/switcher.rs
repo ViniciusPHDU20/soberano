@@ -111,9 +111,8 @@ fn query_mru_windows() -> Vec<SwitchWindow> {
 }
 
 fn build_css() -> String {
-    let st = ThemeUiStyle::active();
+    let (st, texture) = ThemeUiStyle::resolve_for_app("overview", ".switcher-shell", ".switcher-card");
     let colors = load_matugen_gtk_css();
-    let texture = st.texture_css(".switcher-shell", ".switcher-card");
     let resets = st.entry_and_scrollbar_css("@accent_color", "@window_fg_color");
 
     let border_col = if st.neutral_shell_border {

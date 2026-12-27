@@ -175,8 +175,9 @@ pub fn preset_for_builtin(id: u8) -> Config {
         },
 
         // 3: Catppuccin Velvet — cozy unified soft velvet card with warm ambient halo
+        // 3: Catppuccin Velvet — open bokeh sky + wide bottom-anchored plush split-pill capsule (clock left, auth right)
         3 => Config {
-            background: BackgroundCfg { blur: 14.0, dim: 0.30, tint: 0.08, ..Default::default() },
+            background: BackgroundCfg { blur: 14.0, dim: 0.28, tint: 0.08, ..Default::default() },
             layout: LayoutCfg {
                 style: "velvet-card".into(),
                 material: "aurora".into(),
@@ -184,22 +185,22 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 badge: "CATPPUCCIN VELVET".into(),
                 material_strength: 0.42,
                 vignette: 0.28,
-                glow: 0.45,
+                glow: 0.48,
                 ..Default::default()
             },
             palette: PaletteCfg {
-                card_bg: "surface_container@0.78".into(),
-                card_border: "primary@0.48".into(),
-                field_bg: "surface_container_high@0.76".into(),
-                field_border: "primary@0.42".into(),
+                card_bg: "surface_container@0.80".into(),
+                card_border: "primary@0.54".into(),
+                field_bg: "surface_container_high@0.78".into(),
+                field_border: "primary@0.46".into(),
                 ..Default::default()
             },
             typography: TypographyCfg { clock_weight: 700, clock_tracking: -0.01, date_tracking: 0.14, ..Default::default() },
-            clock: ClockCfg { x: 0.50, y: 0.36, size: 128.0, ..Default::default() },
-            date: DateCfg { x: 0.50, y: 0.455, size: 19.0, uppercase: false, ..Default::default() },
-            user: UserCfg { show: true, x: 0.50, y: 0.555, size: 14.0 },
-            password: PasswordCfg { x: 0.50, y: 0.625, width: 344.0, height: 54.0, radius: 999.0, border_width: 1.5, ..Default::default() },
-            status: StatusCfg { x: 0.50, y: 0.695, size: 14.0 },
+            clock: ClockCfg { x: 0.30, y: 0.72, size: 112.0, ..Default::default() },
+            date: DateCfg { x: 0.30, y: 0.805, size: 17.0, uppercase: false, ..Default::default() },
+            user: UserCfg { show: true, x: 0.67, y: 0.695, size: 14.0 },
+            password: PasswordCfg { x: 0.67, y: 0.765, width: 340.0, height: 52.0, radius: 999.0, border_width: 1.5, ..Default::default() },
+            status: StatusCfg { x: 0.67, y: 0.835, size: 14.0 },
             ..Default::default()
         },
 
@@ -292,7 +293,7 @@ pub fn preset_for_builtin(id: u8) -> Config {
             ..Default::default()
         },
 
-        // 7: Aurora Soundstage — dual floating luminous capsules (top clock + bottom auth, open middle)
+        // 7: Aurora Soundstage — full-width top soundstage ribbon (clock left + live EQ right) + bottom glass pill
         7 => Config {
             background: BackgroundCfg { blur: 10.0, dim: 0.26, tint: 0.05, ..Default::default() },
             layout: LayoutCfg {
@@ -300,10 +301,11 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 material: "aurora".into(),
                 input_style: "glass".into(),
                 badge: "AURORA SOUNDSTAGE".into(),
+                clock_align: "left".into(),
+                auth_align: "center".into(),
                 material_strength: 0.58,
                 vignette: 0.24,
                 glow: 0.52,
-                ..Default::default()
             },
             palette: PaletteCfg {
                 card_bg: "surface_container@0.68".into(),
@@ -313,11 +315,11 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 ..Default::default()
             },
             typography: TypographyCfg { clock_weight: 600, clock_tracking: -0.01, date_tracking: 0.16, ..Default::default() },
-            clock: ClockCfg { x: 0.50, y: 0.205, size: 126.0, ..Default::default() },
-            date: DateCfg { x: 0.50, y: 0.30, size: 18.0, ..Default::default() },
-            user: UserCfg { show: true, x: 0.50, y: 0.715, size: 14.0 },
-            password: PasswordCfg { x: 0.50, y: 0.785, width: 372.0, height: 54.0, radius: 999.0, border_width: 1.5, ..Default::default() },
-            status: StatusCfg { x: 0.50, y: 0.855, size: 14.0 },
+            clock: ClockCfg { x: 0.075, y: 0.115, size: 96.0, ..Default::default() },
+            date: DateCfg { x: 0.075, y: 0.175, size: 16.0, ..Default::default() },
+            user: UserCfg { show: true, x: 0.50, y: 0.765, size: 14.0 },
+            password: PasswordCfg { x: 0.50, y: 0.835, width: 380.0, height: 52.0, radius: 999.0, border_width: 1.5, ..Default::default() },
+            status: StatusCfg { x: 0.50, y: 0.90, size: 14.0 },
             ..Default::default()
         },
 
@@ -351,46 +353,47 @@ pub fn preset_for_builtin(id: u8) -> Config {
             ..Default::default()
         },
 
-        // 9: Glassmorphism Frost — heavy frosted blur + specular centered glass centerpiece
+        // 9: Glassmorphism Frost — full-width horizontal frosted glass ribbon band across screen center
         9 => Config {
             background: BackgroundCfg { blur: 20.0, dim: 0.24, tint: 0.06, ..Default::default() },
             layout: LayoutCfg {
                 style: "frost-glass".into(),
                 material: "frost".into(),
                 input_style: "glass".into(),
-                badge: "FROST GLASS".into(),
+                badge: "FROST GLASS // RIBBON".into(),
+                clock_align: "center".into(),
+                auth_align: "center".into(),
                 material_strength: 0.55,
                 vignette: 0.22,
                 glow: 0.36,
-                ..Default::default()
             },
             palette: PaletteCfg {
-                card_bg: "surface_container@0.54".into(),
-                card_border: "on_surface@0.32".into(),
-                field_bg: "surface_bright@0.42".into(),
-                field_border: "on_surface@0.36".into(),
+                card_bg: "surface_container@0.56".into(),
+                card_border: "on_surface@0.36".into(),
+                field_bg: "surface_bright@0.44".into(),
+                field_border: "on_surface@0.38".into(),
                 field_border_focus: "primary".into(),
                 ..Default::default()
             },
             typography: TypographyCfg { clock_weight: 300, clock_tracking: -0.02, date_tracking: 0.16, ..Default::default() },
-            clock: ClockCfg { x: 0.50, y: 0.365, size: 136.0, ..Default::default() },
-            date: DateCfg { x: 0.50, y: 0.46, size: 19.0, uppercase: false, ..Default::default() },
-            user: UserCfg { show: true, x: 0.50, y: 0.56, size: 14.0 },
-            password: PasswordCfg { x: 0.50, y: 0.635, width: 364.0, height: 54.0, radius: 14.0, border_width: 1.5, ..Default::default() },
-            status: StatusCfg { x: 0.50, y: 0.71, size: 14.0 },
+            clock: ClockCfg { x: 0.28, y: 0.475, size: 132.0, ..Default::default() },
+            date: DateCfg { x: 0.28, y: 0.565, size: 18.0, uppercase: false, ..Default::default() },
+            user: UserCfg { show: true, x: 0.70, y: 0.44, size: 14.0 },
+            password: PasswordCfg { x: 0.70, y: 0.515, width: 364.0, height: 52.0, radius: 14.0, border_width: 1.5, ..Default::default() },
+            status: StatusCfg { x: 0.70, y: 0.585, size: 14.0 },
             ..Default::default()
         },
 
-        // 10: ROG Cyber-HUD — top-left telemetry clock + bottom-left chamfered cockpit auth bay + corner L-brackets
+        // 10: ROG Cyber-HUD — full-width angled ROG telemetry top bar + heavy chamfered cockpit in BOTTOM-RIGHT
         10 => Config {
             background: BackgroundCfg { blur: 6.0, dim: 0.46, tint: 0.08, ..Default::default() },
             layout: LayoutCfg {
                 style: "rog-deck".into(),
                 material: "hatch".into(),
                 input_style: "chamfer".into(),
-                badge: "ROG // COCKPIT LOCK".into(),
+                badge: "ROG // ARMORY LOCK".into(),
                 clock_align: "left".into(),
-                auth_align: "left".into(),
+                auth_align: "center".into(),
                 material_strength: 0.48,
                 vignette: 0.52,
                 glow: 0.46,
@@ -403,11 +406,11 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 ..Default::default()
             },
             typography: TypographyCfg { clock_weight: 700, ui_weight: 600, clock_tracking: 0.03, date_tracking: 0.22, user_tracking: 0.26, ..Default::default() },
-            clock: ClockCfg { x: 0.075, y: 0.20, size: 152.0, format: "%H:%M".into() },
-            date: DateCfg { x: 0.075, y: 0.305, size: 19.0, ..Default::default() },
-            user: UserCfg { show: true, x: 0.095, y: 0.665, size: 14.0 },
-            password: PasswordCfg { x: 0.21, y: 0.745, width: 386.0, height: 54.0, radius: 10.0, border_width: 2.0, mask: "▪".into(), ..Default::default() },
-            status: StatusCfg { x: 0.095, y: 0.825, size: 14.0 },
+            clock: ClockCfg { x: 0.06, y: 0.085, size: 92.0, format: "%H:%M".into() },
+            date: DateCfg { x: 0.23, y: 0.095, size: 18.0, ..Default::default() },
+            user: UserCfg { show: true, x: 0.77, y: 0.69, size: 14.0 },
+            password: PasswordCfg { x: 0.77, y: 0.765, width: 372.0, height: 54.0, radius: 10.0, border_width: 2.0, mask: "▪".into(), ..Default::default() },
+            status: StatusCfg { x: 0.77, y: 0.84, size: 14.0 },
             ..Default::default()
         },
 
@@ -599,18 +602,19 @@ pub fn preset_for_builtin(id: u8) -> Config {
             ..Default::default()
         },
 
-        // 17: Portal C-137 — glowing circular dimensional portal ring behind clock + rounded lab auth pod
+        // 17: Portal C-137 — asymmetric LEFT dimensional portal vortex + energy beam to RIGHT lab console
         17 => Config {
             background: BackgroundCfg { blur: 9.0, dim: 0.40, tint: 0.08, ..Default::default() },
             layout: LayoutCfg {
                 style: "portal-ring".into(),
                 material: "vignette".into(),
                 input_style: "scanline".into(),
-                badge: "PORTAL C-137 // LOCK".into(),
+                badge: "PORTAL C-137 // LAB".into(),
+                clock_align: "center".into(),
+                auth_align: "center".into(),
                 material_strength: 0.50,
                 vignette: 0.48,
                 glow: 0.72,
-                ..Default::default()
             },
             palette: PaletteCfg {
                 card_bg: "surface_container@0.80".into(),
@@ -620,15 +624,15 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 ..Default::default()
             },
             typography: TypographyCfg { clock_weight: 700, ui_weight: 600, clock_tracking: 0.02, date_tracking: 0.20, ..Default::default() },
-            clock: ClockCfg { x: 0.50, y: 0.30, size: 138.0, ..Default::default() },
-            date: DateCfg { x: 0.50, y: 0.405, size: 18.0, ..Default::default() },
-            user: UserCfg { show: true, x: 0.50, y: 0.65, size: 14.0 },
-            password: PasswordCfg { x: 0.50, y: 0.725, width: 364.0, height: 54.0, radius: 14.0, border_width: 2.0, ..Default::default() },
-            status: StatusCfg { x: 0.50, y: 0.80, size: 14.0 },
+            clock: ClockCfg { x: 0.29, y: 0.47, size: 126.0, ..Default::default() },
+            date: DateCfg { x: 0.29, y: 0.565, size: 17.0, ..Default::default() },
+            user: UserCfg { show: true, x: 0.73, y: 0.445, size: 14.0 },
+            password: PasswordCfg { x: 0.73, y: 0.52, width: 356.0, height: 54.0, radius: 14.0, border_width: 2.0, ..Default::default() },
+            status: StatusCfg { x: 0.73, y: 0.595, size: 14.0 },
             ..Default::default()
         },
 
-        // 18: Baphomet Sigil — engraved double-bezel ceremonial altar monolith + dramatic dark vignette
+        // 18: Baphomet Sigil — full-height top-to-bottom central ceremonial monolith pillar + giant occult seal
         18 => Config {
             background: BackgroundCfg { blur: 10.0, dim: 0.54, tint: 0.10, ..Default::default() },
             layout: LayoutCfg {
@@ -642,22 +646,22 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 ..Default::default()
             },
             palette: PaletteCfg {
-                card_bg: "surface_dim@0.86".into(),
-                card_border: "primary@0.82".into(),
-                field_bg: "surface_container@0.86".into(),
-                field_border: "primary@0.68".into(),
+                card_bg: "surface_dim@0.90".into(),
+                card_border: "primary@0.86".into(),
+                field_bg: "surface_container@0.88".into(),
+                field_border: "primary@0.70".into(),
                 ..Default::default()
             },
             typography: TypographyCfg { clock_weight: 600, ui_weight: 500, clock_tracking: 0.08, date_tracking: 0.28, user_tracking: 0.32, ..Default::default() },
-            clock: ClockCfg { x: 0.50, y: 0.355, size: 140.0, ..Default::default() },
-            date: DateCfg { x: 0.50, y: 0.455, size: 19.0, ..Default::default() },
-            user: UserCfg { show: true, x: 0.50, y: 0.565, size: 14.5 },
-            password: PasswordCfg { x: 0.50, y: 0.64, width: 356.0, height: 54.0, radius: 4.0, border_width: 2.0, ..Default::default() },
-            status: StatusCfg { x: 0.50, y: 0.715, size: 14.0 },
+            clock: ClockCfg { x: 0.50, y: 0.21, size: 136.0, ..Default::default() },
+            date: DateCfg { x: 0.50, y: 0.31, size: 18.0, ..Default::default() },
+            user: UserCfg { show: true, x: 0.50, y: 0.68, size: 14.5 },
+            password: PasswordCfg { x: 0.50, y: 0.755, width: 348.0, height: 54.0, radius: 2.0, border_width: 2.0, ..Default::default() },
+            status: StatusCfg { x: 0.50, y: 0.83, size: 14.0 },
             ..Default::default()
         },
 
-        // 19: Chronos Astrolabe — double concentric astrolabe dial rings + cardinal ticks + engraved brass auth bay
+        // 19: Chronos Astrolabe — giant RIGHT triple-ring brass astrolabe dial + LEFT engraved horological column
         19 => Config {
             background: BackgroundCfg { blur: 9.0, dim: 0.44, tint: 0.08, ..Default::default() },
             layout: LayoutCfg {
@@ -665,28 +669,29 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 material: "vignette".into(),
                 input_style: "engraved".into(),
                 badge: "CHRONOS · ASTROLABE".into(),
+                clock_align: "center".into(),
+                auth_align: "center".into(),
                 material_strength: 0.46,
                 vignette: 0.52,
                 glow: 0.40,
-                ..Default::default()
             },
             palette: PaletteCfg {
-                card_bg: "surface_dim@0.82".into(),
-                card_border: "primary@0.76".into(),
+                card_bg: "surface_dim@0.84".into(),
+                card_border: "primary@0.78".into(),
                 field_bg: "surface_container@0.84".into(),
-                field_border: "primary@0.62".into(),
+                field_border: "primary@0.64".into(),
                 ..Default::default()
             },
             typography: TypographyCfg { clock_weight: 600, ui_weight: 500, clock_tracking: 0.06, date_tracking: 0.24, user_tracking: 0.28, ..Default::default() },
-            clock: ClockCfg { x: 0.50, y: 0.32, size: 132.0, format: "%H:%M".into() },
-            date: DateCfg { x: 0.50, y: 0.425, size: 18.0, ..Default::default() },
-            user: UserCfg { show: true, x: 0.50, y: 0.665, size: 14.0 },
-            password: PasswordCfg { x: 0.50, y: 0.735, width: 360.0, height: 54.0, radius: 8.0, border_width: 1.8, ..Default::default() },
-            status: StatusCfg { x: 0.50, y: 0.81, size: 14.0 },
+            clock: ClockCfg { x: 0.72, y: 0.47, size: 128.0, format: "%H:%M".into() },
+            date: DateCfg { x: 0.72, y: 0.565, size: 17.5, ..Default::default() },
+            user: UserCfg { show: true, x: 0.24, y: 0.45, size: 14.0 },
+            password: PasswordCfg { x: 0.24, y: 0.525, width: 344.0, height: 54.0, radius: 6.0, border_width: 1.8, ..Default::default() },
+            status: StatusCfg { x: 0.24, y: 0.60, size: 14.0 },
             ..Default::default()
         },
 
-        // 20: Radar Sonar — concentric tactical range rings + crosshair axes + bottom sharp telemetry bay
+        // 20: Radar Sonar — UPPER-LEFT tactical PPI radar scope + LOWER-RIGHT sharp military command bay
         20 => Config {
             background: BackgroundCfg { blur: 5.0, dim: 0.48, tint: 0.12, ..Default::default() },
             layout: LayoutCfg {
@@ -694,10 +699,11 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 material: "grid".into(),
                 input_style: "scanline".into(),
                 badge: "SONAR // SECTOR LOCKED".into(),
+                clock_align: "center".into(),
+                auth_align: "center".into(),
                 material_strength: 0.58,
                 vignette: 0.50,
                 glow: 0.44,
-                ..Default::default()
             },
             palette: PaletteCfg {
                 card_bg: "surface_dim@0.86".into(),
@@ -707,15 +713,15 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 ..Default::default()
             },
             typography: TypographyCfg { clock_weight: 700, ui_weight: 600, clock_tracking: 0.05, date_tracking: 0.22, user_tracking: 0.26, ..Default::default() },
-            clock: ClockCfg { x: 0.50, y: 0.335, size: 126.0, format: "%H:%M:%S".into() },
-            date: DateCfg { x: 0.50, y: 0.435, size: 17.5, ..Default::default() },
-            user: UserCfg { show: true, x: 0.50, y: 0.695, size: 13.5 },
-            password: PasswordCfg { x: 0.50, y: 0.765, width: 380.0, height: 50.0, radius: 0.0, border_width: 2.0, mask: "▪".into(), ..Default::default() },
-            status: StatusCfg { x: 0.50, y: 0.835, size: 13.5 },
+            clock: ClockCfg { x: 0.28, y: 0.36, size: 112.0, format: "%H:%M:%S".into() },
+            date: DateCfg { x: 0.28, y: 0.455, size: 16.5, ..Default::default() },
+            user: UserCfg { show: true, x: 0.74, y: 0.67, size: 13.5 },
+            password: PasswordCfg { x: 0.74, y: 0.745, width: 372.0, height: 50.0, radius: 0.0, border_width: 2.0, mask: "▪".into(), ..Default::default() },
+            status: StatusCfg { x: 0.74, y: 0.815, size: 13.5 },
             ..Default::default()
         },
 
-        // 21: Origami Paper — bold folded-paper brutalist left card + right-aligned architectural clock
+        // 21: Origami Paper — full-height RIGHT folded-paper wing (38%) + giant TOP-LEFT architectural clock
         21 => Config {
             background: BackgroundCfg { blur: 6.0, dim: 0.32, tint: 0.06, ..Default::default() },
             layout: LayoutCfg {
@@ -723,25 +729,25 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 material: "washi".into(),
                 input_style: "solid".into(),
                 badge: "ORIGAMI // FOLD-21".into(),
-                clock_align: "right".into(),
+                clock_align: "left".into(),
                 auth_align: "left".into(),
                 material_strength: 0.46,
                 vignette: 0.30,
                 glow: 0.08,
             },
             palette: PaletteCfg {
-                card_bg: "surface_container@0.88".into(),
-                card_border: "primary@0.82".into(),
-                field_bg: "surface_dim@0.84".into(),
-                field_border: "primary@0.65".into(),
+                card_bg: "surface_container@0.92".into(),
+                card_border: "primary@0.84".into(),
+                field_bg: "surface_dim@0.88".into(),
+                field_border: "primary@0.68".into(),
                 ..Default::default()
             },
             typography: TypographyCfg { clock_weight: 700, ui_weight: 600, clock_tracking: 0.02, date_tracking: 0.20, user_tracking: 0.24, ..Default::default() },
-            clock: ClockCfg { x: 0.92, y: 0.24, size: 154.0, ..Default::default() },
-            date: DateCfg { x: 0.92, y: 0.355, size: 19.0, ..Default::default() },
-            user: UserCfg { show: true, x: 0.095, y: 0.59, size: 14.0 },
-            password: PasswordCfg { x: 0.21, y: 0.67, width: 376.0, height: 54.0, radius: 0.0, border_width: 2.0, ..Default::default() },
-            status: StatusCfg { x: 0.095, y: 0.75, size: 14.0 },
+            clock: ClockCfg { x: 0.065, y: 0.22, size: 158.0, ..Default::default() },
+            date: DateCfg { x: 0.065, y: 0.335, size: 19.0, ..Default::default() },
+            user: UserCfg { show: true, x: 0.68, y: 0.49, size: 14.0 },
+            password: PasswordCfg { x: 0.80, y: 0.565, width: 356.0, height: 54.0, radius: 0.0, border_width: 2.0, ..Default::default() },
+            status: StatusCfg { x: 0.68, y: 0.64, size: 14.0 },
             ..Default::default()
         },
 
@@ -775,7 +781,7 @@ pub fn preset_for_builtin(id: u8) -> Config {
             ..Default::default()
         },
 
-        // 23: Biolum Reef — luminous deep-sea frosted dome with bioluminescent halo & organic bubble rings
+        // 23: Biolum Reef — bottom-anchored abyssal semicircular reef dome + free floating upper-ocean clock
         23 => Config {
             background: BackgroundCfg { blur: 15.0, dim: 0.32, tint: 0.08, ..Default::default() },
             layout: LayoutCfg {
@@ -789,18 +795,18 @@ pub fn preset_for_builtin(id: u8) -> Config {
                 ..Default::default()
             },
             palette: PaletteCfg {
-                card_bg: "surface_container@0.64".into(),
-                card_border: "primary@0.66".into(),
-                field_bg: "surface_container_high@0.68".into(),
-                field_border: "primary@0.56".into(),
+                card_bg: "surface_container@0.66".into(),
+                card_border: "primary@0.72".into(),
+                field_bg: "surface_container_high@0.72".into(),
+                field_border: "primary@0.58".into(),
                 ..Default::default()
             },
             typography: TypographyCfg { clock_weight: 600, clock_tracking: -0.01, date_tracking: 0.16, ..Default::default() },
-            clock: ClockCfg { x: 0.50, y: 0.345, size: 138.0, ..Default::default() },
-            date: DateCfg { x: 0.50, y: 0.445, size: 19.0, uppercase: false, ..Default::default() },
-            user: UserCfg { show: true, x: 0.50, y: 0.55, size: 14.0 },
-            password: PasswordCfg { x: 0.50, y: 0.625, width: 356.0, height: 54.0, radius: 999.0, border_width: 1.6, ..Default::default() },
-            status: StatusCfg { x: 0.50, y: 0.70, size: 14.0 },
+            clock: ClockCfg { x: 0.50, y: 0.21, size: 148.0, ..Default::default() },
+            date: DateCfg { x: 0.50, y: 0.315, size: 19.0, uppercase: false, ..Default::default() },
+            user: UserCfg { show: true, x: 0.50, y: 0.70, size: 14.0 },
+            password: PasswordCfg { x: 0.50, y: 0.775, width: 356.0, height: 54.0, radius: 999.0, border_width: 1.6, ..Default::default() },
+            status: StatusCfg { x: 0.50, y: 0.85, size: 14.0 },
             ..Default::default()
         },
 
@@ -808,57 +814,93 @@ pub fn preset_for_builtin(id: u8) -> Config {
     }
 }
 
+/// Maps an external Store theme's `hud_mode`, `texture_preset`, and `base_theme_id`
+/// onto its dedicated built-in lockscreen architecture (1:1 parity with Studio previews).
+pub fn builtin_id_for_external(
+    hud_mode: Option<&str>,
+    texture_preset: Option<u8>,
+    base_theme_id: Option<u8>,
+) -> u8 {
+    if let Some(hm) = hud_mode.map(|s| s.trim().to_ascii_lowercase()) {
+        match hm.as_str() {
+            "acrylic-rings" => return 9,
+            "viewfinder" => return 10,
+            "alpine-compass" => return 19,
+            "vfd-spectrum" => return 7,
+            "aperture-overgrown" => return 17,
+            "hydrophone-strip" => return 20,
+            "hev-biosuit" => return 6,
+            "cassette-deck" => return 22,
+            "celadon-seal" => return 4,
+            "combine-citadel" => return 15,
+            "copper-astrolabe" => return 19,
+            "cs-tactical" => return 2,
+            "cad-schematic" => return 16,
+            "ancient-battle" => return 18,
+            "eink-folio" => return 11,
+            "bezel-pill" => return 8,
+            "mannco-brass" => return 22,
+            "lframe-rail" => return 16,
+            "telemetry-tower" => return 2,
+            "phosphor-matrix" => return 12,
+            "ruled-marginalia" => return 21,
+            "editorial-ticker" => return 3,
+            "op1-scope" => return 20,
+            "terracotta-sundial" => return 23,
+            "yamanote-station" => return 13,
+            _ => {}
+        }
+    }
+    match texture_preset {
+        Some(id @ 1..=23) => id,
+        Some(24) => 13,
+        Some(25) => 21,
+        Some(26) => 20,
+        Some(27) => 11,
+        Some(28) => 4,
+        Some(29) => 9,
+        Some(30) => 12,
+        Some(31) => 19,
+        Some(32) => 23,
+        _ => base_theme_id.filter(|&id| (1..=23).contains(&id)).unwrap_or(1),
+    }
+}
+
 /// Derives a distinct lockscreen preset for external Store themes that don't ship
-/// a custom `lock.toml`, combining `texture_preset` (`1..=32`) and `base_theme_id`.
-pub fn preset_for_external(texture_preset: Option<u8>, base_theme_id: Option<u8>, display_name: &str) -> Config {
-    let mut cfg = match texture_preset {
-        Some(id @ 1..=23) => preset_for_builtin(id),
-        // 24: Japanese Railway Enamel Signage -> sharp editorial split
+/// a custom `lock.toml`, combining `hud_mode`, `texture_preset` (`1..=32`) and `base_theme_id`.
+pub fn preset_for_external(
+    hud_mode: Option<&str>,
+    texture_preset: Option<u8>,
+    base_theme_id: Option<u8>,
+    display_name: &str,
+) -> Config {
+    let resolved_id = builtin_id_for_external(hud_mode, texture_preset, base_theme_id);
+    let mut cfg = preset_for_builtin(resolved_id);
+    match texture_preset {
         Some(24) => {
-            let mut c = preset_for_builtin(11);
-            c.layout.material = "clean".into();
-            c.palette.card_border = "primary@0.85".into();
-            c
+            cfg.layout.material = "clean".into();
+            cfg.palette.card_border = "primary@0.85".into();
         }
-        // 25: Ruled Notebook Paper -> origami sharp folded card over washi paper lines
-        Some(25) => preset_for_builtin(21),
-        // 26: OP-1 / Dieter Rams Matte Hardware -> wide matte hardware deck
         Some(26) => {
-            let mut c = preset_for_builtin(22);
-            c.layout.material = "clean".into();
-            c.layout.input_style = "solid".into();
-            c.layout.material_strength = 0.18;
-            c.layout.glow = 0.10;
-            c
+            cfg.layout.material = "clean".into();
+            cfg.layout.input_style = "solid".into();
+            cfg.layout.material_strength = 0.18;
+            cfg.layout.glow = 0.10;
         }
-        // 27: E-Ink Broadsheet Paper -> ultra-clean zero-blur Swiss editorial split
         Some(27) => {
-            let mut c = preset_for_builtin(11);
-            c.background.grayscale = 0.25;
-            c.layout.material = "washi".into();
-            c.layout.material_strength = 0.30;
-            c
+            cfg.background.grayscale = 0.25;
+            cfg.layout.material = "washi".into();
+            cfg.layout.material_strength = 0.30;
         }
-        // 28: Celadon Porcelain Glaze -> serene vertical shoji/engraved porcelain
         Some(28) => {
-            let mut c = preset_for_builtin(19);
-            c.layout.material = "frost".into();
-            c.layout.material_strength = 0.34;
-            c.layout.vignette = 0.22;
-            c.background.blur = 14.0;
-            c.background.dim = 0.22;
-            c
+            cfg.layout.material = "frost".into();
+            cfg.layout.material_strength = 0.34;
+            cfg.layout.vignette = 0.22;
+            cfg.background.blur = 14.0;
+            cfg.background.dim = 0.22;
         }
-        // 29: Frosted Alabaster Acrylic -> luminous frosted glass centerpiece
-        Some(29) => preset_for_builtin(9),
-        // 30: CRT P39 Vector Phosphor -> CRT terminal window
-        Some(30) => preset_for_builtin(12),
-        // 31: Oxidized Copper & Brass -> astrolabe engraved metallic bezel
-        Some(31) => preset_for_builtin(19),
-        // 32: Matte Warm Clay / Sandstone -> calm architectural sanctuary
-        Some(32) => preset_for_builtin(5),
-        _ => preset_for_builtin(base_theme_id.unwrap_or(1)),
-    };
+        _ => {}
+    }
 
     if !display_name.trim().is_empty() && !cfg.layout.badge.is_empty() {
         cfg.layout.badge = display_name.trim().to_uppercase();

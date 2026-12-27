@@ -457,7 +457,7 @@ BINARIES=(
     soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs
     soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod
     soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd
-    soberano-session-rs soberano-bar-rs
+    soberano-session-rs soberano-bar-rs soberano-files-rs soberano-welcome-rs
 )
 if [ "$STEAM_FEATURE_STATE" = "enabled" ]; then
     BINARIES+=(soberano-steam-rs)
@@ -647,6 +647,8 @@ if [ ${#MISSING_LINKS[@]} -eq 0 ] && [ ${#DANGLING_LINKS[@]} -eq 0 ] && [ ${#CFG
     && [ -L "$HOME/.local/bin/soberano-shot" ] \
     && [ -L "$HOME/.local/bin/soberano-polkit" ] \
     && [ -L "$HOME/.local/bin/soberano-session" ] \
+    && [ -L "$HOME/.local/bin/soberano-files" ] \
+    && [ -L "$HOME/.local/bin/soberano-welcome" ] \
     && [ -L "$HOME/.local/bin/soberano-steam-feature" ] \
     && [ -L "$HOME/.local/bin/soberano-cleanup-legacy" ]; then
     rec_ok "Symlinks bin & ~/.config" "Todos os links de binários, atalhos e configs centrais (hypr/wayle/matugen) válidos"
@@ -845,18 +847,20 @@ else
     fi
 fi
 
-if command -v xdg-mime >/dev/null 2>&1 && [ -f /usr/share/applications/nemo.desktop ]; then
+if command -v xdg-mime >/dev/null 2>&1 && { [ -f "$HOME/.local/share/applications/soberano-files.desktop" ] || [ -f /usr/share/applications/nemo.desktop ]; }; then
     CUR_MIME="$(xdg-mime query default inode/directory 2>/dev/null || echo '')"
-    if [ "$CUR_MIME" = "nemo.desktop" ] || { [ -n "$CUR_MIME" ] && [ "$CUR_MIME" != "kitty-open.desktop" ]; }; then
+    TARGET_FM="nemo.desktop"
+    [ -f "$HOME/.local/share/applications/soberano-files.desktop" ] && TARGET_FM="soberano-files.desktop"
+    if [ "$CUR_MIME" = "soberano-files.desktop" ] || [ "$CUR_MIME" = "nemo.desktop" ] || { [ -n "$CUR_MIME" ] && [ "$CUR_MIME" != "kitty-open.desktop" ]; }; then
         rec_ok "MIME inode/directory" "$CUR_MIME"
     else
         rec_warn "MIME inode/directory" "Atual: '${CUR_MIME:-vazio}' (abrir pasta abre terminal)"
         if [ "$DO_FIX" = true ]; then
-            xdg-mime default nemo.desktop inode/directory >/dev/null 2>&1 || true
-            if [ "$(xdg-mime query default inode/directory 2>/dev/null || true)" = "nemo.desktop" ]; then
-                rec_fix "MIME inode/directory" "Definido para nemo.desktop"
+            xdg-mime default "$TARGET_FM" inode/directory >/dev/null 2>&1 || true
+            if [ "$(xdg-mime query default inode/directory 2>/dev/null || true)" = "$TARGET_FM" ]; then
+                rec_fix "MIME inode/directory" "Definido para $TARGET_FM"
             else
-                rec_warn "MIME inode/directory" "xdg-mime não confirmou a troca para nemo.desktop"
+                rec_warn "MIME inode/directory" "xdg-mime não confirmou a troca para $TARGET_FM"
             fi
         fi
     fi
@@ -1014,14 +1018,22 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
             rec_warn "soberano-audiod.service" "Serviço ativo, mas CLI status não respondeu no socket"
         fi
     elif systemctl --user is-active --quiet pipewire.service 2>/dev/null; then
-        rec_warn "soberano-audiod.service" "Inativo durante sessão com PipeWire ativo"
-        if [ "$DO_FIX" = true ] && [ -f "$CONFIG_DIR/systemd/user/soberano-audiod.service" ]; then
-            systemctl --user reset-failed soberano-audiod.service >/dev/null 2>&1 || true
-            systemctl --user enable --now soberano-audiod.service >/dev/null 2>&1 || true
-            if systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null; then
-                rec_fix "soberano-audiod.service" "Daemon iniciado (systemd --user)"
-            else
-                rec_warn "soberano-audiod.service" "systemctl --user enable --now não ativou soberano-audiod.service"
+        _AUDIOD_EN="$(systemctl --user is-enabled soberano-audiod.service 2>/dev/null || true)"
+        if [ -f "$CONFIG_DIR/soberano/audio/disabled" ] \
+            || [ "$_AUDIOD_EN" = "disabled" ] \
+            || [ "$_AUDIOD_EN" = "masked" ] \
+            || [ "$_AUDIOD_EN" = "masked-runtime" ]; then
+            rec_ok "soberano-audiod.service" "Desativado pelo usuário (opt-out respeitado)"
+        else
+            rec_warn "soberano-audiod.service" "Inativo durante sessão com PipeWire ativo"
+            if [ "$DO_FIX" = true ] && [ -f "$CONFIG_DIR/systemd/user/soberano-audiod.service" ]; then
+                systemctl --user reset-failed soberano-audiod.service >/dev/null 2>&1 || true
+                systemctl --user start soberano-audiod.service >/dev/null 2>&1 || true
+                if systemctl --user is-active --quiet soberano-audiod.service 2>/dev/null; then
+                    rec_fix "soberano-audiod.service" "Daemon iniciado (systemd --user)"
+                else
+                    rec_warn "soberano-audiod.service" "systemctl --user start não ativou soberano-audiod.service"
+                fi
             fi
         fi
     fi
