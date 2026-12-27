@@ -15,7 +15,7 @@
   <img src="../../assets/screenshots/soberano-desktop.webp" alt="Soberano デスクトップ: Hyprland、soberano-bar-rs バー、Matugen" width="100%">
 </p>
 
-**Arch Linux** と **CachyOS** 向けの**自己完結型 Rust 製 Wayland デスクトップエコシステム**です。**Hyprland（ネイティブ Lua）**、**Soberano Native Shell（`soberano-bar-rs` — 0 GTK4・0 GPU FD）**、**Matugen（Material Design 3）**、**awww**、そして **25 本の独自 Soberano Rust バイナリ + 1 つの `.so` シム**（25 クレート、Python 0%、実行時 `jq` 0）で構成されています。今日の Soberano はデスクトップのほぼ全層に独自ツールを提供し、**12 以上のサードパーティパッケージ**（`wayle-bin`、`fuzzel`、`gnome-calculator`、`grim`、`slurp`、`swappy`、`hyprpicker`、`hyprpolkitagent`、`hyprlock`、`pavucontrol`、`sddm`、`quickshell`）を置換、実測の省リソース化（シェル PSS **`-87%`〜`-92%`**・`0 GPU FD`、セッション全体 RAM **`-49.4%`**、Polkit RAM **`-95.7%`**、HUD PSS **`-73%`**、18 ツール待機時 **`0 MB`**）を達成しています。
+**Arch Linux** と **CachyOS** 向けの**自己完結型 Rust 製 Wayland デスクトップエコシステム**です。**Hyprland（ネイティブ Lua）**、**Soberano Native Shell（`soberano-bar-rs` — 0 GTK4・0 GPU FD）**、**Matugen（Material Design 3）**、**awww**、そして **28 本の独自 Soberano Rust バイナリ（コア 27 + 任意 Soberano Steam）+ 1 つの `.so` シム**（Python 0%、実行時 `jq` 0）で構成されています。今日の Soberano はデスクトップの全層に独自ツールを提供し、**13 以上のサードパーティパッケージ**（`wayle-bin`、`nemo`、`fuzzel`、`gnome-calculator`、`grim`、`slurp`、`swappy`、`hyprpicker`、`hyprpolkitagent`、`hyprlock`、`pavucontrol`、`sddm`、`quickshell`）を置換、実測の省リソース化（シェル PSS **`-87%`〜`-92%`**・`0 GPU FD`、セッション全体 RAM **`-49.4%`**、Polkit RAM **`-95.7%`**、HUD PSS **`-73%`**、21 ツール待機時 **`0 MB`**）を達成しています。
 
 ---
 
@@ -73,7 +73,7 @@
 
 > [!TIP]
 > **23 種類の内蔵バンドル ＋ 公式 GitHub ストア（`ViniciusPHDU20/soberano-themes` · `v3.2.1`）による SHA-256 検証済み 25 種のマルチエッジ設計 — Arch 公式フォント 48 種、専用ベクターカーソル 48 種（`Hyprcursor` + `Xcursor`）、使い回しゼロ。すべて実セッションのスクリーンショットです。**
-> **`Super + Ctrl + B`** または **`soberano-theme`** でネイティブ GTK4 スタジオ（**テーマ**、**バー · 26**、**メニュー · 8**［20 レイアウト＋11 質感］、**ロック · 23**［ログイン画面有効化対応］、**ストア · GitHub** の 6 タブ）を開き、壁紙・26 種のバーレイアウト・フォント・Matugen 配色・GLSL 300 es シェーダー・アニメーション・デュアルカーソル・SVG エンブレム・10 種の Opus DSP サウンドを Python 常駐なしで一括適用できます。
+> **`Super + Ctrl + B`** または **`soberano-theme`** でフルスクリーン対応ネイティブ GTK4 スタジオ（**テーマ**、**バー · 26**、**メニュー · 20**［20 レイアウト＋11 質感］、**ロック · 23**［23 種の独立 GPU シルエット＋ログイン画面有効化］、**+ ツール · 12**［全 12 ツール計 **120 構造レイアウト＋9 質感**］、**Steam · 8**［ワンクリック有効化］、**ストア · GitHub** の 7 タブ）を開き、壁紙・26 種のバーレイアウト・フォント・Matugen 配色・GLSL 300 es シェーダー・アニメーション・デュアルカーソル・SVG エンブレム・10 種の Opus DSP サウンドを Python 常駐なしで一括適用できます。
 
 ### テーマ別インタラクティブサウンド
 
@@ -109,6 +109,18 @@
 ## ネイティブツール群
 
 以下の画面はすべて Rust ネイティブバイナリ（GTK4 + `gtk4-layer-shell` または `wgpu` + `glyphon`）であり、Electron・Qt WebEngine・Python は一切不使用です。開いたままのパネル（`soberano-audio`、`soberano-sysup-rs`、`wallpaper-picker-rs`、`display-picker-rs`）も inotify（`gio::FileMonitor`）によりテーマ変更やライト/ダーク切替へ即座に追従します。
+
+| Soberano Welcome（`soberano-welcome-rs` · Beastie ツアー） | Soberano Welcome — フォルダ構成マップ |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-welcome.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-welcome-pastas.webp" width="100%"> |
+
+| Soberano Files（`soberano-files-rs` · `Super + E` · GIO アイコン） | Studio `+ Tools · 12` 全画面（120 レイアウト + 9 質感） |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-files.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-ferramentas.webp" width="100%"> |
+
+| Studio `Lock · 23` 全画面（23 種の独立 GPU シルエット） | Soberano Welcome — ライトモード＆透明性ページ |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-bloqueio-studio.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-welcome-claro.webp" width="100%"> |
 
 | Soberano Studio — Biolum Reef（23 テーマ · 26 バー） | Soberano Studio — Origami Paper（0px ジオメトリ） |
 | :---: | :---: |
@@ -165,7 +177,8 @@
 - **ハードウェア自動検出 TUI インストーラー（`dialog`）**：GPU（NVIDIA/AMD/Intel/VM）、CPU マイクロアーキテクチャ（`znver5`、`alderlake`、`skylake` など）、ノート PC ジェスチャーを自動検出し、`CFLAGS="-march=native -O3 -pipe -fno-plt"` と Anti-OOM `MAKEFLAGS` を構成。
 - **アップデートセンター＆自律モード（`soberano-sysup-rs`）**：`~/.config/soberano/system.conf`（`fast`/`aur`/`source`）を統合し、無パスワード Soberano 更新、スケジュール（`Manual`/`Auto 2h`/`Daily HH:MM`）、オプトイン **Headless 自律モード** を提供。
 - **Soberano Native Shell（`soberano-bar-rs`）+ 48 フルテーマ**：純 Rust Wayland シェル（`13.8–22.4 MB PSS`・`0 GTK4 / 0 GPU FD`、`wayle-bin` 比 `-87%〜-92%`、テーマ切替 `~328 ms`）、内蔵 23 種 + GitHub ストア 25 種（SHA-256）、バープリセット 26 種、Arch 公式フォント 48 種、デュアルカーソル 48 種、DSP `.opus` 480 音。
-- **ネイティブ PipeWire 音声＆ロック画面**：`soberano-audiod`（ヘッドレス `2.1–2.6 MB PSS`、GTK ライブラリ 0）＋ GUI が `pavucontrol` を置換、`soberano-lock-rs` が `hyprlock` を置換、`soberano-cleanup-legacy.sh` が健全性検証後に旧パッケージを安全削除。
+- **ネイティブ PipeWire 音声（`soberano-audiod`）＆ロック画面（`soberano-lock-rs`）**：`soberano-audiod`（`2.1–2.6 MB PSS`、GTK 0、10 GUI レイアウト＋9 質感、更新時のユーザー opt-out 尊重、`core.sync()` クリーン終了、USB 番号変更 `.99`/`.2` 耐性、`audio.rate`）が `pavucontrol` を置換、`soberano-lock-rs`（23 独立 GPU シルエット＋25 ストア対応）が `hyprlock` を置換。
+- **Soberano Files（`soberano-files-rs`）＆ Welcome ツアー（`soberano-welcome-rs`）**：ネイティブ GTK4 ファイルマネージャ（`Super + E` & `inode/directory`、タブ、`F3` 2 ペイン、Quick Look、フルカラー GIO アイコン、10 レイアウト＋9 質感）が `nemo` を置換。FreeBSD Beastie 付き 9 ページ対話ツアーがフォルダ構造・ツール・透明性方針（個人開発・サードパーティ免責・将来の法人向け CNPJ 版）を案内し、自動起動チェックボックスを永続化。
 - **Matugen パレット＆GLSL シェーダー**：リアルタイム Material Design 3 抽出（`Super + Alt + B`）、ライトテーマ同期（`matugen_light`）、19 種の `#version 300 es` シェーダー（`Super + Alt + S`）。
 
 ---

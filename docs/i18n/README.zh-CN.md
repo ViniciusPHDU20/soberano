@@ -15,7 +15,7 @@
   <img src="../../assets/screenshots/soberano-desktop.webp" alt="Soberano 桌面：Hyprland、soberano-bar-rs 状态栏与 Matugen" width="100%">
 </p>
 
-专为 **Arch Linux** 与 **CachyOS** 打造的**独立自研 Rust Wayland 桌面生态**，基于 **Hyprland（原生 Lua）**、**Soberano Native Shell（`soberano-bar-rs` — 零 GTK4、零 GPU FD）**、**Matugen（Material Design 3）**、**awww** 以及 **26 个原生 Soberano Rust 二进制 + 1 个 `.so` 垫片**（26 个 crates，0% Python，运行时零 `jq`）。如今 Soberano 已为几乎每一层桌面组件提供自研工具 —— 取代 **12+ 第三方软件包**（`wayle-bin`、`fuzzel`、`gnome-calculator`、`grim`、`slurp`、`swappy`、`hyprpicker`、`hyprpolkitagent`、`hyprlock`、`pavucontrol`、`sddm`、`quickshell`）并带来经实测验证的资源下降（Polkit 内存 **`-95.7%`**、HUD PSS **`-73%`**、18 个按需工具空闲 **`0 MB`**）。
+专为 **Arch Linux** 与 **CachyOS** 打造的**独立自研 Rust Wayland 桌面生态**，基于 **Hyprland（原生 Lua）**、**Soberano Native Shell（`soberano-bar-rs` — 零 GTK4、零 GPU FD）**、**Matugen（Material Design 3）**、**awww** 以及 **28 个原生 Soberano Rust 二进制（27 个核心 + 可选 Soberano Steam）+ 1 个 `.so` 垫片**（0% Python，运行时零 `jq`）。如今 Soberano 已为每一层桌面组件提供自研工具 —— 取代 **13+ 第三方软件包**（`wayle-bin`、`nemo`、`fuzzel`、`gnome-calculator`、`grim`、`slurp`、`swappy`、`hyprpicker`、`hyprpolkitagent`、`hyprlock`、`pavucontrol`、`sddm`、`quickshell`）并带来经实测验证的资源下降（外壳 PSS **`-87%` 至 `-92%`** 且 **`0 GPU FD`**、会话总内存 **`-49.4%`**、Polkit 内存 **`-95.7%`**、HUD PSS **`-73%`**、21 个按需工具空闲 **`0 MB`**）。
 
 ---
 
@@ -73,7 +73,7 @@
 
 > [!TIP]
 > **23 套内置主题 + 官方 GitHub 商店（`ViniciusPHDU20/soberano-themes` · `v3.2.1`）25 套按需下载并经 SHA-256 校验的多边缘架构 —— 48 款不同的 Arch 官方字体、48 套专属矢量光标（`Hyprcursor` + `Xcursor`），零素材复用；所有截图均来自真实会话，无任何效果图。**
-> 按 **`Super + Ctrl + B`** 或在终端运行 **`soberano-theme`** 打开原生 GTK4 工作室（**主题**、**状态栏 · 26**、**菜单 · 13**［13 种启动器布局与 7 种材质］、**锁屏 · 23**［含**登录启用**］、**商店 · GitHub** 五大标签页），一键同步壁纸、26 种状态栏预设、字体、Matugen 配色、自适应 GLSL 300 es 着色器、动画曲线、双模式光标、SVG 徽章与 10 声道 Opus DSP 音效包，全程无常驻 Python。
+> 按 **`Super + Ctrl + B`** 或在终端运行 **`soberano-theme`** 打开全屏原生 GTK4 工作室（**主题**、**状态栏 · 26**、**菜单 · 20**［20 种启动器布局与 11 种材质］、**锁屏 · 23**［23 套独立 GPU 轮廓 + **登录启用**］、**+ 工具 · 12**［覆盖全部 12 款工具的 **120 种结构布局 + 9 种材质**］、**Steam · 8**［一键启用］与 **商店 · GitHub** 七大标签页），一键同步壁纸、26 种状态栏预设、字体、Matugen 配色、自适应 GLSL 300 es 着色器、动画曲线、双模式光标、SVG 徽章与 10 声道 Opus DSP 音效包，全程无常驻 Python。
 
 ### 每套主题专属交互音效
 
@@ -109,6 +109,18 @@
 ## 原生工具套件
 
 以下界面全部为原生 Rust 二进制（GTK4 + `gtk4-layer-shell` 或 `wgpu` + `glyphon`），零 Electron、零 Qt WebEngine、零 Python。常驻打开的面板（`soberano-audio`、`soberano-sysup-rs`、`wallpaper-picker-rs`、`display-picker-rs`）通过 inotify（`gio::FileMonitor`）实时跟随主题与亮暗模式热更新。
+
+| Soberano Welcome（`soberano-welcome-rs` · Beastie 导览） | Soberano Welcome — 目录架构图 |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-welcome.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-welcome-pastas.webp" width="100%"> |
+
+| Soberano Files（`soberano-files-rs` · `Super + E` · GIO 图标） | Studio `+ 工具 · 12` 全屏（120 布局 + 9 材质） |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-files.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-ferramentas.webp" width="100%"> |
+
+| Studio `锁屏 · 23` 全屏（23 套独立 GPU 轮廓） | Soberano Welcome — 亮色模式与透明度说明 |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-bloqueio-studio.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-welcome-claro.webp" width="100%"> |
 
 | Soberano Studio — Biolum Reef（23 主题 · 26 状态栏） | Soberano Studio — Origami Paper（0px 折纸几何） |
 | :---: | :---: |
@@ -165,7 +177,8 @@
 - **硬件自检 TUI 安装器（`dialog`）**：自动识别 GPU（NVIDIA/AMD/Intel/VM）、CPU 微架构（`znver5`、`alderlake`、`skylake` 等）与笔记本触控板，自动配置 `CFLAGS="-march=native -O3 -pipe -fno-plt"` 与防 OOM `MAKEFLAGS`。
 - **更新中心与自主模式（`soberano-sysup-rs`）**：统一 `~/.config/soberano/system.conf`（`fast`/`aur`/`source`），支持无 `sudo` 更新 Soberano、定时策略（`Manual`/`Auto 2h`/`Daily HH:MM`）与可选 **Headless 自主模式**。
 - **Soberano Native Shell（`soberano-bar-rs`）+ 48 套完整主题**：纯 Rust Wayland 状态栏与壳层（`13.8–22.4 MB PSS`、`0 GTK4 / 0 GPU FD`，较 `wayle-bin` 降低 `-87%` 至 `-92%`，主题切换 `~328 ms`），23 内置 + 25 商店（SHA-256）、26 状态栏预设、48 款 Arch 官方字体、48 双模式光标与 480 个 `.opus` DSP 音效。
-- **原生 PipeWire 音频与锁屏**：`soberano-audiod`（无头守护进程 `2.1–2.6 MB PSS`，0 个 GTK 库）+ GUI 取代 `pavucontrol`；`soberano-lock-rs` 取代 `hyprlock`；`soberano-cleanup-legacy.sh` 在验证替代品健康后才安全移除旧包。
+- **原生 PipeWire 音频（`soberano-audiod`）与锁屏（`soberano-lock-rs`）**：`soberano-audiod`（`2.1–2.6 MB PSS`，0 GTK 库，10 种 GUI 布局 + 9 种材质，更新尊重用户禁用 opt-out，`core.sync()` 干净退出，兼容 USB 后缀 `.99`/`.2` 与 `audio.rate`）取代 `pavucontrol`；`soberano-lock-rs`（23 套独立 GPU 轮廓 + 25 套商店映射）取代 `hyprlock`。
+- **Soberano Files（`soberano-files-rs`）与 Welcome 导览（`soberano-welcome-rs`）**：原生 GTK4 文件管理器（`Super + E` 与 `inode/directory`、标签页、`F3` 双栏、Quick Look、彩色 GIO 图标、10 种布局 + 9 种材质）取代 `nemo`；9 页 Beastie 交互式欢迎页介绍目录架构、工具生态与透明度声明（独立开发者、第三方免责与未来企业 CNPJ 版本）并支持持久化开机显示开关。
 - **Matugen 配色与 GLSL 着色器**：实时 Material Design 3 提取（`Super + Alt + B`）、亮色同步（`matugen_light`）与 19 个 `#version 300 es` 着色器（`Super + Alt + S`）。
 
 ---

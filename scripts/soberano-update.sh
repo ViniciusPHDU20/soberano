@@ -656,6 +656,7 @@ DESKTOP_EOF
     ln -sfn "$DOTFILES_DIR/scripts/soberano-files-rs" "$HOME/.local/bin/soberano-files" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-welcome-rs" "$HOME/.local/bin/soberano-welcome-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-welcome-rs" "$HOME/.local/bin/soberano-welcome" 2>/dev/null || true
+    mkdir -p "$HOME/.local/share/applications" 2>/dev/null || true
     cat > "$HOME/.local/share/applications/soberano-welcome.desktop" << DESKTOP_EOF
 [Desktop Entry]
 Type=Application
@@ -681,6 +682,9 @@ Categories=System;FileTools;FileManager;
 MimeType=inode/directory;
 Keywords=arquivos;pastas;files;explorer;nemo;soberano;
 DESKTOP_EOF
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+    fi
     if command -v xdg-mime >/dev/null 2>&1; then
         local _cur_fm
         _cur_fm="$(xdg-mime query default inode/directory 2>/dev/null || true)"
@@ -772,6 +776,7 @@ DESKTOP_EOF
 }
 
 RUNTIME_FILES=(
+    "config/btop/btop.conf"
     "config/btop/themes/matugen.theme"
     "config/fish/fish_variables"
     "config/fuzzel/colors.ini"
@@ -813,7 +818,6 @@ LOCAL_BINARIES=(
     "scripts/soberano-polkit-rs"
     "scripts/soberano-polkitd"
     "scripts/soberano-session-rs"
-    "scripts/soberano-bar-rs"
     "scripts/soberano-files-rs"
     "scripts/soberano-welcome-rs"
     "scripts/soberano-steam-rs"

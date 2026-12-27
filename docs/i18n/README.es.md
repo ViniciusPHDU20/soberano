@@ -15,7 +15,7 @@
   <img src="../../assets/screenshots/soberano-desktop.webp" alt="Escritorio Soberano: Hyprland, barra soberano-bar-rs y Matugen" width="100%">
 </p>
 
-Un **ecosistema Wayland propio en Rust** ligero, modular y de altísimo rendimiento para **Arch Linux** y **CachyOS**, construido sobre **Hyprland (Lua Nativo)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FDs)**, **Matugen (Material Design 3)**, **awww** y **26 binarios nativos de Soberano en Rust + 1 shim `.so`** (25 crates, 0% Python, 0 `jq` en tiempo de ejecución). Hoy Soberano ofrece herramienta propia para casi cada capa del escritorio — retirando **12+ paquetes de terceros** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) con reducción de consumo demostrada (`-95,7%` RAM en Polkit, `-73%` PSS en HUDs, `0 MB` en reposo en 18 herramientas bajo demanda) — y sigue creciendo.
+Un **ecosistema Wayland propio en Rust** ligero, modular y de altísimo rendimiento para **Arch Linux** y **CachyOS**, construido sobre **Hyprland (Lua Nativo)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FDs)**, **Matugen (Material Design 3)**, **awww** y **28 binarios nativos de Soberano en Rust (27 base + Soberano Steam opcional) + 1 shim `.so`** (0% Python, 0 `jq` en tiempo de ejecución). Hoy Soberano ofrece herramienta propia para cada capa del escritorio — retirando **13+ paquetes de terceros** (`wayle-bin`, `nemo`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) con reducción de consumo demostrada (`-87%` a `-92%` PSS en Shell con `0 GPU FDs`, `-49,4%` RAM de sesión, `-95,7%` RAM en Polkit, `-73%` PSS en HUDs, `0 MB` en reposo en 21 herramientas bajo demanda).
 
 ---
 
@@ -73,7 +73,7 @@ Un **ecosistema Wayland propio en Rust** ligero, modular y de altísimo rendimie
 
 > [!TIP]
 > **23 paquetes nativos + Tienda oficial en GitHub (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) con 25 arquitecturas multi-borde bajo demanda verificadas por SHA-256 — 48 fuentes oficiales distintas de Arch, 48 paquetes de cursores vectoriales exclusivos (`Hyprcursor` + `Xcursor`) y cero recursos reciclados; todas las capturas provienen de sesiones reales, sin maquetas.**
-> Cambia con **`Super + Ctrl + B`** o **`soberano-theme`** en la terminal (estudio nativo GTK4 `soberano-theme-rs`, 6 pestañas: **Temas**, **Barras · 26**, **Menu · 20** (20 diseños y 11 materiales del lanzador), **Bloqueo · 23** (con **Activar en Login**) y **Tienda · GitHub**). Cada tema aplica fondo de pantalla, geometría de barra (26 presets + bordes propios), tipografía sincronizada en barra/GTK4/Launcher/HUD/Kitty, dashboard y esquema Matugen, shaders GLSL 300 es adaptativos, curva de animación, cursor vectorial (`Hyprcursor` + `Xcursor`), emblema SVG y un paquete de 10 sonidos DSP en Opus — todo de una sola vez, sin Python residente.
+> Cambia con **`Super + Ctrl + B`** o **`soberano-theme`** en la terminal (estudio nativo GTK4 a pantalla completa `soberano-theme-rs`, **7 pestañas**: **Temas**, **Barras · 26**, **Menu · 20** (20 diseños y 11 materiales), **Bloqueo · 23** (23 siluetas GPU distintas + **Activar en Login**), **+ Herramientas · 12** (**120 diseños estructurales y 9 materiales** para las 12 herramientas), **Steam · 8** (opt-in en 1 clic) y **Tienda · GitHub**). Cada tema aplica fondo de pantalla, geometría de barra (26 presets + bordes propios), tipografía sincronizada en barra/GTK4/Launcher/HUD/Kitty, dashboard y esquema Matugen, shaders GLSL 300 es adaptativos, curva de animación, cursor vectorial (`Hyprcursor` + `Xcursor`), emblema SVG y un paquete de 10 sonidos DSP en Opus — todo de una sola vez, sin Python residente.
 
 ### Sonido interactivo por tema
 
@@ -115,6 +115,18 @@ Al iniciar sesión, el paquete activo reproduce su firma sonora (`theme.opus`) u
 ## Herramientas Nativas
 
 Todas las pantallas siguientes son binarios nativos en Rust (GTK4 + `gtk4-layer-shell` o `wgpu` + `glyphon`), sin Electron, sin Qt WebEngine y sin Python. Los paneles persistentes (`soberano-audio`, `soberano-sysup-rs`, `wallpaper-picker-rs`, `display-picker-rs`) siguen los cambios de tema y modo claro/oscuro en vivo mediante inotify (`gio::FileMonitor`) sin tener que cerrar y reabrir.
+
+| Soberano Welcome (`soberano-welcome-rs` · Tour Beastie) | Soberano Welcome — Mapa de Arquitectura de Carpetas |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-welcome.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-welcome-pastas.webp" width="100%"> |
+
+| Soberano Files (`soberano-files-rs` · `Super + E` · Iconos GIO) | Studio `+ Herramientas · 12` Pantalla Completa (120 Layouts + 9 Materiales) |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-files.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-ferramentas.webp" width="100%"> |
+
+| Studio `Bloqueo · 23` Pantalla Completa (23 Siluetas GPU Distintas) | Soberano Welcome — Modo Claro y Transparencia |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-bloqueio-studio.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-welcome-claro.webp" width="100%"> |
 
 | Soberano Studio — Biolum Reef (23 nativos · 26 barras) | Soberano Studio — Origami Paper (geometría 0px) |
 | :---: | :---: |
@@ -171,7 +183,8 @@ Todas las pantallas siguientes son binarios nativos en Rust (GTK4 + `gtk4-layer-
 - **Instalador TUI (`dialog`) con autodetección de hardware**: identifica GPU (NVIDIA híbrida/dedicada, AMD, Intel o VM), microarquitectura real de CPU (`znver5`, `alderlake`, `skylake`, etc.), extensiones vectoriales y chasis (activa gestos de touchpad en portátiles). Calibra `CFLAGS="-march=native -O3 -pipe -fno-plt"` y `MAKEFLAGS` anti-OOM en `/etc/makepkg.conf.d/`.
 - **Central de Updates y Modo Autónomo (`soberano-sysup-rs`)**: unifica el perfil elegido en la instalación (`fast` binario, `aur` parcial o `source` estilo Gentoo), sincroniza Soberano sin `sudo`, ofrece programación (`Manual`, `Auto 2h`, `Diario HH:MM`) y un **Modo Autónomo Headless** opcional que actualiza repositorios oficiales + Soberano sin pedir contraseña continuamente, posponiendo durante juegos, pantalla completa o batería.
 - **Soberano Native Shell (`soberano-bar-rs`) + 48 Temas Completos**: shell Wayland en Rust puro (`13,8–22,4 MB PSS`, `0 GTK4 / 0 GPU FDs`, `-87%` a `-92%` RAM frente a `wayle-bin`, cambio de tema en `~328 ms`) con 23 paquetes nativos + 25 paquetes en la Tienda GitHub verificados por SHA-256, 26 presets de barra con vista previa Cairo, 48 fuentes oficiales de Arch, 48 cursores duales (`Hyprcursor` + `Xcursor`) y 480 sonidos DSP en `.opus`.
-- **Audio PipeWire y Lockscreen Nativos**: `soberano-audiod` (demonio headless, `2,1–2,6 MB PSS`, 0 libs GTK) + GUI temática reemplazan `pavucontrol`; `soberano-lock-rs` (`ext-session-lock-v1`, `wgpu`, PAM fail-closed) reemplaza `hyprlock`; `soberano-cleanup-legacy.sh` elimina los paquetes antiguos solo tras validar los reemplazos.
+- **Audio PipeWire (`soberano-audiod`) y Lockscreen (`soberano-lock-rs`) Nativos**: `soberano-audiod` (`2,1–2,6 MB PSS`, 0 libs GTK, 10 layouts + 9 materiales en la GUI, respeta opt-out en actualizaciones, apagado seguro con `core.sync()`, tolerancia a sufijos USB `.99`/`.2` y `audio.rate`) reemplaza `pavucontrol`; `soberano-lock-rs` (23 siluetas GPU distintas + 25 mapeos de Tienda) reemplaza `hyprlock`.
+- **Soberano Files (`soberano-files-rs`) y Tour Welcome (`soberano-welcome-rs`)**: Gestor de archivos nativo GTK4 (`Super + E` e `inode/directory`, pestañas, panel doble `F3`, vista rápida, iconos GIO a color, 10 layouts + 9 materiales) reemplaza `nemo`; tour interactivo de 9 páginas con Beastie explicando arquitectura de carpetas, herramientas, transparencia (dev individual, terceros y futura licencia empresarial solo CNPJ) y casilla persistente de inicio automático.
 - **Paleta Matugen y Shaders GLSL**: extracción Material Design 3 en tiempo real (`Super + Alt + B`) con respaldo neutro para fondos monocromáticos, sincronización de temas claros (`matugen_light`) y 19 shaders `#version 300 es` (`Super + Alt + S`).
 
 ---

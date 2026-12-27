@@ -15,7 +15,7 @@
   <img src="../../assets/screenshots/soberano-desktop.webp" alt="Рабочий стол Soberano: Hyprland, панель soberano-bar-rs и Matugen" width="100%">
 </p>
 
-Самостоятельная **Wayland-экосистема на Rust** для **Arch Linux** и **CachyOS**, построенная на **Hyprland (нативный Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FD)**, **Matugen (Material Design 3)**, **awww** и **26 нативных Rust-бинарников Soberano + 1 `.so`-шим** (25 крейтов, 0% Python, 0 `jq` в рантайме). Сегодня у Soberano есть собственный инструмент почти для каждого слоя рабочего стола — заменено **12+ сторонних пакетов** (`wayle-bin`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) с подтверждённым снижением потребления (`-87%`…`-92%` PSS шелла при `0 GPU FD`, `-49,4%` ОЗУ всей сессии, `-95,7%` ОЗУ у Polkit, `-73%` PSS у HUD, `0 МБ` в простое для 18 утилит по запросу).
+Самостоятельная **Wayland-экосистема на Rust** для **Arch Linux** и **CachyOS**, построенная на **Hyprland (нативный Lua)**, **Soberano Native Shell (`soberano-bar-rs` — 0 GTK4, 0 GPU FD)**, **Matugen (Material Design 3)**, **awww** и **28 нативных Rust-бинарников Soberano (27 базовых + опциональный Soberano Steam) + 1 `.so`-шим** (0% Python, 0 `jq` в рантайме). Сегодня у Soberano есть собственный инструмент для каждого слоя рабочего стола — заменено **13+ сторонних пакетов** (`wayle-bin`, `nemo`, `fuzzel`, `gnome-calculator`, `grim`, `slurp`, `swappy`, `hyprpicker`, `hyprpolkitagent`, `hyprlock`, `pavucontrol`, `sddm`, `quickshell`) с подтверждённым снижением потребления (`-87%`…`-92%` PSS шелла при `0 GPU FD`, `-49,4%` ОЗУ всей сессии, `-95,7%` ОЗУ у Polkit, `-73%` PSS у HUD, `0 МБ` в простое для 21 утилиты по запросу).
 
 ---
 
@@ -73,7 +73,7 @@
 
 > [!TIP]
 > **23 встроенных набора + официальный магазин GitHub (`ViniciusPHDU20/soberano-themes` · `v3.2.1`) с 25 уникальными архитектурами по запросу и проверкой SHA-256 — 48 официальных шрифтов Arch, 48 эксклюзивных векторных курсоров (`Hyprcursor` + `Xcursor`) и ноль повторно использованных ассетов; все скриншоты сняты с реальной сессии без макетов.**
-> Переключение через **`Super + Ctrl + B`** или **`soberano-theme`** в терминале (нативная GTK4-студия `soberano-theme-rs`, 6 вкладок: **Themes**, **Bars · 26**, **Menu · 20** (20 макетов и 11 материалов лаунчера), **Lock · 23** (с кнопкой **Включить при входе**) и **Store · GitHub**). Тема одновременно применяет обои, геометрию панели (26 пресетов), синхронизированную типографику, схему Matugen, адаптивные шейдеры GLSL 300 es, кривые анимации, двойной курсор, SVG-эмблему и набор из 10 DSP-звуков Opus — без резидентного Python.
+> Переключение через **`Super + Ctrl + B`** или **`soberano-theme`** в терминале (полноэкранная нативная GTK4-студия `soberano-theme-rs`, **7 вкладок**: **Themes**, **Bars · 26**, **Menu · 20** (20 макетов и 11 материалов), **Lock · 23** (23 полностью уникальных GPU-силуэта + **Включить при входе**), **+ Tools · 12** (**120 структурных макетов и 9 материалов** для всех 12 утилит), **Steam · 8** (opt-in в 1 клик) и **Store · GitHub**). Тема одновременно применяет обои, геометрию панели (26 пресетов), синхронизированную типографику, схему Matugen, адаптивные шейдеры GLSL 300 es, кривые анимации, двойной курсор, SVG-эмблему и набор из 10 DSP-звуков Opus — без резидентного Python.
 
 ### Интерактивные звуки для каждой темы
 
@@ -112,6 +112,18 @@
 ## Нативные инструменты
 
 Все приложения ниже — нативные бинарники на Rust (GTK4 + `gtk4-layer-shell` или `wgpu` + `glyphon`), без Electron, Qt WebEngine и Python. Открытые панели (`soberano-audio`, `soberano-sysup-rs`, `wallpaper-picker-rs`, `display-picker-rs`) мгновенно перекрашиваются при смене темы и светлого/тёмного режима через inotify (`gio::FileMonitor`).
+
+| Soberano Welcome (`soberano-welcome-rs` · Тур Beastie) | Soberano Welcome — Карта структуры каталогов |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-welcome.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-welcome-pastas.webp" width="100%"> |
+
+| Soberano Files (`soberano-files-rs` · `Super + E` · Иконки GIO) | Studio `+ Tools · 12` Полный экран (120 макетов + 9 материалов) |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-files.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-ferramentas.webp" width="100%"> |
+
+| Studio `Lock · 23` Полный экран (23 уникальных GPU-силуэта) | Soberano Welcome — Светлый режим и прозрачность |
+| :---: | :---: |
+| <img src="../../assets/screenshots/ferramenta-bloqueio-studio.webp" width="100%"> | <img src="../../assets/screenshots/ferramenta-welcome-claro.webp" width="100%"> |
 
 | Soberano Studio — Biolum Reef (23 темы · 26 панелей) | Soberano Studio — Origami Paper (геометрия 0px) |
 | :---: | :---: |
@@ -168,7 +180,8 @@
 - **TUI-установщик (`dialog`) с автодетектом железа**: определяет GPU (NVIDIA/AMD/Intel/VM), микроархитектуру CPU (`znver5`, `alderlake`, `skylake` и др.), векторные расширения и форм-фактор ноутбука; настраивает `CFLAGS="-march=native -O3 -pipe -fno-plt"` и anti-OOM `MAKEFLAGS`.
 - **Центр обновлений и автономный режим (`soberano-sysup-rs`)**: единый профиль (`fast`/`aur`/`source`), обновление Soberano без `sudo`, расписание (`Manual`, `Auto 2h`, `Daily HH:MM`) и опциональный **Headless Autonomous Mode** с паузой во время игр, полного экрана и работы от батареи.
 - **Soberano Native Shell (`soberano-bar-rs`) + 48 полных тем**: чистый Rust Wayland-шелл (`13,8–22,4 МБ PSS`, `0 GTK4 / 0 GPU FD`, `-87%`…`-92%` RAM против `wayle-bin`, смена темы `~328 мс`), 23 встроенных + 25 из GitHub Store (SHA-256), 26 пресетов панелей, 48 шрифтов Arch, 48 двойных курсоров и 480 DSP-звуков `.opus`.
-- **Нативные PipeWire Audio и Lockscreen**: `soberano-audiod` (`2,1–2,6 МБ PSS`, 0 GTK-библиотек) + GUI заменяют `pavucontrol`; `soberano-lock-rs` заменяет `hyprlock`; `soberano-cleanup-legacy.sh` безопасно удаляет старые пакеты только после проверки замен.
+- **Нативные PipeWire Audio (`soberano-audiod`) и Lockscreen (`soberano-lock-rs`)**: `soberano-audiod` (`2,1–2,6 МБ PSS`, 0 GTK-библиотек, 10 макетов + 9 материалов в GUI, уважает opt-out при обновлениях, чистый shutdown через `core.sync()`, устойчивость к USB-суффиксам `.99`/`.2` и `audio.rate`) заменяет `pavucontrol`; `soberano-lock-rs` (23 уникальных GPU-силуэта + 25 тем Магазина) заменяет `hyprlock`.
+- **Soberano Files (`soberano-files-rs`) и Тур Welcome (`soberano-welcome-rs`)**: Нативный файловый менеджер GTK4 (`Super + E` и `inode/directory`, вкладки, двухпанельный режим `F3`, Quick Look, цветные иконки GIO, 10 макетов + 9 материалов) заменяет `nemo`; 9-страничный интерактивный тур с Beastie описывает структуру папок, утилиты, прозрачность (соло-разработчик, отказ от ответственности за сторонние приложения и будущая корпоративная версия для CNPJ) и настройку автозапуска.
 - **Палитра Matugen и GLSL-шейдеры**: извлечение Material Design 3 (`Super + Alt + B`), синхронизация светлых тем (`matugen_light`) и 19 шейдеров `#version 300 es` (`Super + Alt + S`).
 
 ---
