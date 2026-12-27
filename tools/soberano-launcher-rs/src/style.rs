@@ -143,7 +143,7 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
         }}\n\
         .layout-terminal-deck entry.launcher-entry {{ font-size: 14px; }}\n\
         .layout-terminal-deck .calc-banner {{ margin: 4px 14px; border-radius: 4px; }}\n\
-        .layout-terminal-deck listbox.launcher-list {{ margin: 0px 14px; }}\n\
+        .layout-terminal-deck list.launcher-list {{ margin: 0px 14px; }}\n\
         .layout-terminal-deck .launcher-row {{\n\
             background-color: transparent;\n\
             border: none;\n\
@@ -151,11 +151,12 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
             border-radius: 0px;\n\
             padding: 7px 10px;\n\
         }}\n\
-        .layout-terminal-deck listbox.launcher-list row:hover .launcher-row {{\n\
+        .layout-terminal-deck list.launcher-list > row:hover .launcher-row {{\n\
             background-color: alpha(@accent_color, 0.10);\n\
             border-left-color: alpha(@accent_color, 0.50);\n\
         }}\n\
-        .layout-terminal-deck listbox.launcher-list row:selected .launcher-row {{\n\
+        .layout-terminal-deck list.launcher-list > row:selected .launcher-row,\n\
+        .layout-terminal-deck list.launcher-list > row:selected:hover .launcher-row {{\n\
             background-color: alpha(@accent_color, 0.16);\n\
             border-left-color: @accent_color;\n\
         }}\n\
@@ -184,6 +185,7 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
         .layout-right-sheet .launcher-row {{ padding: 7px 11px; }}\n\
         .launcher-shell.layout-halo-search {{\n\
             background-color: transparent;\n\
+            background-image: none;\n\
             border: none;\n\
             border-radius: 0px;\n\
             box-shadow: none;\n\
@@ -206,7 +208,12 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
             border-radius: 999px;\n\
             padding: 10px 18px;\n\
         }}\n\
-        .layout-halo-search listbox.launcher-list row:selected .launcher-row {{\n\
+        .layout-halo-search list.launcher-list > row:hover .launcher-row {{\n\
+            background-color: alpha(@accent_color, 0.16);\n\
+            border-color: alpha(@accent_color, 0.55);\n\
+        }}\n\
+        .layout-halo-search list.launcher-list > row:selected .launcher-row,\n\
+        .layout-halo-search list.launcher-list > row:selected:hover .launcher-row {{\n\
             background-color: alpha(@accent_color, 0.28);\n\
             border-color: @accent_color;\n\
         }}\n\
@@ -596,15 +603,28 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
         /* FlowBox Grid Tiles (Gnome Grid, Android Drawer, StartTray, Bento, CommandBar) */\n\
         flowbox.launcher-grid {{\n\
             background-color: transparent;\n\
+            background-image: none;\n\
+            border: none;\n\
+            box-shadow: none;\n\
         }}\n\
-        flowbox.launcher-grid flowboxchild {{\n\
+        flowbox.launcher-grid flowboxchild,\n\
+        flowbox.launcher-grid flowboxchild:hover,\n\
+        flowbox.launcher-grid flowboxchild:active,\n\
+        flowbox.launcher-grid flowboxchild:focus,\n\
+        flowbox.launcher-grid flowboxchild:focus-visible,\n\
+        flowbox.launcher-grid flowboxchild:selected,\n\
+        flowbox.launcher-grid flowboxchild:selected:hover,\n\
+        flowbox.launcher-grid flowboxchild:selected:focus,\n\
+        flowbox.launcher-grid flowboxchild:selected:active {{\n\
             background-color: transparent;\n\
+            background-image: none;\n\
+            border: none;\n\
+            box-shadow: none;\n\
             border-radius: {card_r}px;\n\
             padding: 0px;\n\
             outline: none;\n\
-        }}\n\
-        flowbox.launcher-grid flowboxchild:selected {{\n\
-            background-color: transparent;\n\
+            outline-width: 0px;\n\
+            outline-color: transparent;\n\
         }}\n\
         .grid-tile {{\n\
             background-color: alpha(@card_bg_color, 0.44);\n\
@@ -623,7 +643,8 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
             background-color: alpha(@accent_color, 0.14);\n\
             border-color: alpha(@accent_color, 0.42);\n\
         }}\n\
-        flowbox.launcher-grid flowboxchild:selected .grid-tile {{\n\
+        flowbox.launcher-grid flowboxchild:selected .grid-tile,\n\
+        flowbox.launcher-grid flowboxchild:selected:hover .grid-tile {{\n\
             background-color: alpha(@accent_color, 0.24);\n\
             border-color: @accent_color;\n\
         }}\n\
@@ -657,16 +678,36 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
             font-size: 11px;\n\
             color: alpha(@window_fg_color, 0.85);\n\
         }}\n\
-        listbox.launcher-list {{\n\
+        list.launcher-list {{\n\
             background-color: transparent;\n\
+            background-image: none;\n\
+            border: none;\n\
+            box-shadow: none;\n\
         }}\n\
-        listbox.launcher-list row {{\n\
+        list.launcher-list > row,\n\
+        list.launcher-list > row:hover,\n\
+        list.launcher-list > row:active,\n\
+        list.launcher-list > row:focus,\n\
+        list.launcher-list > row:focus-visible,\n\
+        list.launcher-list > row:selected,\n\
+        list.launcher-list > row:selected:hover,\n\
+        list.launcher-list > row:selected:focus,\n\
+        list.launcher-list > row:selected:active,\n\
+        list.launcher-list > row.activatable,\n\
+        list.launcher-list > row.activatable:hover,\n\
+        list.launcher-list > row.activatable:active,\n\
+        list.launcher-list > row.activatable:selected,\n\
+        list.launcher-list > row.activatable:selected:hover,\n\
+        list.launcher-list > row.activatable:selected:focus {{\n\
             background-color: transparent;\n\
+            background-image: none;\n\
+            border: none;\n\
+            box-shadow: none;\n\
+            outline: none;\n\
+            outline-width: 0px;\n\
+            outline-color: transparent;\n\
             padding: 2px 0;\n\
-            border-radius: {card_r}px;\n\
-        }}\n\
-        listbox.launcher-list row:selected {{\n\
-            background-color: transparent;\n\
+            border-radius: 0px;\n\
         }}\n\
         .launcher-row {{\n\
             background-color: alpha(@card_bg_color, 0.42);\n\
@@ -674,11 +715,12 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
             border-radius: {card_r}px;\n\
             padding: 8px 12px;\n\
         }}\n\
-        listbox.launcher-list row:hover .launcher-row {{\n\
+        list.launcher-list > row:hover .launcher-row {{\n\
             background-color: alpha(@accent_color, 0.12);\n\
             border-color: alpha(@accent_color, 0.35);\n\
         }}\n\
-        listbox.launcher-list row:selected .launcher-row {{\n\
+        list.launcher-list > row:selected .launcher-row,\n\
+        list.launcher-list > row:selected:hover .launcher-row {{\n\
             background-color: alpha(@accent_color, 0.22);\n\
             border-color: @accent_color;\n\
         }}\n\
@@ -725,4 +767,25 @@ pub fn build_css(layout: LauncherLayout, material: Option<LauncherMaterial>) -> 
         {texture}\n\
         {resets}\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_uses_valid_gtk4_list_node_and_clears_activatable_row_highlights() {
+        for meta in soberano_theme_style::LAUNCHER_LAYOUTS {
+            let css = build_css(meta.layout, None);
+            assert!(
+                !css.contains("listbox."),
+                "layout {:?} emitted invalid GTK4 node 'listbox.' instead of 'list.'",
+                meta.layout
+            );
+            assert!(css.contains("list.launcher-list > row.activatable:hover"));
+            assert!(css.contains("list.launcher-list > row:selected:hover"));
+            assert!(css.contains("flowbox.launcher-grid flowboxchild:hover"));
+            assert!(css.contains("flowbox.launcher-grid flowboxchild:selected:hover"));
+        }
+    }
 }
