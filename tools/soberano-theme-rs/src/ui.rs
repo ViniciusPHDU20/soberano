@@ -1193,9 +1193,7 @@ pub fn launch_picker_with_tool(
     fullscreen_override: Option<bool>,
     initial_tool: Option<String>,
 ) -> glib::ExitCode {
-    if std::env::var_os("GTK_A11Y").is_none() {
-        std::env::set_var("GTK_A11Y", "none");
-    }
+    soberano_theme_style::init_fast_gtk_env();
 
     let sock = socket_path();
     if let Ok(mut stream) = UnixStream::connect(&sock) {

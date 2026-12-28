@@ -1817,6 +1817,7 @@ fn exit_from_result(res: Result<(), String>) -> glib::ExitCode {
 }
 
 fn main() -> glib::ExitCode {
+    soberano_theme_style::init_fast_gtk_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("soberano-sysup-rs — Native Update, Scheduler & Autonomous Center for Soberano");

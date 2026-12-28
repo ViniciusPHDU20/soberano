@@ -1340,6 +1340,7 @@ fn build_ui(app: &Application) {
 }
 
 fn main() {
+    soberano_theme_style::init_fast_gtk_env();
     let app = Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run();

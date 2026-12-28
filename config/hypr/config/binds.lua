@@ -150,11 +150,10 @@ hl.bind(mainMod .. " + C",             hl.dsp.exec_cmd(launchPrefix .. CALCULATO
 hl.bind("XF86Calculator",              hl.dsp.exec_cmd(launchPrefix .. CALCULATOR))
 hl.bind("CONTROL + SHIFT + Escape",    hl.dsp.exec_cmd(launchPrefix .. TERMINAL .. " -e btop"))
 
--- GLSL Screen Shaders Post-Processing
-local shaderScript = os.getenv("HOME") .. "/.config/hypr/scripts/shader-manager.sh"
-hl.bind(mainMod .. " + ALT + S",        hl.dsp.exec_cmd(shaderScript .. " menu"))
-hl.bind(mainMod .. " + ALT + N",        hl.dsp.exec_cmd(shaderScript .. " toggle-night"))
-hl.bind(mainMod .. " + ALT + V",        hl.dsp.exec_cmd(shaderScript .. " toggle-vibrance"))
+-- GLSL Screen Shaders Post-Processing (direct native Rust engine, zero bash wrapper)
+hl.bind(mainMod .. " + ALT + S",        hl.dsp.exec_cmd(scriptsDir .. "/soberano-theme-rs shader menu"))
+hl.bind(mainMod .. " + ALT + N",        hl.dsp.exec_cmd(scriptsDir .. "/soberano-theme-rs shader toggle-night"))
+hl.bind(mainMod .. " + ALT + V",        hl.dsp.exec_cmd(scriptsDir .. "/soberano-theme-rs shader toggle-vibrance"))
 
 -- Session & Lock (soberano-lock-rs toca o som DSP do próprio tema de bloqueio; fallback mantém soberano-sound.sh)
 local lockCmd = "([ -x " .. scriptsDir .. "/soberano-lock-rs ] && (pidof soberano-lock-rs || " .. scriptsDir .. "/soberano-lock-rs)) || (" .. scriptsDir .. "/soberano-sound.sh lock; command -v hyprlock >/dev/null && (pidof hyprlock || hyprlock)) || loginctl lock-session"
@@ -196,14 +195,14 @@ hl.bind(mainMod .. " + SHIFT + Print", hl.dsp.exec_cmd(scriptsDir .. "/soberano-
 -- 60% Keyboard friendly shortcuts (No Print key required)
 hl.bind(mainMod .. " + SHIFT + S",   hl.dsp.exec_cmd(scriptsDir .. "/soberano-shot-rs --area"))
 
--- Wallpaper + Matugen Dynamic Material You
-hl.bind(mainMod .. " + W",           hl.dsp.exec_cmd(scriptsDir .. "/WallpaperSelect.sh"))
+-- Wallpaper + Matugen Dynamic Material You (direct native Rust binaries)
+hl.bind(mainMod .. " + W",           hl.dsp.exec_cmd(scriptsDir .. "/wallpaper-picker-rs"))
 hl.bind(mainMod .. " + SHIFT + W",   hl.dsp.exec_cmd(scriptsDir .. "/soberano-livewallpaper.sh"))
 hl.bind(mainMod .. " + CONTROL + W", hl.dsp.exec_cmd(scriptsDir .. "/soberano-livewallpaper.sh"))
-hl.bind(mainMod .. " + ALT + W",     hl.dsp.exec_cmd(scriptsDir .. "/WallpaperSelect.sh --random"))
-hl.bind(mainMod .. " + ALT + B",     hl.dsp.exec_cmd(scriptsDir .. "/MatugenSchemeSelect.sh"))
-hl.bind(mainMod .. " + CONTROL + B", hl.dsp.exec_cmd(scriptsDir .. "/soberano-theme.sh"))
-hl.bind(mainMod .. " + ALT + A",     hl.dsp.exec_cmd(scriptsDir .. "/HyprAnimationsSelector.sh"))
+hl.bind(mainMod .. " + ALT + W",     hl.dsp.exec_cmd(scriptsDir .. "/wallpaper-picker-rs --random"))
+hl.bind(mainMod .. " + ALT + B",     hl.dsp.exec_cmd(scriptsDir .. "/soberano-theme-rs scheme"))
+hl.bind(mainMod .. " + CONTROL + B", hl.dsp.exec_cmd(scriptsDir .. "/soberano-theme-rs"))
+hl.bind(mainMod .. " + ALT + A",     hl.dsp.exec_cmd(scriptsDir .. "/soberano-theme-rs animations"))
 
 -- Display & Monitor Manager (Resolution & Refresh Rate - Native Rust GTK4)
 hl.bind(mainMod .. " + M",           hl.dsp.exec_cmd(scriptsDir .. "/display-picker-rs"))
@@ -228,12 +227,12 @@ hl.bind(mainMod .. " + ALT + R",     hl.dsp.exec_cmd(scriptsDir .. "/soberano-ba
 -- Workspace Overview (nativo, GTK4)
 hl.bind(mainMod .. " + A",           hl.dsp.exec_cmd(scriptsDir .. "/soberano-overview.sh"))
 
--- Keybindings Visual HUD
-hl.bind(mainMod .. " + SHIFT + K",   hl.dsp.exec_cmd(scriptsDir .. "/KeyBinds.sh"))
-hl.bind(mainMod .. " + K",           hl.dsp.exec_cmd(scriptsDir .. "/KeyBinds.sh"))
-hl.bind(mainMod .. " + H",           hl.dsp.exec_cmd(scriptsDir .. "/KeyBinds.sh"))
-hl.bind(mainMod .. " + question",    hl.dsp.exec_cmd(scriptsDir .. "/KeyBinds.sh"))
-hl.bind(mainMod .. " + SHIFT + slash", hl.dsp.exec_cmd(scriptsDir .. "/KeyBinds.sh"))
+-- Keybindings Visual HUD (direct native Rust binary)
+hl.bind(mainMod .. " + SHIFT + K",   hl.dsp.exec_cmd(scriptsDir .. "/soberano-keybinds-rs"))
+hl.bind(mainMod .. " + K",           hl.dsp.exec_cmd(scriptsDir .. "/soberano-keybinds-rs"))
+hl.bind(mainMod .. " + H",           hl.dsp.exec_cmd(scriptsDir .. "/soberano-keybinds-rs"))
+hl.bind(mainMod .. " + question",    hl.dsp.exec_cmd(scriptsDir .. "/soberano-keybinds-rs"))
+hl.bind(mainMod .. " + SHIFT + slash", hl.dsp.exec_cmd(scriptsDir .. "/soberano-keybinds-rs"))
 
 -------------------------------
 ---- WORKSPACES & MONITORS ----

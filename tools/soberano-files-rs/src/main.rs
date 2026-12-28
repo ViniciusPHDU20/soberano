@@ -66,6 +66,7 @@ fn run_probe() {
 }
 
 fn main() {
+    soberano_theme_style::init_fast_gtk_env_preserving_glx();
     let args: Vec<String> = env::args().skip(1).collect();
     let mut paths = Vec::new();
     let mut select_path = None;

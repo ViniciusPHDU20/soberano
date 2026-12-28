@@ -4180,6 +4180,7 @@ fn main() -> glib::ExitCode {
         OPEN_WORKSHOP_TAB.store(true, Ordering::Relaxed);
     }
 
+    soberano_theme_style::init_fast_gtk_env();
     let app = Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run_with_args(&["wallpaper-picker-rs"])

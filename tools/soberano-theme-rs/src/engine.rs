@@ -671,6 +671,10 @@ pub fn handle_shader_command(action: &str, dotfiles: &Path) -> Result<(), String
 }
 
 pub fn apply_shader(shader_name: &str, dotfiles: &Path) -> Result<(), String> {
+    apply_shader_inner(shader_name, dotfiles, true)
+}
+
+fn apply_shader_inner(shader_name: &str, dotfiles: &Path, live_eval: bool) -> Result<(), String> {
     let hypr_cfg = home_dir().join(".config/hypr");
     let state_file = hypr_cfg.join(".current_shader");
     let last_file = hypr_cfg.join(".last_shader");
@@ -684,7 +688,7 @@ pub fn apply_shader(shader_name: &str, dotfiles: &Path) -> Result<(), String> {
             }
         }
         let _ = fs::remove_file(cache_dir().join("soberano_active_shader.frag"));
-        if has_hyprland() {
+        if live_eval && has_hyprland() {
             run_quiet("hyprctl", &["eval", r#"hl.config({ decoration = { screen_shader = "" } })"#]);
         }
         let _ = write_file_ensuring_dir(&state_file, "off\n");
@@ -695,7 +699,7 @@ pub fn apply_shader(shader_name: &str, dotfiles: &Path) -> Result<(), String> {
         let cur = fs::read_to_string(&state_file).unwrap_or_default();
         let cur = cur.trim();
         if !cur.is_empty() && cur != "off" {
-            return apply_shader(cur, dotfiles);
+            return apply_shader_inner(cur, dotfiles, live_eval);
         }
         return Ok(());
     }
@@ -732,7 +736,7 @@ pub fn apply_shader(shader_name: &str, dotfiles: &Path) -> Result<(), String> {
         let _ = fs::remove_file(&rendered_dst);
     }
 
-    if has_hyprland() {
+    if live_eval && has_hyprland() {
         let eval_lua = format!(
             r#"hl.config({{ decoration = {{ screen_shader = "{}" }} }})"#,
             effective_path.display()
@@ -767,7 +771,7 @@ fn resolve_gtk_theme_name(is_light: bool) -> &'static str {
     }
 }
 
-fn ensure_gtk_palette(is_light: bool) {
+fn ensure_gtk_palette_files(is_light: bool) -> (&'static str, &'static str) {
     let gtk_theme = resolve_gtk_theme_name(is_light);
     let prefer_dark_val = if is_light { "0" } else { "1" };
     let color_scheme_val = if is_light { "prefer-light" } else { "prefer-dark" };
@@ -810,35 +814,16 @@ fn ensure_gtk_palette(is_light: bool) {
             "=",
             Some("[Settings]"),
         );
-        let _ = write_file_ensuring_dir(&ini_path, &next_ini);
+        if next_ini != cur_ini || !ini_path.is_file() {
+            let _ = write_file_ensuring_dir(&ini_path, &next_ini);
+        }
     }
-
-    run_quiet(
-        "gsettings",
-        &["set", "org.gnome.desktop.interface", "color-scheme", color_scheme_val],
-    );
-    run_quiet(
-        "gsettings",
-        &["set", "org.gnome.desktop.interface", "gtk-theme", gtk_theme],
-    );
+    (gtk_theme, color_scheme_val)
 }
 
-/// Forces running GTK3 windows (such as already-open Nemo instances) to re-parse
-/// the newly generated `colors.css` and `soberano-theme.css` right after Matugen completes.
-fn refresh_open_gtk_windows(is_light: bool) {
-    ensure_gtk_palette(is_light);
-    if !has_wayland() {
-        return;
-    }
-    let target = resolve_gtk_theme_name(is_light);
-    let bounce = if is_light { "Adwaita" } else { "Adwaita-dark" };
-    if target != bounce {
-        run_quiet("gsettings", &["set", "org.gnome.desktop.interface", "gtk-theme", bounce]);
-        run_quiet("gsettings", &["set", "org.gnome.desktop.interface", "gtk-theme", target]);
-    }
-}
-
-fn apply_icon_theme(requested: &str, dotfiles: &Path, is_light: bool) {
+/// Applies GTK/icon/Qt settings files without blocking on dconf/gsettings,
+/// returning the resolved icon theme name so gsettings can run once in parallel.
+fn apply_icon_theme_files(requested: &str, dotfiles: &Path, is_light: bool) -> String {
     let mut theme = requested.to_string();
     let exists = |name: &str| {
         Path::new("/usr/share/icons").join(name).is_dir()
@@ -858,40 +843,117 @@ fn apply_icon_theme(requested: &str, dotfiles: &Path, is_light: bool) {
         }
     }
 
-    ensure_gtk_palette(is_light);
+    ensure_gtk_palette_files(is_light);
 
     for gtk_dir in [".config/gtk-3.0/settings.ini", ".config/gtk-4.0/settings.ini"] {
         let p = home_dir().join(gtk_dir);
         let cur = fs::read_to_string(&p).unwrap_or_default();
         let next = upsert_ini_key(&cur, "gtk-icon-theme-name", &theme, "=", Some("[Settings]"));
-        let _ = write_file_ensuring_dir(&p, &next);
+        if next != cur || !p.is_file() {
+            let _ = write_file_ensuring_dir(&p, &next);
+        }
     }
-
-    run_quiet("gsettings", &["set", "org.gnome.desktop.interface", "icon-theme", &theme]);
 
     let fuzzel_cfg = dotfiles.join("config/fuzzel/fuzzel.ini");
     if let Ok(cur) = fs::read_to_string(&fuzzel_cfg) {
         let next = upsert_ini_key(&cur, "icon-theme", &theme, "=", None);
-        let _ = fs::write(&fuzzel_cfg, next);
+        if next != cur {
+            let _ = fs::write(&fuzzel_cfg, next);
+        }
     }
 
     for qt_rel in [".config/qt5ct/qt5ct.conf", ".config/qt6ct/qt6ct.conf"] {
         let p = home_dir().join(qt_rel);
         if let Ok(cur) = fs::read_to_string(&p) {
             let next = upsert_ini_key(&cur, "icon_theme", &theme, "=", None);
-            let _ = fs::write(&p, next);
+            if next != cur {
+                let _ = fs::write(&p, next);
+            }
         }
     }
+    theme
+}
+
+/// Applies all dconf/gsettings interface keys once (plus the GTK3 theme bounce
+/// so already-open GTK3 windows re-parse fresh Matugen `colors.css`).
+fn sync_gsettings_bundle(icon_theme: &str, is_light: bool) {
+    let target = resolve_gtk_theme_name(is_light);
+    let color_scheme_val = if is_light { "prefer-light" } else { "prefer-dark" };
+    run_quiet(
+        "gsettings",
+        &["set", "org.gnome.desktop.interface", "color-scheme", color_scheme_val],
+    );
+    run_quiet(
+        "gsettings",
+        &["set", "org.gnome.desktop.interface", "icon-theme", icon_theme],
+    );
+    if has_wayland() {
+        let bounce = if is_light { "Adwaita" } else { "Adwaita-dark" };
+        if target != bounce {
+            run_quiet("gsettings", &["set", "org.gnome.desktop.interface", "gtk-theme", bounce]);
+        }
+    }
+    run_quiet(
+        "gsettings",
+        &["set", "org.gnome.desktop.interface", "gtk-theme", target],
+    );
 }
 
 // ============================================================================
 // Wayle Bar Preset Engine (replaces 1,880-line WayleBarPresetSelect.sh + Python)
 // ============================================================================
 
+fn query_hud_unit_states(units: &[&str]) -> Vec<(String, bool, bool)> {
+    let mut args = vec!["--user", "show", "--property=Id,ActiveState,LoadState"];
+    args.extend_from_slice(units);
+    let Ok(out) = Command::new("systemctl")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut res = Vec::new();
+    for block in text.split("\n\n") {
+        let mut id = String::new();
+        let mut active = String::new();
+        let mut load = String::new();
+        for line in block.lines() {
+            if let Some(v) = line.strip_prefix("Id=") {
+                id = v.trim().to_string();
+            } else if let Some(v) = line.strip_prefix("ActiveState=") {
+                active = v.trim().to_string();
+            } else if let Some(v) = line.strip_prefix("LoadState=") {
+                load = v.trim().to_string();
+            }
+        }
+        if !id.is_empty() {
+            let is_active = !matches!(active.as_str(), "inactive" | "failed" | "");
+            let is_loaded = load != "not-found" && !load.is_empty();
+            let is_failed = active == "failed";
+            res.push((id, is_active || is_loaded, is_failed));
+        }
+    }
+    res
+}
+
 fn stop_hud_companions() {
     let units = ["soberano-cockpit-bar", "soberano-draft-ruler", "soberano-theme-hud"];
-    // Stop each unit individually: systemd aborts a batch stop if any listed unit is not loaded.
-    for u in units {
+    let states = query_hud_unit_states(&units);
+    let active_units: Vec<String> = states
+        .iter()
+        .filter(|(_, loaded_or_active, _)| *loaded_or_active)
+        .map(|(id, _, _)| id.clone())
+        .collect();
+    let failed_units: Vec<String> = states
+        .iter()
+        .filter(|(_, _, failed)| *failed)
+        .map(|(id, _, _)| id.clone())
+        .collect();
+
+    for u in &active_units {
         run_quiet("systemctl", &["--user", "stop", u]);
     }
 
@@ -915,34 +977,19 @@ fn stop_hud_companions() {
         }
     }
 
-    // Wait briefly (up to 400 ms) for transient systemd units to unload cleanly
-    for _ in 0..20 {
-        let mut busy = false;
-        for u in units {
-            let active = Command::new("systemctl")
-                .args(["--user", "show", "-p", "ActiveState", "--value", u])
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .unwrap_or_else(|| "inactive".into());
-            let loaded = Command::new("systemctl")
-                .args(["--user", "show", "-p", "LoadState", "--value", u])
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .unwrap_or_else(|| "not-found".into());
-            if (active != "inactive" && active != "failed") || loaded != "not-found" {
-                busy = true;
+    // Only poll if at least one transient unit was actually loaded/active
+    if !active_units.is_empty() {
+        let refs: Vec<&str> = active_units.iter().map(String::as_str).collect();
+        for _ in 0..20 {
+            let cur = query_hud_unit_states(&refs);
+            if cur.iter().all(|(_, busy, _)| !*busy) {
                 break;
             }
+            thread::sleep(Duration::from_millis(15));
         }
-        if !busy {
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
     }
 
-    for u in units {
+    for u in failed_units.iter().chain(active_units.iter()) {
         run_quiet("systemctl", &["--user", "reset-failed", u]);
     }
 }
@@ -1074,7 +1121,7 @@ pub fn restore_hud_companion(dotfiles: &Path) -> Result<(), String> {
 }
 
 pub fn apply_preset(preset: &PresetSpec, notify: bool) -> Result<(), String> {
-    apply_preset_inner(preset, notify, true, true)
+    apply_preset_inner(preset, notify, true, true, true)
 }
 
 fn apply_preset_inner(
@@ -1082,6 +1129,7 @@ fn apply_preset_inner(
     notify: bool,
     manage_hud: bool,
     reload_bar: bool,
+    live_eval: bool,
 ) -> Result<(), String> {
     let dotfiles = dotfiles_dir();
     let wayle_cfg = dotfiles.join("config/wayle/config.toml");
@@ -1178,7 +1226,7 @@ fn apply_preset_inner(
     );
     write_file_ensuring_dir(&dotfiles.join("config/hypr/config/gaps_dynamic.lua"), &gaps_lua)?;
 
-    if has_hyprland() {
+    if live_eval && has_hyprland() {
         let eval_str = format!(
             "hl.config({{ general = {{ gaps_in = {}, gaps_out = {}, border_size = {} }}, decoration = {{ rounding = {}, inactive_opacity = {}, blur = {{ enabled = {}, size = {}, passes = {}, xray = {} }} }} }})",
             h.gaps_in,
@@ -1504,16 +1552,7 @@ pub fn apply_theme_variant(theme: &ThemeSpec, variant: Option<bool>) -> Result<(
                 .spawn();
         }
     }
-    apply_icon_theme(&effective_icon, &dotfiles, effective_light);
-
-    let cursor_bin = dotfiles.join("scripts/soberano-cursors-gen-rs");
-    if cursor_bin.is_file() {
-        let id_str = theme.id.to_string();
-        run_quiet(
-            &cursor_bin.to_string_lossy(),
-            &["--theme", &id_str, "--apply", "--quiet"],
-        );
-    }
+    let resolved_icon = apply_icon_theme_files(&effective_icon, &dotfiles, effective_light);
 
     // 1. Sync Matugen scheme/contrast + Dashboard SVG emblem in Wayle config.toml
     let wayle_cfg = dotfiles.join("config/wayle/config.toml");
@@ -1534,11 +1573,11 @@ pub fn apply_theme_variant(theme: &ThemeSpec, variant: Option<bool>) -> Result<(
     }
     sync_wayle_icons(&dotfiles, theme.dash_icon);
 
-    // 2. Apply Bar Preset + Hyprland gaps/blur + SCSS (HUD & bar reload happen once after Matugen!)
+    // 2. Apply Bar Preset + Hyprland gaps/blur + SCSS (skip redundant hyprctl eval: full reload runs once below)
     let preset = resolve_preset(&theme.wayle_preset.to_string())
         .or_else(|| PRESETS.get(1))
         .ok_or_else(|| format!("Preset {} não encontrado", theme.wayle_preset))?;
-    apply_preset_inner(preset, false, false, false)?;
+    apply_preset_inner(preset, false, false, false, false)?;
 
     // 3. Sync Hyprland animation curve profile
     let anim_src = dotfiles
@@ -1557,7 +1596,19 @@ pub fn apply_theme_variant(theme: &ThemeSpec, variant: Option<bool>) -> Result<(
         let _ = fs::write(&kitty_cfg, next);
     }
 
-    // 5. Apply wallpaper + Matugen color extraction (dark or light variant wallpaper)
+    // 5. Parallel Stage 1: run HUD teardown & cursor pack concurrently with wallpaper + Matugen
+    let stop_hud_handle = thread::spawn(stop_hud_companions);
+    let cursor_bin = dotfiles.join("scripts/soberano-cursors-gen-rs");
+    let theme_id_str = theme.id.to_string();
+    let cursor_handle = thread::spawn(move || {
+        if cursor_bin.is_file() {
+            run_quiet(
+                &cursor_bin.to_string_lossy(),
+                &["--theme", &theme_id_str, "--apply", "--quiet"],
+            );
+        }
+    });
+
     let wp_path = official_wallpaper_path(&dotfiles, theme, dark);
     let wp_bin = dotfiles.join("scripts/wallpaper-picker-rs");
     let wp_script = dotfiles.join("scripts/WallpaperSelect.sh");
@@ -1579,23 +1630,34 @@ pub fn apply_theme_variant(theme: &ThemeSpec, variant: Option<bool>) -> Result<(
                 .status();
         }
     }
+    let _ = stop_hud_handle.join();
+    let _ = cursor_handle.join();
 
-    // 6. Start target HUD companion once with fresh Matugen palette already written + reload bar if wallpaper absent
-    stop_hud_companions();
-    start_hud_companion(preset.hud_companion, &dotfiles);
-    if !wp_path.is_file() {
-        let bar_bin = dotfiles.join("scripts/soberano-bar-rs");
-        if bar_bin.is_file() {
-            run_quiet(&bar_bin.to_string_lossy(), &["reload"]);
-        }
-    }
-
-    // 7. Refresh open GTK3/GTK4 file manager windows + apply adaptive GLSL shader
-    refresh_open_gtk_windows(effective_light);
-    let _ = apply_shader(theme.shader, &dotfiles);
-
-    // 8. Reload Hyprland + Kitty + sync system greeter cache if writable
+    // 6. Write adaptive GLSL shader + clear external launcher defaults (loaded atomically by hyprctl reload)
+    let _ = apply_shader_inner(theme.shader, &dotfiles, false);
     soberano_theme_style::write_external_launcher_defaults(None, None);
+
+    // 7. Parallel Stage 2: launch fresh HUD + sync greeter/gsettings concurrently with single hyprctl reload
+    let hud_companion = preset.hud_companion;
+    let hud_dotfiles = dotfiles.clone();
+    let need_bar_reload = !wp_path.is_file();
+    let hud_handle = thread::spawn(move || {
+        start_hud_companion(hud_companion, &hud_dotfiles);
+        if need_bar_reload {
+            let bar_bin = hud_dotfiles.join("scripts/soberano-bar-rs");
+            if bar_bin.is_file() {
+                run_quiet(&bar_bin.to_string_lossy(), &["reload"]);
+            }
+        }
+    });
+    let greeter_cache = cache.clone();
+    let greeter_wp = wp_path.clone();
+    let gset_icon = resolved_icon.clone();
+    let aux_handle = thread::spawn(move || {
+        sync_gsettings_bundle(&gset_icon, effective_light);
+        sync_greeter_cache(&greeter_cache, Some(&greeter_wp));
+    });
+
     if has_hyprland() {
         run_quiet("hyprctl", &["reload"]);
     }
@@ -1605,7 +1667,9 @@ pub fn apply_theme_variant(theme: &ThemeSpec, variant: Option<bool>) -> Result<(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
-    sync_greeter_cache(&cache, Some(&wp_path));
+
+    let _ = hud_handle.join();
+    let _ = aux_handle.join();
 
     // 9. Notification & summary line (detached so UI returns immediately)
     let anim_short = theme
@@ -1749,18 +1813,7 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
                 .spawn();
         }
     }
-    apply_icon_theme(ext.icon_theme_for(dark), &dotfiles, effective_light);
-
-    let cursor_bin = dotfiles.join("scripts/soberano-cursors-gen-rs");
-    if cursor_bin.is_file() {
-        let bin_s = cursor_bin.to_string_lossy().to_string();
-        let custom_ok = !ext.cursor_theme.is_empty()
-            && run_quiet(&bin_s, &["--theme", &ext.cursor_theme, "--apply", "--quiet"]);
-        if !custom_ok {
-            let id_str = ext.base_theme_id.to_string();
-            run_quiet(&bin_s, &["--theme", &id_str, "--apply", "--quiet"]);
-        }
-    }
+    let resolved_icon = apply_icon_theme_files(ext.icon_theme_for(dark), &dotfiles, effective_light);
 
     // 1. Sync Matugen scheme/contrast + Dashboard SVG emblem (supports bundled .svg in Store archive!)
     let effective_dash_icon = if ext.dash_icon.ends_with(".svg") {
@@ -1789,11 +1842,11 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
         let _ = fs::write(&wayle_cfg, next);
     }
 
-    // 2. Apply base preset config/SCSS (defer HUD & bar reload until after external overrides + Matugen!)
+    // 2. Apply base preset config/SCSS (skip redundant hyprctl eval: single reload runs below)
     let preset = resolve_preset(&ext.base_preset.to_string())
         .or_else(|| PRESETS.get(1))
         .ok_or_else(|| format!("Preset base {} não encontrado", ext.base_preset))?;
-    apply_preset_inner(preset, false, false, false)?;
+    apply_preset_inner(preset, false, false, false, false)?;
 
     if ext.wayle_location.is_some()
         || ext.wayle_layout.is_some()
@@ -1903,13 +1956,6 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
             if h.blur_xray { "true" } else { "false" },
         );
         let _ = write_file_ensuring_dir(&dotfiles.join("config/hypr/config/gaps_dynamic.lua"), &gaps_lua);
-        if has_hyprland() {
-            let eval_str = format!(
-                "hl.config({{ general = {{ gaps_in = {gaps_in}, gaps_out = {gaps_out}, border_size = {border_size} }}, decoration = {{ rounding = {rounding}, blur = {{ enabled = {} }} }} }})",
-                if blur_enabled { "true" } else { "false" },
-            );
-            run_quiet("hyprctl", &["eval", &eval_str]);
-        }
     }
 
     // 3. Animation profile (declarative [animation] table OR built-in profile) + Kitty opacity
@@ -1953,7 +1999,22 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
         let _ = fs::write(&kitty_cfg, next);
     }
 
-    // 4. Wallpaper + Matugen color extraction (light or dark variant wallpaper)
+    // 4. Parallel Stage 1: run HUD teardown & cursor pack concurrently with wallpaper + Matugen
+    let stop_hud_handle = thread::spawn(stop_hud_companions);
+    let cursor_bin = dotfiles.join("scripts/soberano-cursors-gen-rs");
+    let ext_cursor = ext.cursor_theme.clone();
+    let ext_base_id_str = ext.base_theme_id.to_string();
+    let cursor_handle = thread::spawn(move || {
+        if cursor_bin.is_file() {
+            let bin_s = cursor_bin.to_string_lossy().to_string();
+            let custom_ok = !ext_cursor.is_empty()
+                && run_quiet(&bin_s, &["--theme", &ext_cursor, "--apply", "--quiet"]);
+            if !custom_ok {
+                run_quiet(&bin_s, &["--theme", &ext_base_id_str, "--apply", "--quiet"]);
+            }
+        }
+    });
+
     let wp_path = ext.wallpaper_path_for(dark);
     let wp_bin = dotfiles.join("scripts/wallpaper-picker-rs");
     let wp_script = dotfiles.join("scripts/WallpaperSelect.sh");
@@ -1975,40 +2036,52 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
                 .status();
         }
     }
+    let _ = stop_hud_handle.join();
+    let _ = cursor_handle.join();
 
-    // 5. Launch the single target HUD companion AFTER Matugen wrote fresh colors.css
-    stop_hud_companions();
-    if let Some(ref hud_req) = ext.hud_mode {
-        start_hud_by_slug(hud_req, &dotfiles);
-    } else {
-        start_hud_companion(preset.hud_companion, &dotfiles);
-    }
-    if !wp_path.is_file() {
-        let bar_bin = dotfiles.join("scripts/soberano-bar-rs");
-        if bar_bin.is_file() {
-            run_quiet(&bar_bin.to_string_lossy(), &["reload"]);
-        }
-    }
-
-    // 6. Refresh open GTK3/GTK4 file manager windows + adaptive GLSL screen shader
-    refresh_open_gtk_windows(effective_light);
+    // 5. Write adaptive GLSL shader + external launcher defaults (loaded atomically by hyprctl reload)
     let shader_name = ext.shader_for(dark);
     if shader_name.ends_with(".glsl") {
         let sh_abs = ext.dir.join(shader_name);
         if sh_abs.is_file() {
-            let _ = apply_shader(&sh_abs.to_string_lossy(), &dotfiles);
+            let _ = apply_shader_inner(&sh_abs.to_string_lossy(), &dotfiles, false);
         } else {
-            let _ = apply_shader("off", &dotfiles);
+            let _ = apply_shader_inner("off", &dotfiles, false);
         }
     } else {
-        let _ = apply_shader(shader_name, &dotfiles);
+        let _ = apply_shader_inner(shader_name, &dotfiles, false);
     }
-
-    // 7. Reload Hyprland + Kitty + sync system greeter cache if writable
     soberano_theme_style::write_external_launcher_defaults(
         ext.launcher_layout.as_deref(),
         ext.launcher_material.as_deref(),
     );
+
+    // 6. Parallel Stage 2: launch fresh HUD + sync greeter/gsettings concurrently with single hyprctl reload
+    let ext_hud = ext.hud_mode.clone();
+    let hud_companion = preset.hud_companion;
+    let hud_dotfiles = dotfiles.clone();
+    let need_bar_reload = !wp_path.is_file();
+    let hud_handle = thread::spawn(move || {
+        if let Some(ref hud_req) = ext_hud {
+            start_hud_by_slug(hud_req, &hud_dotfiles);
+        } else {
+            start_hud_companion(hud_companion, &hud_dotfiles);
+        }
+        if need_bar_reload {
+            let bar_bin = hud_dotfiles.join("scripts/soberano-bar-rs");
+            if bar_bin.is_file() {
+                run_quiet(&bar_bin.to_string_lossy(), &["reload"]);
+            }
+        }
+    });
+    let greeter_cache = cache.clone();
+    let greeter_wp = wp_path.clone();
+    let gset_icon = resolved_icon.clone();
+    let aux_handle = thread::spawn(move || {
+        sync_gsettings_bundle(&gset_icon, effective_light);
+        sync_greeter_cache(&greeter_cache, Some(&greeter_wp));
+    });
+
     if has_hyprland() {
         run_quiet("hyprctl", &["reload"]);
     }
@@ -2018,7 +2091,9 @@ pub fn apply_external_theme(ext: &ExternalTheme, variant: Option<bool>) -> Resul
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
-    sync_greeter_cache(&cache, Some(&wp_path));
+
+    let _ = hud_handle.join();
+    let _ = aux_handle.join();
 
     let title = format!("󰏘 {} (Loja)", ext.name);
     let body = format!(

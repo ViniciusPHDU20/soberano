@@ -2506,11 +2506,50 @@ fn systemd_unit_needs_cleanup(unit: &str) -> bool {
     !matches!(trimmed, "inactive" | "")
 }
 
+fn batch_units_need_cleanup(units: &[&str]) -> Vec<bool> {
+    let mut args = vec!["--user", "show", "--property=ActiveState", "--value"];
+    args.extend_from_slice(units);
+    let Ok(out) = Command::new("systemctl")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return vec![false; units.len()];
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let states: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    units
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            states
+                .get(i)
+                .map(|s| !matches!(*s, "inactive" | ""))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
 fn stop_live_units_and_procs() {
     // During a rotation tick this process belongs to the rotator unit; leave
     // the worker alive so it can continue ticking after the wallpaper swap.
     let rotation_tick = env::var("SOBERANO_ROTATION_TICK").ok().as_deref() == Some("1");
-    if !rotation_tick {
+    let query_units = [
+        "soberano-wallpaper-watcher",
+        "soberano-livewallpaper",
+        "soberano-wallpaper-rotator",
+    ];
+    let unit_busy = batch_units_need_cleanup(&query_units);
+    let watcher_unit = unit_busy.first().copied().unwrap_or(false);
+    let live_unit = unit_busy.get(1).copied().unwrap_or(false);
+    let rotator_unit = unit_busy.get(2).copied().unwrap_or(false);
+
+    if !rotation_tick && rotator_unit {
         stop_playlist_rotator_unit();
     }
 
@@ -2518,7 +2557,6 @@ fn stop_live_units_and_procs() {
         argv0_basename(argv).starts_with("soberano-wallpaper-watcher")
     })
     .is_empty();
-    let watcher_unit = systemd_unit_needs_cleanup("soberano-wallpaper-watcher");
     if watcher_alive {
         kill_watcher_procs();
     }
@@ -2532,7 +2570,6 @@ fn stop_live_units_and_procs() {
 
     let lwe_alive = is_proc_running_by_name("linux-wallpaperengine");
     let mpv_alive = is_proc_running_by_name("mpvpaper");
-    let live_unit = systemd_unit_needs_cleanup("soberano-livewallpaper");
 
     if lwe_alive || mpv_alive {
         // The supervisor freezes engines with SIGSTOP for pause rules; thaw before
@@ -2603,16 +2640,19 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
     let _ = fs::remove_file(&live_state);
     kill_procs_by_name("matugen", SIGTERM);
 
-    // Re-enable Wayle static wallpaper backend and ensure awww-daemon service is active
+    // Re-enable Wayle static wallpaper backend and ensure awww-daemon is active
+    // without spawning systemctl on the 99% warm path where awww-daemon is already alive.
     let engine_re_enabled = update_wayle_engine_enabled(&dotfiles, true);
-    run_quiet("systemctl", &["--user", "start", "awww-daemon.service"]);
-    if !is_proc_running_by_name("awww-daemon") && command_exists("awww-daemon") {
-        let _ = Command::new("awww-daemon")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        thread::sleep(Duration::from_millis(200));
+    if !is_proc_running_by_name("awww-daemon") {
+        run_quiet("systemctl", &["--user", "start", "awww-daemon.service"]);
+        if !is_proc_running_by_name("awww-daemon") && command_exists("awww-daemon") {
+            let _ = Command::new("awww-daemon")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            thread::sleep(Duration::from_millis(120));
+        }
     }
     if engine_re_enabled
         && run_quiet("systemctl", &["--user", "is-active", "--quiet", "wayle.service"])
@@ -2623,18 +2663,22 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
     // Persist path in Wayle config.toml
     update_wayle_config_wallpaper(&dotfiles, img);
 
-    // Apply smooth 144 FPS wallpaper transition via awww (zero blocking wayle D-Bus calls)
-    run_quiet(
-        "awww",
-        &[
-            "img",
-            &img_str,
-            "--transition-type",
-            "grow",
-            "--transition-fps",
-            "144",
-        ],
-    );
+    // Run smooth 144 FPS wallpaper transition via awww CONCURRENTLY with Matugen
+    // palette extraction so visual transition starts immediately with zero serial wait.
+    let awww_img = img_str.clone();
+    let awww_handle = thread::spawn(move || {
+        run_quiet(
+            "awww",
+            &[
+                "img",
+                &awww_img,
+                "--transition-type",
+                "grow",
+                "--transition-fps",
+                "144",
+            ],
+        );
+    });
 
     // Synchronous Matugen color extraction
     let scheme = fs::read_to_string(&scheme_file)
@@ -2710,19 +2754,23 @@ pub fn apply_static_wallpaper(img: &Path) -> Result<(), String> {
         run_quiet(&bar_bin.to_string_lossy(), &["reload"]);
     }
 
-    // Re-tint active themed GLSL screen shader to newly extracted Matugen palette
-    refresh_adaptive_shader(&dotfiles);
+    let _ = awww_handle.join();
 
-    let base = img
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("wallpaper");
-    notify(
-        "low",
-        "Soberano",
-        "󰸉 Wallpaper & Matugen",
-        &format!("{base} ({scheme})"),
-    );
+    // When invoked as part of a full soberano-theme-rs bundle apply, the caller
+    // writes the exact theme shader and emits the unified theme notification itself.
+    if !bundle_apply {
+        refresh_adaptive_shader(&dotfiles);
+        let base = img
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("wallpaper");
+        notify(
+            "low",
+            "Soberano",
+            "󰸉 Wallpaper & Matugen",
+            &format!("{base} ({scheme})"),
+        );
+    }
     Ok(())
 }
 

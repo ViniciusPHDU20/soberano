@@ -178,13 +178,29 @@ pub fn unmount_drive(mount: &gio::Mount, on_done: impl FnOnce(Result<(), String>
     }
 }
 
+fn clean_launch_context() -> gio::AppLaunchContext {
+    let ctx = gio::AppLaunchContext::new();
+    for var in ["GSK_RENDERER", "GDK_DISABLE", "GTK_A11Y", "RAYON_NUM_THREADS"] {
+        ctx.unsetenv(var);
+    }
+    ctx
+}
+
+fn clean_command_env(cmd: &mut Command) {
+    for var in ["GSK_RENDERER", "GDK_DISABLE", "GTK_A11Y", "RAYON_NUM_THREADS"] {
+        cmd.env_remove(var);
+    }
+}
+
 pub fn open_with_default(path: &Path) -> Result<(), String> {
     let uri = gio::File::for_path(path).uri();
-    if gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE).is_ok() {
+    let ctx = clean_launch_context();
+    if gio::AppInfo::launch_default_for_uri(&uri, Some(&ctx)).is_ok() {
         return Ok(());
     }
-    Command::new("xdg-open")
-        .arg(path)
+    let mut cmd = Command::new("xdg-open");
+    clean_command_env(&mut cmd);
+    cmd.arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -202,7 +218,8 @@ pub fn apps_for_path(path: &Path) -> Vec<gio::AppInfo> {
 
 pub fn open_with_app(path: &Path, app: &gio::AppInfo) -> Result<(), String> {
     let gfile = gio::File::for_path(path);
-    app.launch(&[gfile], gio::AppLaunchContext::NONE)
+    let ctx = clean_launch_context();
+    app.launch(&[gfile], Some(&ctx))
         .map_err(|e| format!("Falha ao iniciar {}: {e}", app.name()))
 }
 
@@ -227,6 +244,7 @@ pub fn detect_terminal(preferred: &str) -> String {
 pub fn open_terminal_in(dir: &Path, preferred: &str) -> Result<(), String> {
     let term = detect_terminal(preferred);
     let mut cmd = Command::new(&term);
+    clean_command_env(&mut cmd);
     match term.as_str() {
         "kitty" => {
             cmd.arg("--directory").arg(dir);

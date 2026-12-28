@@ -803,6 +803,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
 }
 
 fn main() -> glib::ExitCode {
+    soberano_theme_style::init_fast_gtk_env();
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!("soberano-hardware-menu-rs — Native GTK4 Hardware Popover for Soberano (Desktop Wayland em Rust)");
         println!("Usage: soberano-hardware-menu-rs [--help|--version]");

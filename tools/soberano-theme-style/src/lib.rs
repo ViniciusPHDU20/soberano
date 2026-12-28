@@ -44,6 +44,39 @@ pub const STEAM_SCALE_FILE: &str = "soberano_steam_scale.txt";
 pub const STEAM_OPACITY_FILE: &str = "soberano_steam_opacity.txt";
 pub const APP_THEMES_FILE: &str = "soberano_app_themes.toml";
 
+/// Configures GTK4/GDK4 for instant bare-metal cold-start latency on Wayland:
+/// skips GPU Vulkan/EGL/GL context creation, disables synchronous AT-SPI D-Bus
+/// handshakes, and caps librsvg Rayon worker pools to 2 threads. Hyprland still
+/// composites window animations, blur, and GLSL screen shaders on GPU at full
+/// refresh rate.
+pub fn init_fast_gtk_env() {
+    init_fast_gtk_env_inner(true);
+}
+
+/// Same as `init_fast_gtk_env`, but keeps `__GLX_VENDOR_LIBRARY_NAME` intact
+/// for tools that may spawn external OpenGL/Vulkan user apps or games.
+pub fn init_fast_gtk_env_preserving_glx() {
+    init_fast_gtk_env_inner(false);
+}
+
+fn init_fast_gtk_env_inner(clear_glx: bool) {
+    if env::var_os("GSK_RENDERER").is_none() {
+        env::set_var("GSK_RENDERER", "cairo");
+    }
+    if env::var_os("GDK_DISABLE").is_none() {
+        env::set_var("GDK_DISABLE", "vulkan,gl,dmabuf");
+    }
+    if env::var_os("GTK_A11Y").is_none() {
+        env::set_var("GTK_A11Y", "none");
+    }
+    if env::var_os("RAYON_NUM_THREADS").is_none() {
+        env::set_var("RAYON_NUM_THREADS", "2");
+    }
+    if clear_glx {
+        env::remove_var("__GLX_VENDOR_LIBRARY_NAME");
+    }
+}
+
 /// Returns `true` when the currently applied theme uses Matugen light mode.
 ///
 /// The cache marker written by `soberano-theme-rs` is authoritative; when it is

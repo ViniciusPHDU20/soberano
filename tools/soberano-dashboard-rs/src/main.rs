@@ -265,6 +265,19 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
 }
 
 fn main() -> glib::ExitCode {
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        std::env::set_var("GSK_RENDERER", "cairo");
+    }
+    if std::env::var_os("GDK_DISABLE").is_none() {
+        std::env::set_var("GDK_DISABLE", "vulkan,gl,dmabuf");
+    }
+    if std::env::var_os("GTK_A11Y").is_none() {
+        std::env::set_var("GTK_A11Y", "none");
+    }
+    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
+        std::env::set_var("RAYON_NUM_THREADS", "2");
+    }
+    std::env::remove_var("__GLX_VENDOR_LIBRARY_NAME");
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!("soberano-dashboard-rs — Adaptive GTK4 Dashboard Menu for Soberano (Desktop Wayland em Rust)");
         println!("Usage: soberano-dashboard-rs [--help|--version|--print-profile]");

@@ -710,6 +710,9 @@ pub fn launch_game(
             .clone()
             .unwrap_or_else(|| PathBuf::from("steam"));
         let mut cmd = Command::new(steam_bin);
+        for var in ["GSK_RENDERER", "GDK_DISABLE", "GTK_A11Y", "RAYON_NUM_THREADS"] {
+            cmd.env_remove(var);
+        }
         cmd.arg("-silent")
             .arg("-nofriendsui")
             .arg("-no-browser")
@@ -797,6 +800,9 @@ pub fn launch_game(
     }
 
     let mut cmd = Command::new(&argv[0]);
+    for var in ["GSK_RENDERER", "GDK_DISABLE", "GTK_A11Y", "RAYON_NUM_THREADS"] {
+        cmd.env_remove(var);
+    }
     cmd.args(&argv[1..])
         .current_dir(install_dir)
         .env("SteamAppId", game.app_id.to_string())

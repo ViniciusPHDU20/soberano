@@ -188,6 +188,7 @@ fn cmd_launch(app_id: u32) {
 }
 
 fn main() {
+    soberano_theme_style::init_fast_gtk_env_preserving_glx();
     let args: Vec<String> = env::args().skip(1).collect();
     let mut start_page = ui::StartPage::Library;
     let mut start_layout: Option<library::SteamLayoutMode> = None;

@@ -1078,6 +1078,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
 }
 
 fn main() -> glib::ExitCode {
+    soberano_theme_style::init_fast_gtk_env();
     if std::env::args().any(|a| a == "--help" || a == "-h") {
         println!("soberano-keybinds-rs — Native GTK4 Keybindings HUD for Soberano (Desktop Wayland em Rust)");
         println!("Usage: soberano-keybinds-rs [--help|--version]");

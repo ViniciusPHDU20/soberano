@@ -1386,6 +1386,7 @@ fn build_ui(app: &Application, open_immediately: bool) {
 }
 
 fn main() {
+    soberano_theme_style::init_fast_gtk_env();
     let args: Vec<String> = env::args().collect();
     let invoked_as_switcher = args
         .first()

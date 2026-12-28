@@ -2594,6 +2594,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
 }
 
 pub fn run(socket: PathBuf) -> anyhow::Result<()> {
+    soberano_theme_style::init_fast_gtk_env();
     let app = Application::builder().application_id(APP_ID).build();
     let sock = socket.clone();
     app.connect_activate(move |app| {
