@@ -236,6 +236,17 @@ pub fn matches_game_process(
         }
     }
 
+    // Match Valve's `reaper SteamLaunch AppId=<id>` supervisor process, which stays alive for
+    // the exact lifetime of Proton/EAC/BattlEye/native process trees.
+    let reaper_needle = format!("appid={app_id}");
+    if cmd_lossy.contains("/reaper") && cmd_lossy.contains("steamlaunch") {
+        for arg in cmdline.split(|&b| b == 0) {
+            if String::from_utf8_lossy(arg).to_ascii_lowercase() == reaper_needle {
+                return true;
+            }
+        }
+    }
+
     if let Some(exe) = exe_basename {
         let exe_l = exe.to_ascii_lowercase();
         if exe_l.len() >= 4 {
@@ -314,6 +325,16 @@ pub fn has_any_steam_game_env(environ: &[u8], cmdline: &[u8]) -> bool {
             }
         }
     }
+    if cmd_lossy.contains("/reaper") && cmd_lossy.contains("steamlaunch") {
+        for arg in cmdline.split(|&b| b == 0) {
+            let a = String::from_utf8_lossy(arg).to_ascii_lowercase();
+            if let Some(val) = a.strip_prefix("appid=") {
+                if val.trim().parse::<u64>().map(|n| n > 0).unwrap_or(false) {
+                    return true;
+                }
+            }
+        }
+    }
     false
 }
 
@@ -351,6 +372,7 @@ pub fn is_any_steam_game_running() -> bool {
 }
 
 /// Cleanly asks Valve's background Steam client to exit (`steam -shutdown`) so RAM returns to 0 MB.
+/// Non-blocking so it is safe to call from the GTK4 main loop.
 pub fn shutdown_silent_steam() -> bool {
     if !is_official_steam_running() {
         return false;
@@ -364,14 +386,63 @@ pub fn shutdown_silent_steam() -> bool {
         .is_ok()
 }
 
+/// Blocking shutdown with Cloud-sync grace + 1 retry (used only by the headless watcher).
+fn shutdown_silent_steam_and_wait() -> bool {
+    if !shutdown_silent_steam() {
+        return !is_official_steam_running();
+    }
+    for tick in 0..12 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if !is_official_steam_running() {
+            return true;
+        }
+        if tick == 6 {
+            let _ = shutdown_silent_steam();
+        }
+    }
+    !is_official_steam_running()
+}
+
+/// Checks if an identical `--watch-bridge <app_id>` supervisor is already running.
+fn is_bridge_watcher_running(app_id: u32) -> bool {
+    let my_pid = std::process::id();
+    let app_s = app_id.to_string();
+    let Ok(rd) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        let Ok(pid) = ent.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid == my_pid {
+            continue;
+        }
+        let Ok(cmdline) = fs::read(ent.path().join("cmdline")) else {
+            continue;
+        };
+        let args: Vec<String> = cmdline
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        if args.iter().any(|a| a == "--watch-bridge") && args.iter().any(|a| a == &app_s) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Spawns a tiny detached zero-GTK supervisor (`soberano-steam-rs --watch-bridge ...`) that
-/// stays alive (~1.5 MB PSS) even if the user closes the Soberano Steam GUI mid-game, and
-/// calls `steam -shutdown` once the game exits (unless another Steam game is still active).
+/// stays alive (~1.5 MB PSS) even if the user closes or restarts the Soberano Steam GUI mid-game,
+/// and calls `steam -shutdown` once the game exits (unless another Steam game is still active).
 pub fn spawn_detached_bridge_watcher(
     app_id: u32,
     exe_basename: Option<&str>,
     already_seen: bool,
 ) -> bool {
+    if is_bridge_watcher_running(app_id) {
+        return true;
+    }
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
@@ -388,6 +459,14 @@ pub fn spawn_detached_bridge_watcher(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Detach into its own session so killing/restarting the GUI never kills the watcher.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
     cmd.spawn().is_ok()
 }
 
@@ -409,14 +488,17 @@ pub fn run_headless_bridge_watcher(
         } else if seen {
             missed = missed.saturating_add(1);
             if missed >= 2 {
+                // Allow a short settle window for Steam Cloud upload before shutdown.
+                std::thread::sleep(std::time::Duration::from_secs(3));
                 if !is_any_steam_game_running() {
-                    let _ = shutdown_silent_steam();
+                    let _ = shutdown_silent_steam_and_wait();
                 }
                 return;
             }
         } else {
             let elapsed = started.elapsed().as_secs();
-            if (elapsed >= 10 && !is_official_steam_running()) || elapsed >= 90 {
+            // Cold Steam login + Proton shader compile + EAC can take >90s; wait up to 5 min.
+            if (elapsed >= 15 && !is_official_steam_running()) || elapsed >= 300 {
                 return;
             }
         }
@@ -483,13 +565,13 @@ impl RunningGame {
             return false;
         }
 
-        // Startup grace window (Steam silent login + Proton shader prep). Never auto-shutdown Steam
+        // Startup grace window (Steam silent login + Proton shader prep + EAC). Never auto-shutdown Steam
         // if we never saw the game appear (e.g. Steam may be downloading a required patch).
         let elapsed = self.started_at.elapsed().as_secs();
-        if elapsed >= 10 && !is_official_steam_running() {
+        if elapsed >= 15 && !is_official_steam_running() {
             return false;
         }
-        elapsed < 90
+        elapsed < 300
     }
 
     pub fn stop(&mut self) {
@@ -638,6 +720,12 @@ pub fn launch_game(
         let child = cmd
             .spawn()
             .map_err(|e| format!("Falha iniciando ponte Steam silenciosa: {e}"))?;
+        let started_ourselves = !was_steam_running;
+        // Spawn the detached zero-GTK supervisor right away (in its own setsid session) so
+        // auto-shutdown still fires even if the GUI is killed, restarted, or closed abruptly.
+        if started_ourselves && auto_shutdown_steam {
+            let _ = spawn_detached_bridge_watcher(game.app_id, exe_basename.as_deref(), false);
+        }
         return Ok(RunningGame {
             app_id: game.app_id,
             name: game.name.clone(),
@@ -645,7 +733,7 @@ pub fn launch_game(
             child,
             started_at: Instant::now(),
             exe_basename,
-            started_steam_ourselves: !was_steam_running,
+            started_steam_ourselves: started_ourselves,
             auto_shutdown_steam,
             bridge_game_seen: false,
             bridge_missed_polls: 0,
@@ -849,5 +937,13 @@ mod tests {
         // Native Linux ELF -> no DXVK/Proton vars
         let native = build_low_latency_env(false, true, true);
         assert_eq!(native, vec![("__GL_MaxFramesAllowed", "1")]);
+    }
+
+    #[test]
+    fn matches_valve_reaper_steamlaunch_appid_for_proton_eac_games() {
+        let cmd_reaper = b"/home/u/.local/share/Steam/ubuntu12_32/reaper\0SteamLaunch\0AppId=2437170\0--\0/home/u/proton\0";
+        assert!(matches_game_process(2437170, Some("hemingway.exe"), b"", cmd_reaper));
+        assert!(!matches_game_process(12345, Some("hemingway.exe"), b"", cmd_reaper));
+        assert!(has_any_steam_game_env(b"", cmd_reaper));
     }
 }
