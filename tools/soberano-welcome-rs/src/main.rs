@@ -874,6 +874,12 @@ fn build_ui(app: &Application, start_page: usize) {
 }
 
 fn main() {
+    // Prefer Cairo GSK renderer unless explicitly overridden so software-rendered
+    // or low-VRAM sessions never load a heavy Mesa llvmpipe GL/Vulkan context.
+    if env::var_os("GSK_RENDERER").is_none() {
+        env::set_var("GSK_RENDERER", "cairo");
+    }
+
     let args: Vec<String> = env::args().skip(1).collect();
     let mut autostart = false;
     let mut start_page: usize = 1;

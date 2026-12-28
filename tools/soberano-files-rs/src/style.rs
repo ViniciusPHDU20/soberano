@@ -1,5 +1,5 @@
-//! 100% Matugen-adaptive GTK4 CSS powered by `soberano-theme-style` (Level 3).
-//! Zero hardcoded theme `#rrggbb` hexes — inherits the Mother Soberano theme
+//! 100% Matugen-adaptive GTK4 CSS powered by `soberano-theme-style` (Layer 2).
+//! Zero hardcoded theme `#rrggbb` hexes — follows the active Soberano system theme
 //! automatically when `Auto`, or morphs into any of the 9 shared `SuiteMaterial`s
 //! with real Wayland/Hyprland window translucency (`background-color: transparent`
 //! on `window.sf-window`).
@@ -44,12 +44,12 @@ pub fn build_css(cfg: &FilesConfig) -> String {
     let card_op = (op * 0.88).clamp(0.48, 1.0);
 
     let (row_pad, grid_pad, title_size, font_size) = match cfg.layout {
-        FilesLayout::Compact => ("2px 8px", "6px", "12px", "12px"),
-        FilesLayout::Clean => ("5px 10px", "10px", "13px", "13px"),
+        FilesLayout::Compact => ("1px 7px", "5px", "11.5px", "11.5px"),
+        FilesLayout::Clean => ("8px 14px", "12px", "13.5px", "13.5px"),
         FilesLayout::Studio => ("6px 12px", "12px", "13.5px", "13px"),
-        FilesLayout::Cyber | FilesLayout::Commander => ("3px 9px", "7px", "12.5px", "12.5px"),
-        FilesLayout::Gallery => ("5px 10px", "14px", "13.5px", "13px"),
-        FilesLayout::Focus => ("5px 14px", "11px", "13px", "13px"),
+        FilesLayout::Cyber | FilesLayout::Commander => ("3px 9px", "7px", "12.5px", "12px"),
+        FilesLayout::Gallery => ("6px 12px", "14px", "13.5px", "13px"),
+        FilesLayout::Focus => ("7px 16px", "12px", "13.5px", "13.5px"),
         FilesLayout::BottomBar | FilesLayout::RightSidebar | FilesLayout::Auto => {
             ("4px 10px", "9px", "13px", "12.5px")
         }
@@ -448,6 +448,151 @@ pub fn build_css(cfg: &FilesConfig) -> String {
         .sf-shell-border {{\n\
             border-radius: {shell_r}px;\n\
         }}\n\
+        .sf-pane-banner {{\n\
+            background-color: alpha(@accent_color, 0.14);\n\
+            border-bottom: 1px solid alpha(@accent_color, 0.42);\n\
+            padding: 4px 10px;\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+            font-size: 11px;\n\
+            font-weight: 800;\n\
+            letter-spacing: 0.8px;\n\
+            color: @accent_color;\n\
+        }}\n\
+        .sf-pane-focused .sf-pane-banner {{\n\
+            background-color: @accent_color;\n\
+            color: @accent_fg_color;\n\
+        }}\n\
+        .sf-fnbar {{\n\
+            background-color: alpha(@window_bg_color, 0.86);\n\
+            border-top: 2px solid alpha(@accent_color, 0.45);\n\
+            padding: 5px 10px;\n\
+        }}\n\
+        button.sf-fn-btn {{\n\
+            background-image: none;\n\
+            background-color: alpha(@card_bg_color, 0.82);\n\
+            border: 1px solid alpha(@accent_color, 0.36);\n\
+            border-radius: 3px;\n\
+            color: @window_fg_color;\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+            font-size: 11px;\n\
+            font-weight: 700;\n\
+            padding: 4px 10px;\n\
+            box-shadow: none;\n\
+            outline-style: none;\n\
+        }}\n\
+        button.sf-fn-btn:hover {{\n\
+            background-color: @accent_color;\n\
+            color: @accent_fg_color;\n\
+        }}\n\
+        .sf-cyber-badge {{\n\
+            background-color: @accent_color;\n\
+            color: @accent_fg_color;\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+            font-size: 10.5px;\n\
+            font-weight: 900;\n\
+            letter-spacing: 1.0px;\n\
+            padding: 4px 9px;\n\
+            border-radius: 0px;\n\
+        }}\n\
+        .sf-preview-header {{\n\
+            background-color: alpha(@accent_color, 0.16);\n\
+            border: 1px solid alpha(@accent_color, 0.40);\n\
+            border-radius: {ctrl_r}px;\n\
+            padding: 5px 10px;\n\
+            font-size: 10.5px;\n\
+            font-weight: 800;\n\
+            letter-spacing: 0.9px;\n\
+            color: @accent_color;\n\
+        }}\n\
+        .sf-lay-clean .sf-topbar {{\n\
+            padding: 10px 16px;\n\
+            border-bottom: 1px solid alpha(@window_fg_color, 0.08);\n\
+        }}\n\
+        .sf-lay-clean .sf-sidebar {{\n\
+            padding: 12px 10px;\n\
+            border-right: 1px solid alpha(@window_fg_color, 0.07);\n\
+        }}\n\
+        .sf-lay-clean listview.sf-listview > row {{\n\
+            border-radius: 12px;\n\
+            margin: 3px 6px;\n\
+        }}\n\
+        .sf-lay-compact .sf-topbar {{\n\
+            padding: 4px 8px;\n\
+        }}\n\
+        .sf-lay-compact .sf-sidebar {{\n\
+            padding: 4px 4px;\n\
+        }}\n\
+        .sf-lay-compact button.sf-place-btn {{\n\
+            padding: 3px 6px;\n\
+            font-size: 11.5px;\n\
+        }}\n\
+        .sf-lay-compact .sf-statusbar {{\n\
+            padding: 3px 8px;\n\
+            font-size: 11px;\n\
+        }}\n\
+        .sf-lay-studio .sf-preview-pane {{\n\
+            border-left: 2px solid alpha(@accent_color, 0.48);\n\
+            padding: 14px;\n\
+        }}\n\
+        .sf-lay-cyber .sf-topbar {{\n\
+            border-bottom: 2px solid @accent_color;\n\
+        }}\n\
+        .sf-lay-cyber .sf-sidebar {{\n\
+            border-right: 2px solid alpha(@accent_color, 0.45);\n\
+        }}\n\
+        .sf-lay-cyber .sf-pane {{\n\
+            border: 2px solid alpha(@window_fg_color, 0.16);\n\
+            margin: 4px;\n\
+        }}\n\
+        .sf-lay-cyber .sf-pane-focused {{\n\
+            border-color: @accent_color;\n\
+        }}\n\
+        .sf-lay-cyber .sf-statusbar {{\n\
+            border-top: 2px solid alpha(@accent_color, 0.55);\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+        }}\n\
+        .sf-lay-commander .sf-pane {{\n\
+            border: 2px solid alpha(@window_fg_color, 0.22);\n\
+            margin: 4px;\n\
+            background-color: alpha(@window_bg_color, 0.45);\n\
+        }}\n\
+        .sf-lay-commander .sf-pane-focused {{\n\
+            border-color: @accent_color;\n\
+        }}\n\
+        .sf-lay-commander paned > separator {{\n\
+            background-color: alpha(@accent_color, 0.52);\n\
+            min-width: 4px;\n\
+        }}\n\
+        .sf-lay-gallery gridview.sf-gridview {{\n\
+            padding: 10px 14px;\n\
+        }}\n\
+        .sf-lay-gallery gridview.sf-gridview > child {{\n\
+            border-top: 3px solid alpha(@accent_color, 0.48);\n\
+            border-radius: 14px;\n\
+            padding: 14px;\n\
+            margin: 7px;\n\
+        }}\n\
+        .sf-lay-focus .sf-topbar {{\n\
+            background-color: transparent;\n\
+            border-bottom: 1px solid alpha(@window_fg_color, 0.10);\n\
+            padding: 8px 64px;\n\
+        }}\n\
+        .sf-lay-focus .sf-pane {{\n\
+            margin: 10px 72px;\n\
+            padding: 6px 10px;\n\
+            background-color: alpha(@card_bg_color, 0.46);\n\
+            border: 1px solid alpha(@accent_color, 0.26);\n\
+            border-radius: 16px;\n\
+        }}\n\
+        .sf-lay-bottom-bar .sf-topbar.sf-topbar-bottom {{\n\
+            border-top: 2px solid @accent_color;\n\
+            padding: 9px 14px;\n\
+            background-color: alpha(@card_bg_color, 0.94);\n\
+        }}\n\
+        .sf-lay-right-sidebar .sf-sidebar.sf-sidebar-right {{\n\
+            border-left: 2px solid alpha(@accent_color, 0.46);\n\
+            padding: 10px 8px;\n\
+        }}\n\
         {material_css}\n\
         {resets}\n",
         (op * 0.55).clamp(0.32, 0.78),
@@ -504,7 +649,7 @@ fn apply_layout_geometry(
             st.font_family,
             st.letter_spacing,
         ),
-        FilesLayout::Clean => (12, 10, 8, 999, 1, st.font_family, "0.2px"),
+        FilesLayout::Clean => (16, 14, 10, 999, 1, st.font_family, "0.2px"),
         FilesLayout::Compact => (4, 4, 4, 6, 1, st.font_family, "0.0px"),
         FilesLayout::Studio => (16, 12, 10, 999, 1, st.font_family, "0.4px"),
         FilesLayout::Cyber => (

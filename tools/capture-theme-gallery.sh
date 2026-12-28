@@ -397,7 +397,10 @@ done
 python3 -m http.server 18765 --bind 127.0.0.1 --directory /tmp/qa-store-dist >/tmp/qa-store-http.log 2>&1 &
 HTTP_PID=$!
 trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
-sleep 0.5
+for _ in $(seq 1 40); do
+    curl -fsS http://127.0.0.1:18765/registry.json >/dev/null 2>&1 && break
+    sleep 0.25
+done
 export SOBERANO_STORE_URL="http://127.0.0.1:18765/registry.json"
 for slug in $(jq -r '.themes[].slug // .themes[].id' /tmp/qa-store-dist/registry.json 2>/dev/null || python3 -c "import json; print('\n'.join(t.get('slug') or t['id'] for t in json.load(open('/tmp/qa-store-dist/registry.json'))['themes']))"); do
     if [ ! -d "$HOME/.local/share/soberano/themes/${slug}" ]; then
@@ -475,10 +478,27 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
 export GSK_RENDERER="${GSK_RENDERER:-cairo}"
 
 # Create deterministic showcase folders/files so Soberano Files & Shot look rich
-mkdir -p "$HOME/Documentos/Projetos" "$HOME/Imagens/Capturas" "$HOME/Downloads" "$HOME/Músicas"
-[ -f "$HOME/Documentos/arquitetura.md" ] || printf "# Soberano\n\nDesktop Wayland em Rust.\n" > "$HOME/Documentos/arquitetura.md"
-[ -f "$HOME/Documentos/notas.txt" ] || printf "Wayland + Hyprland + Matugen\n" > "$HOME/Documentos/notas.txt"
-[ -f "$HOME/Documentos/Cargo.toml" ] || printf "[package]\nname = \"soberano\"\nversion = \"2.10.3\"\n" > "$HOME/Documentos/Cargo.toml"
+mkdir -p "$HOME/Documentos/Projetos" "$HOME/Documentos/Capturas" "$HOME/Documentos/Scripts" "$HOME/Imagens/Capturas" "$HOME/Downloads" "$HOME/Músicas"
+cat > "$HOME/Documentos/arquitetura.md" <<'DOC_MD'
+# Soberano — Desktop Wayland em Rust
+
+## Pilha Principal
+- Compositor: Hyprland (configuração modular em Lua)
+- Barra & HUDs: Wayle 0.7.1 + soberano-theme-hud-rs (GTK4 + Cairo)
+- Cores dinâmicas: Matugen (Material You em tempo real)
+- Áudio nativo: soberano-audiod-rs (PipeWire RPC + Mixer GTK4)
+- Arquivos: soberano-files-rs (ListView/GridView virtualizado)
+DOC_MD
+printf "Wayland + Hyprland + Matugen + Rust\nZero hardcode · 48 temas · 120 layouts\n" > "$HOME/Documentos/notas.txt"
+printf "[package]\nname = \"soberano\"\nversion = \"2.10.4\"\nedition = \"2021\"\n" > "$HOME/Documentos/Cargo.toml"
+printf "#!/usr/bin/env bash\necho 'Soberano Pipeline OK'\n" > "$HOME/Documentos/pipeline.sh"
+chmod +x "$HOME/Documentos/pipeline.sh"
+if [ -f "$HOME/dotfiles/assets/wallpapers/Bioluminescent_Reef.webp" ]; then
+    cp -f "$HOME/dotfiles/assets/wallpapers/Bioluminescent_Reef.webp" "$HOME/Documentos/recife-preview.webp"
+fi
+if [ -f "$HOME/dotfiles/assets/wallpapers/Cyberpunk_Neon_City.webp" ]; then
+    cp -f "$HOME/dotfiles/assets/wallpapers/Cyberpunk_Neon_City.webp" "$HOME/Documentos/neon-preview.webp"
+fi
 
 SHOT_CMD=""
 if command -v grim >/dev/null 2>&1; then
@@ -748,6 +768,12 @@ case "$MODE" in
         ok_n=0; fail_n=0; skip_n=0
         IFS=',' read -r -a larr <<< "$LAYOUT_TOOLS_CSV"
         for tool in "${larr[@]}"; do
+            if [ "$tool" = "audio" ]; then
+                ~/dotfiles/scripts/soberano-audiod-rs channel create jogos --name "Jogos" --volume 88 >/dev/null 2>&1 || true
+                ~/dotfiles/scripts/soberano-audiod-rs channel create voz --name "Voz & Discord" --volume 74 >/dev/null 2>&1 || true
+                ~/dotfiles/scripts/soberano-audiod-rs channel create musica --name "Música" --volume 62 >/dev/null 2>&1 || true
+                sleep 0.5
+            fi
             for lay in ${LAYOUTS[$tool]}; do
                 rel="layouts/${tool}/${lay}.png"
                 if grep -qxF "$rel" /tmp/fullgal-work/skip.txt 2>/dev/null; then
@@ -763,6 +789,12 @@ case "$MODE" in
                     echo "FAIL_LAYOUT ${tool}/${lay}" >&2
                 fi
             done
+            if [ "$tool" = "audio" ]; then
+                ~/dotfiles/scripts/soberano-audiod-rs channel remove musica >/dev/null 2>&1 || true
+                ~/dotfiles/scripts/soberano-audiod-rs channel remove voz >/dev/null 2>&1 || true
+                ~/dotfiles/scripts/soberano-audiod-rs channel remove jogos >/dev/null 2>&1 || true
+                sleep 0.3
+            fi
             ~/dotfiles/scripts/soberano-theme-rs ferramentas "$tool" auto auto auto >/dev/null 2>&1 || true
         done
         ~/dotfiles/scripts/soberano-theme-rs ferramentas reset >/dev/null 2>&1 || true

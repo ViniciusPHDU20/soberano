@@ -12,7 +12,7 @@ use crate::store::{load_config, Paths};
 use gtk4::prelude::*;
 use gtk4::{
     gdk, gio, glib, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, DropDown,
-    Entry, Label, Notebook, Orientation, Scale, ScrolledWindow, ToggleButton,
+    Entry, Label, Notebook, Orientation, ProgressBar, Scale, ScrolledWindow, ToggleButton,
 };
 use async_channel::Sender as UiSender;
 use serde_json::{json, Value};
@@ -40,6 +40,7 @@ struct ChannelRow {
     scale: Scale,
     value_label: Label,
     mute: ToggleButton,
+    meter: Option<ProgressBar>,
     pending: PendingVolume,
 }
 
@@ -299,26 +300,203 @@ scale slider {{
 }}
 .audio-shell.audio-compact .audio-card {{
     padding: 4px 8px;
+    border-radius: {control_radius}px;
 }}
 .audio-shell.audio-compact .audio-header {{
     padding: 6px 10px;
 }}
+.audio-shell.audio-compact .audio-name {{
+    font-size: 12px;
+}}
+.audio-shell.audio-compact scale trough,
+.audio-shell.audio-compact scale highlight {{
+    min-height: 4px;
+}}
+.audio-shell.audio-compact scale slider {{
+    min-width: 11px;
+    min-height: 11px;
+}}
+.audio-shell.audio-console .audio-header {{
+    border-bottom: 2px solid alpha(@accent_color, 0.55);
+}}
 .audio-console-strip {{
-    min-width: 152px;
-    padding: 10px 10px;
+    min-width: 158px;
+    padding: 12px 10px;
+    border-top: 3px solid @accent_color;
+    background-color: alpha(@window_bg_color, 0.58);
+}}
+.audio-console-strip scale.vertical trough {{
+    min-width: 10px;
+    min-height: 190px;
+    background-color: alpha(@window_fg_color, 0.14);
+}}
+.audio-console-strip scale.vertical highlight {{
+    min-width: 10px;
+}}
+.audio-console-strip scale.vertical slider {{
+    min-width: 24px;
+    min-height: 12px;
+    border-radius: 3px;
+}}
+.audio-console-val {{
+    font-family: 'JetBrainsMono Nerd Font', monospace;
+    font-size: 16px;
+    font-weight: 900;
+    color: @accent_color;
+}}
+.audio-meter trough {{
+    min-height: 5px;
+    border-radius: 2px;
+    background-color: alpha(@window_fg_color, 0.14);
+}}
+.audio-meter progress {{
+    min-height: 5px;
+    border-radius: 2px;
+    background-color: @accent_color;
+}}
+.audio-shell.audio-split .audio-col-channels,
+.audio-shell.audio-split .audio-col-apps {{
+    background-color: alpha(@card_bg_color, 0.46);
+    border: 1px solid alpha(@accent_color, 0.28);
+    border-top: 3px solid @accent_color;
+    border-radius: {card_radius}px;
+    padding: 10px 12px;
 }}
 .audio-rack-unit {{
+    border-radius: 3px;
+    border-top: 1px solid alpha(@window_fg_color, 0.22);
+    border-bottom: 1px solid alpha(@window_fg_color, 0.22);
+    border-left: 6px solid @accent_color;
+    border-right: 6px solid alpha(@window_fg_color, 0.28);
+    padding: 8px 12px;
+    background-color: alpha(@window_bg_color, 0.62);
+}}
+.audio-rack-unit .audio-name {{
+    font-family: 'JetBrainsMono Nerd Font', monospace;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}}
+.audio-rack-unit scale slider {{
+    min-width: 12px;
+    min-height: 18px;
+    border-radius: 2px;
+}}
+.audio-rack-tag {{
+    font-family: 'JetBrainsMono Nerd Font', monospace;
+    font-size: 10px;
+    font-weight: 900;
+    color: @accent_fg_color;
+    background-color: @accent_color;
+    border-radius: 2px;
+    padding: 2px 6px;
+    letter-spacing: 0.06em;
+}}
+.audio-broadcast-bar {{
+    background-color: alpha(@accent_color, 0.16);
+    border: 1px solid alpha(@accent_color, 0.55);
     border-left: 4px solid @accent_color;
-    padding: 6px 12px;
+    border-radius: {card_radius}px;
+    padding: 8px 12px;
+}}
+.audio-broadcast-pill {{
+    font-size: 10.5px;
+    font-weight: 900;
+    color: @accent_fg_color;
+    background-color: @accent_color;
+    border-radius: 999px;
+    padding: 2px 10px;
+    letter-spacing: 0.08em;
+}}
+.audio-shell.audio-streamer .audio-col-apps {{
+    background-color: alpha(@card_bg_color, 0.56);
+    border: 1px solid alpha(@accent_color, 0.42);
+    border-radius: {card_radius}px;
+    padding: 10px 12px;
+}}
+.audio-shell.audio-streamer .audio-card {{
+    border-left: 3px solid @accent_color;
+    border-radius: 14px;
+}}
+.audio-shell.audio-streamer scale trough,
+.audio-shell.audio-streamer scale highlight {{
+    min-height: 9px;
+    border-radius: 999px;
+}}
+.audio-shell.audio-streamer .audio-value {{
+    font-size: 14px;
+    font-weight: 900;
 }}
 .audio-grid-card {{
     min-width: 240px;
-    padding: 12px 14px;
+    padding: 14px 16px;
+    border-top: 3px solid alpha(@accent_color, 0.72);
+}}
+.audio-grid-hero {{
+    font-family: 'JetBrainsMono Nerd Font', monospace;
+    font-size: 26px;
+    font-weight: 900;
+    color: @accent_color;
+}}
+.audio-grid-card scale trough,
+.audio-grid-card scale highlight {{
+    min-height: 9px;
+}}
+.audio-shell.audio-minimal .audio-header {{
+    background-color: transparent;
+    border-color: transparent;
+    border-bottom: 1px solid alpha(@window_fg_color, 0.12);
+    border-radius: 0px;
+    padding: 6px 8px;
+}}
+.audio-shell.audio-minimal .audio-card {{
+    background-color: alpha(@card_bg_color, 0.42);
+    border: 1px solid alpha(@window_fg_color, 0.08);
+    padding: 10px 14px;
+}}
+.audio-shell.audio-minimal scale trough,
+.audio-shell.audio-minimal scale highlight {{
+    min-height: 3px;
 }}
 .audio-shell.audio-sidebar .audio-header {{
-    min-width: 230px;
+    min-width: 242px;
+    padding: 16px 14px;
+    border-right: 2px solid alpha(@accent_color, 0.40);
+    background-color: alpha(@window_bg_color, 0.54);
+}}
+.audio-shell.audio-patchbay .audio-col-channels {{
+    background-color: alpha(@window_bg_color, 0.48);
+    border: 1px solid alpha(@accent_color, 0.34);
+    border-right: 2px dashed alpha(@accent_color, 0.58);
+    border-radius: 3px;
+    padding: 10px 12px;
+}}
+.audio-shell.audio-patchbay .audio-col-apps {{
+    background-color: alpha(@window_bg_color, 0.40);
+    border: 1px solid alpha(@window_fg_color, 0.18);
+    border-radius: 3px;
+    padding: 10px 12px;
+}}
+.audio-patch-node {{
+    border-radius: 2px;
+    border: 1px solid alpha(@accent_color, 0.36);
+    border-left: 3px solid @accent_color;
+    padding: 7px 10px;
+    font-family: 'JetBrainsMono Nerd Font', monospace;
+}}
+.audio-patch-port {{
+    font-family: 'JetBrainsMono Nerd Font', monospace;
+    font-size: 10px;
+    font-weight: 800;
+    color: @accent_fg_color;
+    background-color: alpha(@accent_color, 0.90);
+    border-radius: 2px;
+    padding: 1px 6px;
+}}
+.audio-patch-empty {{
+    border: 1px dashed alpha(@accent_color, 0.42);
+    border-radius: 3px;
     padding: 14px 12px;
-    border-right: 1px solid alpha(@window_fg_color, 0.14);
+    background-color: alpha(@card_bg_color, 0.35);
 }}
 notebook, notebook > stack, notebook > header, notebook > header tabs {{
     background-image: none;
@@ -387,17 +565,26 @@ fn install_fresh_provider(
 /// Zero-polling directory inotify watcher: watches `~/.config/gtk-4.0` and `~/.cache`
 /// (2 FDs total) so atomic renames, newly created external theme overrides, deletions,
 /// and `matugen` writes all trigger a clean trailing-edge CssProvider swap.
-#[allow(clippy::too_many_arguments)]
-fn apply_audio_layout_chrome(
-    shell: &GtkBox,
-    header: &GtkBox,
-    notebook: &Notebook,
-    mixer_body: &GtkBox,
-    channels_col: &GtkBox,
-    apps_col: &GtkBox,
-    channels_box: &GtkBox,
-    create_row: &GtkBox,
-) {
+#[derive(Clone)]
+struct AudioLayoutRefs {
+    shell: GtkBox,
+    header: GtkBox,
+    notebook: Notebook,
+    output_scroll: ScrolledWindow,
+    mixer_body: GtkBox,
+    channels_col: GtkBox,
+    apps_col: GtkBox,
+    channels_box: GtkBox,
+    create_row: GtkBox,
+    broadcast_bar: GtkBox,
+    ch_title: Label,
+    app_title: Label,
+    sink_caption: Label,
+    scene_caption: Label,
+    save_btn: Button,
+}
+
+fn apply_audio_layout_chrome(refs: &AudioLayoutRefs) {
     let lay = soberano_theme_style::read_tool_layout("audio");
     for cls in [
         "audio-console",
@@ -410,92 +597,129 @@ fn apply_audio_layout_chrome(
         "audio-sidebar",
         "audio-patchbay",
     ] {
-        shell.remove_css_class(cls);
+        refs.shell.remove_css_class(cls);
     }
 
-    // Reset baseline orientation & order
-    shell.set_orientation(Orientation::Vertical);
-    header.set_orientation(Orientation::Horizontal);
-    notebook.set_show_tabs(true);
-    create_row.set_visible(true);
-    channels_col.set_size_request(-1, -1);
-    mixer_body.reorder_child_after(channels_col, None::<&gtk4::Widget>);
+    // Reset baseline orientation, spacing, visibility & captions
+    refs.shell.set_orientation(Orientation::Vertical);
+    refs.header.set_orientation(Orientation::Horizontal);
+    refs.notebook.set_show_tabs(true);
+    refs.output_scroll
+        .set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    refs.create_row.set_visible(true);
+    refs.broadcast_bar.set_visible(false);
+    refs.sink_caption.set_visible(true);
+    refs.scene_caption.set_visible(true);
+    refs.save_btn.set_visible(true);
+    refs.apps_col.set_visible(true);
+    refs.mixer_body.set_margin_start(2);
+    refs.mixer_body.set_margin_end(2);
+    refs.channels_col.set_size_request(-1, -1);
+    refs.ch_title.set_text("CANAIS");
+    refs.app_title.set_text("APLICATIVOS");
+    refs.mixer_body
+        .reorder_child_after(&refs.broadcast_bar, None::<&gtk4::Widget>);
+    refs.mixer_body
+        .reorder_child_after(&refs.channels_col, Some(&refs.broadcast_bar));
+    refs.mixer_body
+        .reorder_child_after(&refs.apps_col, Some(&refs.channels_col));
 
     match lay.as_str() {
         "console" => {
-            shell.add_css_class("audio-console");
-            mixer_body.set_orientation(Orientation::Vertical);
-            mixer_body.set_homogeneous(false);
-            channels_box.set_orientation(Orientation::Horizontal);
-            channels_box.set_spacing(10);
+            refs.shell.add_css_class("audio-console");
+            refs.output_scroll
+                .set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
+            refs.mixer_body.set_orientation(Orientation::Vertical);
+            refs.mixer_body.set_homogeneous(false);
+            refs.channels_box.set_orientation(Orientation::Horizontal);
+            refs.channels_box.set_spacing(10);
+            refs.ch_title.set_text("MESA DE MIXAGEM · CANAIS VERTICAIS");
         }
         "split" => {
-            shell.add_css_class("audio-split");
-            mixer_body.set_orientation(Orientation::Horizontal);
-            mixer_body.set_homogeneous(true);
-            channels_box.set_orientation(Orientation::Vertical);
-            channels_box.set_spacing(6);
+            refs.shell.add_css_class("audio-split");
+            refs.mixer_body.set_orientation(Orientation::Horizontal);
+            refs.mixer_body.set_homogeneous(true);
+            refs.channels_box.set_orientation(Orientation::Vertical);
+            refs.channels_box.set_spacing(8);
+            refs.ch_title.set_text("DECK ESQUERDO · CANAIS");
+            refs.app_title.set_text("DECK DIREITO · APLICATIVOS");
         }
         "compact" => {
-            shell.add_css_class("audio-compact");
-            mixer_body.set_orientation(Orientation::Vertical);
-            mixer_body.set_homogeneous(false);
-            channels_box.set_orientation(Orientation::Vertical);
-            channels_box.set_spacing(4);
+            refs.shell.add_css_class("audio-compact");
+            refs.mixer_body.set_orientation(Orientation::Vertical);
+            refs.mixer_body.set_homogeneous(false);
+            refs.channels_box.set_orientation(Orientation::Vertical);
+            refs.channels_box.set_spacing(3);
         }
         "rack" => {
-            shell.add_css_class("audio-rack");
-            mixer_body.set_orientation(Orientation::Vertical);
-            mixer_body.set_homogeneous(false);
-            channels_box.set_orientation(Orientation::Vertical);
-            channels_box.set_spacing(6);
+            refs.shell.add_css_class("audio-rack");
+            refs.mixer_body.set_orientation(Orientation::Vertical);
+            refs.mixer_body.set_homogeneous(false);
+            refs.channels_box.set_orientation(Orientation::Vertical);
+            refs.channels_box.set_spacing(7);
+            refs.ch_title.set_text("RACK 19\" · MÓDULOS DE SAÍDA");
+            refs.app_title.set_text("ENTRADAS DE APLICATIVOS");
         }
         "streamer" => {
-            shell.add_css_class("audio-streamer");
-            mixer_body.set_orientation(Orientation::Vertical);
-            mixer_body.set_homogeneous(false);
-            mixer_body.reorder_child_after(apps_col, None::<&gtk4::Widget>);
-            channels_box.set_orientation(Orientation::Vertical);
-            channels_box.set_spacing(6);
+            refs.shell.add_css_class("audio-streamer");
+            refs.broadcast_bar.set_visible(true);
+            refs.mixer_body.set_orientation(Orientation::Vertical);
+            refs.mixer_body.set_homogeneous(false);
+            refs.mixer_body
+                .reorder_child_after(&refs.apps_col, Some(&refs.broadcast_bar));
+            refs.mixer_body
+                .reorder_child_after(&refs.channels_col, Some(&refs.apps_col));
+            refs.channels_box.set_orientation(Orientation::Vertical);
+            refs.channels_box.set_spacing(8);
+            refs.app_title.set_text("PALCO AO VIVO · APLICATIVOS");
+            refs.ch_title.set_text("MIX DE TRANSMISSÃO · CANAIS");
         }
         "grid" => {
-            shell.add_css_class("audio-grid");
-            mixer_body.set_orientation(Orientation::Vertical);
-            mixer_body.set_homogeneous(false);
-            channels_box.set_orientation(Orientation::Vertical);
-            channels_box.set_spacing(8);
+            refs.shell.add_css_class("audio-grid");
+            refs.mixer_body.set_orientation(Orientation::Vertical);
+            refs.mixer_body.set_homogeneous(false);
+            refs.channels_box.set_orientation(Orientation::Vertical);
+            refs.channels_box.set_spacing(10);
+            refs.ch_title.set_text("GRADE DE CANAIS · MONITORAMENTO");
         }
         "minimal" => {
-            shell.add_css_class("audio-minimal");
-            notebook.set_show_tabs(false);
-            create_row.set_visible(false);
-            mixer_body.set_orientation(Orientation::Vertical);
-            mixer_body.set_homogeneous(false);
-            channels_box.set_orientation(Orientation::Vertical);
-            channels_box.set_spacing(5);
+            refs.shell.add_css_class("audio-minimal");
+            refs.notebook.set_show_tabs(false);
+            refs.create_row.set_visible(false);
+            refs.sink_caption.set_visible(false);
+            refs.scene_caption.set_visible(false);
+            refs.save_btn.set_visible(false);
+            refs.mixer_body.set_margin_start(64);
+            refs.mixer_body.set_margin_end(64);
+            refs.mixer_body.set_orientation(Orientation::Vertical);
+            refs.mixer_body.set_homogeneous(false);
+            refs.channels_box.set_orientation(Orientation::Vertical);
+            refs.channels_box.set_spacing(8);
         }
         "sidebar" => {
-            shell.add_css_class("audio-sidebar");
-            shell.set_orientation(Orientation::Horizontal);
-            header.set_orientation(Orientation::Vertical);
-            mixer_body.set_orientation(Orientation::Vertical);
-            mixer_body.set_homogeneous(false);
-            channels_box.set_orientation(Orientation::Vertical);
-            channels_box.set_spacing(6);
+            refs.shell.add_css_class("audio-sidebar");
+            refs.shell.set_orientation(Orientation::Horizontal);
+            refs.header.set_orientation(Orientation::Vertical);
+            refs.mixer_body.set_orientation(Orientation::Vertical);
+            refs.mixer_body.set_homogeneous(false);
+            refs.channels_box.set_orientation(Orientation::Vertical);
+            refs.channels_box.set_spacing(6);
         }
         "patchbay" => {
-            shell.add_css_class("audio-patchbay");
-            mixer_body.set_orientation(Orientation::Horizontal);
-            mixer_body.set_homogeneous(false);
-            channels_col.set_size_request(330, -1);
-            channels_box.set_orientation(Orientation::Vertical);
-            channels_box.set_spacing(5);
+            refs.shell.add_css_class("audio-patchbay");
+            refs.mixer_body.set_orientation(Orientation::Horizontal);
+            refs.mixer_body.set_homogeneous(false);
+            refs.channels_col.set_size_request(410, -1);
+            refs.channels_box.set_orientation(Orientation::Vertical);
+            refs.channels_box.set_spacing(6);
+            refs.ch_title.set_text("BUSES // SAÍDAS VIRTUAIS →");
+            refs.app_title.set_text("→ FLUXOS // ENTRADAS DE APPS");
         }
         _ => {
-            mixer_body.set_orientation(Orientation::Vertical);
-            mixer_body.set_homogeneous(false);
-            channels_box.set_orientation(Orientation::Vertical);
-            channels_box.set_spacing(6);
+            refs.mixer_body.set_orientation(Orientation::Vertical);
+            refs.mixer_body.set_homogeneous(false);
+            refs.channels_box.set_orientation(Orientation::Vertical);
+            refs.channels_box.set_spacing(6);
         }
     }
 }
@@ -729,6 +953,7 @@ struct VolumeRpc {
 fn connect_volume_slider(
     scale: &Scale,
     value_label: &Label,
+    meter: Option<&ProgressBar>,
     updating: &Rc<Cell<bool>>,
     pending: &PendingVolume,
     rpc: VolumeRpc,
@@ -736,6 +961,7 @@ fn connect_volume_slider(
     let updating = updating.clone();
     let pending = pending.clone();
     let value_label = value_label.clone();
+    let meter = meter.cloned();
     let scheduled = Rc::new(Cell::new(false));
     let last_sent: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
     scale.connect_value_changed(move |s| {
@@ -744,6 +970,9 @@ fn connect_volume_slider(
         }
         let pct = s.value();
         value_label.set_text(&format!("{pct:.0}%"));
+        if let Some(ref m) = meter {
+            m.set_fraction((pct / 150.0).clamp(0.0, 1.0));
+        }
         pending.set(Some((pct as f32, Instant::now())));
         if scheduled.replace(true) {
             return;
@@ -1052,6 +1281,9 @@ fn rebuild_channels(
     let is_console = audio_layout == "console";
     let is_rack = audio_layout == "rack";
     let is_grid = audio_layout == "grid";
+    let is_compact = audio_layout == "compact";
+    let is_patchbay = audio_layout == "patchbay";
+    let is_minimal = audio_layout == "minimal";
     let mut grid_row: Option<GtkBox> = None;
 
     for (idx, c) in list.iter().enumerate() {
@@ -1070,7 +1302,7 @@ fn rebuild_channels(
         let mute = c.get("mute").and_then(|v| v.as_bool()).unwrap_or(false);
         let node_id = c.get("node_id").and_then(|v| v.as_u64());
 
-        let card = GtkBox::new(Orientation::Vertical, 6);
+        let card = GtkBox::new(Orientation::Vertical, if is_compact { 2 } else { 6 });
         card.add_css_class("audio-card");
         if is_console {
             card.add_css_class("audio-console-strip");
@@ -1079,6 +1311,8 @@ fn rebuild_channels(
         } else if is_grid {
             card.add_css_class("audio-grid-card");
             card.set_hexpand(true);
+        } else if is_patchbay {
+            card.add_css_class("audio-patch-node");
         }
         card.set_tooltip_text(Some(&format!(
             "ID: {id}\nNó: {}\nDestino: {target}\nResolvido: {}",
@@ -1087,13 +1321,27 @@ fn rebuild_channels(
         )));
 
         let top = GtkBox::new(Orientation::Horizontal, 8);
+        if is_console {
+            let ch_tag = Label::new(Some(&format!("CH {:02}", idx + 1)));
+            ch_tag.add_css_class("audio-rack-tag");
+            top.append(&ch_tag);
+        } else if is_rack {
+            let rack_tag = Label::new(Some(&format!("{}U · CH-{:02}", idx + 1, idx + 1)));
+            rack_tag.add_css_class("audio-rack-tag");
+            top.append(&rack_tag);
+        } else if is_patchbay {
+            let port_tag = Label::new(Some(&format!("BUS {:02} → OUT", idx + 1)));
+            port_tag.add_css_class("audio-patch-port");
+            top.append(&port_tag);
+        }
+
         let info = GtkBox::new(Orientation::Vertical, 1);
         info.set_hexpand(true);
         let title = Label::new(Some(&display_name));
         title.set_xalign(0.0);
         title.add_css_class("audio-name");
         title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        title.set_max_width_chars(if is_console { 14 } else { 28 });
+        title.set_max_width_chars(if is_console { 12 } else if is_compact { 16 } else { 28 });
         let resolved_label = resolved.map(|r| sink_label_for(sinks, r));
         let (meta_text, meta_warn) = if failed {
             (
@@ -1116,7 +1364,7 @@ fn rebuild_channels(
         meta.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         meta.set_max_width_chars(if is_console { 16 } else { 40 });
         info.append(&title);
-        if !is_console {
+        if !is_console && !is_compact && !is_minimal && !is_grid {
             info.append(&meta);
         }
         top.append(&info);
@@ -1158,7 +1406,7 @@ fn rebuild_channels(
                 }
             });
         }
-        if !is_console {
+        if !is_console && !is_compact && !is_grid && !is_minimal {
             top.append(&target_dd);
         }
 
@@ -1172,32 +1420,50 @@ fn rebuild_channels(
                 send_rpc(&rpc_tx, "channel.remove", json!({ "id": id }));
             });
         }
-        top.append(&remove_btn);
-        card.append(&top);
+        if !is_compact && !is_minimal {
+            top.append(&remove_btn);
+        }
 
         let scale = if is_console {
             let s = Scale::with_range(Orientation::Vertical, 0.0, 150.0, 1.0);
             s.set_inverted(true);
-            s.set_size_request(36, 172);
+            s.set_size_request(40, 192);
             s.set_halign(gtk4::Align::Center);
             s.set_vexpand(true);
             s
         } else {
             let s = Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
             s.set_hexpand(true);
-            s.set_size_request(140, -1);
+            s.set_size_request(130, -1);
             s
         };
         scale.set_draw_value(false);
         scale.set_value(volume_pct);
         scale.set_tooltip_text(Some("Volume do canal (0–150%)"));
+
+        let meter = if is_console || is_rack {
+            let pb = ProgressBar::new();
+            pb.add_css_class("audio-meter");
+            pb.set_fraction((volume_pct / 150.0).clamp(0.0, 1.0));
+            pb.set_hexpand(true);
+            Some(pb)
+        } else {
+            None
+        };
+
         let value_label = Label::new(Some(&format!("{volume_pct:.0}%")));
         value_label.add_css_class("audio-value");
+        if is_console {
+            value_label.add_css_class("audio-console-val");
+        } else if is_grid {
+            value_label.add_css_class("audio-grid-hero");
+        }
         value_label.set_width_chars(5);
         let pending: PendingVolume = Rc::new(Cell::new(None));
         connect_volume_slider(
             &scale,
             &value_label,
+            meter.as_ref(),
             &updating,
             &pending,
             VolumeRpc {
@@ -1228,19 +1494,50 @@ fn rebuild_channels(
             });
         }
 
-        if is_console {
+        if is_compact {
+            let inline = GtkBox::new(Orientation::Horizontal, 8);
+            info.set_hexpand(false);
+            info.set_size_request(124, -1);
+            inline.append(&info);
+            inline.append(&scale);
+            inline.append(&value_label);
+            inline.append(&target_dd);
+            inline.append(&mute_btn);
+            inline.append(&remove_btn);
+            card.append(&inline);
+        } else if is_console {
+            card.append(&top);
+            if let Some(ref pb) = meter {
+                card.append(pb);
+            }
+            card.append(&scale);
             value_label.set_halign(gtk4::Align::Center);
             card.append(&value_label);
-            card.append(&scale);
             card.append(&target_dd);
             card.append(&mute_btn);
         } else if is_rack {
+            card.append(&top);
+            if let Some(ref pb) = meter {
+                card.append(pb);
+            }
             let rack_bar = GtkBox::new(Orientation::Horizontal, 10);
             rack_bar.append(&scale);
             rack_bar.append(&value_label);
             rack_bar.append(&mute_btn);
             card.append(&rack_bar);
+        } else if is_grid {
+            card.append(&top);
+            let hero_row = GtkBox::new(Orientation::Horizontal, 10);
+            value_label.set_xalign(0.0);
+            value_label.set_hexpand(true);
+            hero_row.append(&value_label);
+            hero_row.append(&target_dd);
+            card.append(&hero_row);
+            card.append(&scale);
+            mute_btn.set_hexpand(true);
+            card.append(&mute_btn);
         } else {
+            card.append(&top);
             let bottom = GtkBox::new(Orientation::Horizontal, 8);
             bottom.append(&scale);
             bottom.append(&value_label);
@@ -1250,7 +1547,7 @@ fn rebuild_channels(
 
         if is_grid {
             if idx % 2 == 0 {
-                let row = GtkBox::new(Orientation::Horizontal, 8);
+                let row = GtkBox::new(Orientation::Horizontal, 10);
                 row.set_homogeneous(true);
                 row.append(&card);
                 st.channels_box.append(&row);
@@ -1268,6 +1565,7 @@ fn rebuild_channels(
             scale,
             value_label,
             mute: mute_btn,
+            meter,
             pending,
         });
     }
@@ -1284,11 +1582,30 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
         .and_then(|s| s.as_array())
         .cloned()
         .unwrap_or_default();
+    let audio_layout = soberano_theme_style::read_tool_layout("audio");
     if list.is_empty() {
-        let empty = Label::new(Some("Nenhum aplicativo reproduzindo ou gravando áudio agora."));
-        empty.set_xalign(0.0);
-        empty.add_css_class("audio-meta");
-        st.apps_box.append(&empty);
+        if audio_layout == "patchbay" {
+            let bay = GtkBox::new(Orientation::Vertical, 6);
+            bay.add_css_class("audio-patch-empty");
+            let port = Label::new(Some("→ PORTA DE ENTRADA · STANDBY"));
+            port.set_xalign(0.0);
+            port.add_css_class("audio-patch-port");
+            port.set_halign(gtk4::Align::Start);
+            let hint = Label::new(Some(
+                "Nenhum aplicativo reproduzindo ou gravando áudio agora.\nQuando um app iniciar, o bloco de roteamento aparecerá conectado aqui.",
+            ));
+            hint.set_xalign(0.0);
+            hint.set_wrap(true);
+            hint.add_css_class("audio-meta");
+            bay.append(&port);
+            bay.append(&hint);
+            st.apps_box.append(&bay);
+        } else {
+            let empty = Label::new(Some("Nenhum aplicativo reproduzindo ou gravando áudio agora."));
+            empty.set_xalign(0.0);
+            empty.add_css_class("audio-meta");
+            st.apps_box.append(&empty);
+        }
         return;
     }
 
@@ -1369,6 +1686,7 @@ fn rebuild_apps(st: &mut GuiState, streams: &Value, channels: &[(String, String)
         connect_volume_slider(
             &scale,
             &value_label,
+            None,
             &updating,
             &pending,
             VolumeRpc {
@@ -1604,6 +1922,9 @@ fn update_channels_in_place(st: &GuiState, channels: &Value) {
         if (row.scale.value() - pct).abs() > 0.05 {
             row.scale.set_value(pct);
         }
+        if let Some(ref m) = row.meter {
+            m.set_fraction((pct / 150.0).clamp(0.0, 1.0));
+        }
         row.value_label.set_text(&format!("{pct:.0}%"));
     }
     st.updating.set(false);
@@ -1771,7 +2092,8 @@ fn apply_data(state: &Rc<RefCell<GuiState>>, status: Value, devices: Value, stre
             .iter()
             .map(|(id, name)| format!("{id}={name}"))
             .collect();
-        format!("{}|{}", channel_names.join(","), items.join(";"))
+        let lay_tag = soberano_theme_style::read_tool_layout("audio");
+        format!("{}|{}|{}", lay_tag, channel_names.join(","), items.join(";"))
     };
     let scenes_sig = sig_of(&scenes);
 
@@ -2012,7 +2334,20 @@ fn build_ui(app: &Application, socket: PathBuf) {
     output_page.set_margin_start(2);
     output_page.set_margin_end(2);
 
+    let broadcast_bar = GtkBox::new(Orientation::Horizontal, 10);
+    broadcast_bar.add_css_class("audio-broadcast-bar");
+    broadcast_bar.set_visible(false);
+    let broadcast_pill = Label::new(Some("● ON AIR · STREAM DECK"));
+    broadcast_pill.add_css_class("audio-broadcast-pill");
+    let broadcast_sub = Label::new(Some("Aplicativos priorizados no palco superior · Mixer ao vivo"));
+    broadcast_sub.set_xalign(0.0);
+    broadcast_sub.set_hexpand(true);
+    broadcast_sub.add_css_class("audio-meta");
+    broadcast_bar.append(&broadcast_pill);
+    broadcast_bar.append(&broadcast_sub);
+
     let channels_col = GtkBox::new(Orientation::Vertical, 8);
+    channels_col.add_css_class("audio-col-channels");
     channels_col.set_hexpand(true);
     let ch_title = Label::new(Some("CANAIS"));
     ch_title.set_xalign(0.0);
@@ -2033,6 +2368,7 @@ fn build_ui(app: &Application, socket: PathBuf) {
     channels_col.append(&create_row);
 
     let apps_col = GtkBox::new(Orientation::Vertical, 8);
+    apps_col.add_css_class("audio-col-apps");
     apps_col.set_hexpand(true);
     let app_title = Label::new(Some("APLICATIVOS"));
     app_title.set_xalign(0.0);
@@ -2041,18 +2377,27 @@ fn build_ui(app: &Application, socket: PathBuf) {
     let apps_box = GtkBox::new(Orientation::Vertical, 6);
     apps_col.append(&apps_box);
 
+    output_page.append(&broadcast_bar);
     output_page.append(&channels_col);
     output_page.append(&apps_col);
-    apply_audio_layout_chrome(
-        &shell,
-        &header,
-        &notebook,
-        &output_page,
-        &channels_col,
-        &apps_col,
-        &channels_box,
-        &create_row,
-    );
+    let layout_refs = AudioLayoutRefs {
+        shell: shell.clone(),
+        header: header.clone(),
+        notebook: notebook.clone(),
+        output_scroll: output_scroll.clone(),
+        mixer_body: output_page.clone(),
+        channels_col: channels_col.clone(),
+        apps_col: apps_col.clone(),
+        channels_box: channels_box.clone(),
+        create_row: create_row.clone(),
+        broadcast_bar: broadcast_bar.clone(),
+        ch_title: ch_title.clone(),
+        app_title: app_title.clone(),
+        sink_caption: sink_caption.clone(),
+        scene_caption: scene_caption.clone(),
+        save_btn: save_btn.clone(),
+    };
+    apply_audio_layout_chrome(&layout_refs);
 
     output_scroll.set_child(Some(&output_page));
     notebook.append_page(&output_scroll, Some(&Label::new(Some("Mixer"))));
@@ -2126,20 +2471,13 @@ fn build_ui(app: &Application, socket: PathBuf) {
     }));
     let weak = Rc::downgrade(&state);
     {
-        let sh_m = shell.clone();
-        let hd_m = header.clone();
-        let nb_m = notebook.clone();
-        let mb_m = output_page.clone();
-        let cc_m = channels_col.clone();
-        let ac_m = apps_col.clone();
-        let cb_m = state.borrow().channels_box.clone();
-        let cr_m = create_row.clone();
+        let refs_m = layout_refs.clone();
         let weak_m = weak.clone();
         let monitors = watch_theme_changes(
             Rc::clone(&provider_slot),
             window.clone(),
             Rc::new(move || {
-                apply_audio_layout_chrome(&sh_m, &hd_m, &nb_m, &mb_m, &cc_m, &ac_m, &cb_m, &cr_m);
+                apply_audio_layout_chrome(&refs_m);
                 schedule_refresh(&weak_m);
             }),
         );
@@ -2369,5 +2707,18 @@ mod tests {
         }
         assert!(css.contains(".audio-shell"));
         assert!(css.contains("@destructive_color"));
+        for cls in [
+            ".audio-console-strip",
+            ".audio-rack-unit",
+            ".audio-grid-card",
+            ".audio-broadcast-bar",
+            ".audio-patch-node",
+            ".audio-shell.audio-minimal",
+            ".audio-shell.audio-sidebar",
+            ".audio-shell.audio-split",
+            ".audio-shell.audio-compact",
+        ] {
+            assert!(css.contains(cls), "missing layout selector {cls}");
+        }
     }
 }

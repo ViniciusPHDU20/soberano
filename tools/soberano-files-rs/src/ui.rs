@@ -120,6 +120,7 @@ struct PaneState {
     store: gio::ListStore,
     selection: MultiSelection,
     root_box: GtkBox,
+    banner_label: Label,
     tab_bar: GtkBox,
     crumb_stack: Stack,
     crumb_box: GtkBox,
@@ -178,6 +179,9 @@ struct AppCtx {
     css_provider: CssProvider,
     root_box: GtkBox,
     topbar: GtkBox,
+    cyber_badge: Label,
+    fn_bar: GtkBox,
+    statusbar: GtkBox,
     body_box: GtkBox,
     sidebar_scroll: ScrolledWindow,
     sidebar_box: GtkBox,
@@ -301,6 +305,11 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
     // ------------------------------------------------------------------
     let topbar = GtkBox::new(Orientation::Horizontal, 6);
     topbar.add_css_class("sf-topbar");
+
+    let cyber_badge = Label::new(Some("SYS // FILES"));
+    cyber_badge.add_css_class("sf-cyber-badge");
+    cyber_badge.set_visible(cfg.layout == FilesLayout::Cyber);
+    topbar.append(&cyber_badge);
 
     let btn_sidebar = ToggleButton::builder()
         .icon_name("sidebar-show-symbolic")
@@ -470,9 +479,23 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
     sidebar_scroll.set_child(Some(&sidebar_box));
     sidebar_scroll.set_visible(cfg.show_sidebar);
 
-    let pane0 = build_pane(initial_tabs, opts.select_path.clone(), &cfg, &thumbs, &thumb_pool);
+    let pane0 = build_pane(
+        initial_tabs,
+        opts.select_path.clone(),
+        &cfg,
+        &thumbs,
+        &thumb_pool,
+        "PAINEL A · ORIGEM",
+    );
     let right_dir = pane0.borrow().current_dir();
-    let pane1 = build_pane(vec![TabState::new(right_dir)], None, &cfg, &thumbs, &thumb_pool);
+    let pane1 = build_pane(
+        vec![TabState::new(right_dir)],
+        None,
+        &cfg,
+        &thumbs,
+        &thumb_pool,
+        "PAINEL B · DESTINO",
+    );
 
     let split_paned = Paned::new(Orientation::Horizontal);
     split_paned.set_hexpand(true);
@@ -491,6 +514,11 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
     preview_box.add_css_class("sf-preview-pane");
     preview_box.set_width_request(310);
     preview_box.set_visible(cfg.show_preview);
+    let preview_header = Label::new(Some("INSPETOR · PREVIEW RÁPIDO"));
+    preview_header.add_css_class("sf-preview-header");
+    preview_header.set_halign(Align::Fill);
+    preview_header.set_xalign(0.0);
+    preview_box.append(&preview_header);
     let preview_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
@@ -526,6 +554,25 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
     root.append(&progress_box);
 
     // ------------------------------------------------------------------
+    // Commander F-Key Action Deck (visible in Commander layout)
+    // ------------------------------------------------------------------
+    let fn_bar = GtkBox::new(Orientation::Horizontal, 6);
+    fn_bar.add_css_class("sf-fnbar");
+    fn_bar.set_homogeneous(true);
+    fn_bar.set_visible(cfg.layout == FilesLayout::Commander);
+    let fn_dual = Button::with_label("F3 Painel Duplo");
+    let fn_term = Button::with_label("F4 Terminal");
+    let fn_refresh = Button::with_label("F5 Atualizar");
+    let fn_mkdir = Button::with_label("F7 Nova Pasta");
+    let fn_trash = Button::with_label("F8 Lixeira");
+    let fn_hidden = Button::with_label("Ctrl+H Ocultos");
+    for b in [&fn_dual, &fn_term, &fn_refresh, &fn_mkdir, &fn_trash, &fn_hidden] {
+        b.add_css_class("sf-fn-btn");
+        fn_bar.append(b);
+    }
+    root.append(&fn_bar);
+
+    // ------------------------------------------------------------------
     // Statusbar
     // ------------------------------------------------------------------
     let statusbar = GtkBox::new(Orientation::Horizontal, 12);
@@ -552,6 +599,9 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
         css_provider,
         root_box: root.clone(),
         topbar: topbar.clone(),
+        cyber_badge: cyber_badge.clone(),
+        fn_bar: fn_bar.clone(),
+        statusbar: statusbar.clone(),
         body_box: body.clone(),
         sidebar_scroll: sidebar_scroll.clone(),
         sidebar_box: sidebar_box.clone(),
@@ -637,6 +687,41 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
                 set_toast(&c, &e);
             }
         });
+    }
+
+    // Wire Commander F-key bar actions
+    {
+        let b_dual = btn_dual.clone();
+        fn_dual.connect_clicked(move |_| b_dual.set_active(!b_dual.is_active()));
+    }
+    {
+        let c = Rc::clone(&ctx);
+        fn_term.connect_clicked(move |_| {
+            let dir = c.panes[c.active_pane.get()].borrow().current_dir();
+            let pref = c.cfg.borrow().terminal_cmd.clone();
+            if let Err(e) = open_terminal_in(&dir, &pref) {
+                set_toast(&c, &e);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctx);
+        fn_refresh.connect_clicked(move |_| {
+            reload_pane(&c, c.active_pane.get());
+            rebuild_sidebar(&c);
+        });
+    }
+    {
+        let c = Rc::clone(&ctx);
+        fn_mkdir.connect_clicked(move |_| prompt_new_folder(&c, c.active_pane.get()));
+    }
+    {
+        let c = Rc::clone(&ctx);
+        fn_trash.connect_clicked(move |_| trash_selected(&c, c.active_pane.get()));
+    }
+    {
+        let b_hid = btn_hidden.clone();
+        fn_hidden.connect_clicked(move |_| b_hid.set_active(!b_hid.is_active()));
     }
 
     // Cancel async operation
@@ -814,11 +899,21 @@ fn build_pane(
     cfg: &FilesConfig,
     thumbs: &Rc<RefCell<ThumbCache>>,
     thumb_pool: &ThumbPool,
+    banner_title: &str,
 ) -> Rc<RefCell<PaneState>> {
     let root_box = GtkBox::new(Orientation::Vertical, 0);
     root_box.add_css_class("sf-pane");
     root_box.set_hexpand(true);
     root_box.set_vexpand(true);
+
+    let banner_label = Label::new(Some(banner_title));
+    banner_label.add_css_class("sf-pane-banner");
+    banner_label.set_halign(Align::Fill);
+    banner_label.set_xalign(0.0);
+    banner_label.set_visible(matches!(
+        cfg.layout,
+        FilesLayout::Commander | FilesLayout::Cyber
+    ));
 
     // Tab bar
     let tab_bar = GtkBox::new(Orientation::Horizontal, 4);
@@ -1151,6 +1246,7 @@ fn build_pane(
         "list"
     });
 
+    root_box.append(&banner_label);
     root_box.append(&tab_bar);
     root_box.append(&path_row);
     root_box.append(&col_header);
@@ -1164,6 +1260,7 @@ fn build_pane(
         store,
         selection,
         root_box,
+        banner_label,
         tab_bar,
         crumb_stack,
         crumb_box,
@@ -1576,8 +1673,26 @@ fn apply_system_gtk_settings() {
 
 fn apply_files_layout_chrome(ctx: &Rc<AppCtx>) {
     let lay = ctx.cfg.borrow().layout;
+    for l in FilesLayout::ALL {
+        ctx.root_box.remove_css_class(&format!("sf-lay-{}", l.slug()));
+    }
+    ctx.root_box.add_css_class(&format!("sf-lay-{}", lay.slug()));
     ctx.topbar.remove_css_class("sf-topbar-bottom");
     ctx.sidebar_box.remove_css_class("sf-sidebar-right");
+
+    let sb_width = if lay == FilesLayout::Compact { 174 } else { 216 };
+    ctx.sidebar_scroll.set_width_request(sb_width);
+    ctx.sidebar_box.set_width_request(sb_width);
+    ctx.cyber_badge.set_visible(lay == FilesLayout::Cyber);
+    ctx.fn_bar.set_visible(lay == FilesLayout::Commander);
+    ctx.statusbar.set_visible(lay != FilesLayout::Focus);
+    ctx.preview_box
+        .set_width_request(if lay == FilesLayout::Studio { 340 } else { 310 });
+
+    let show_banners = matches!(lay, FilesLayout::Commander | FilesLayout::Cyber);
+    for id in 0..2 {
+        ctx.panes[id].borrow().banner_label.set_visible(show_banners);
+    }
 
     // Topbar at top vs bottom deck
     if lay == FilesLayout::BottomBar {
@@ -1603,19 +1718,30 @@ fn apply_files_layout_chrome(ctx: &Rc<AppCtx>) {
     match lay {
         FilesLayout::Focus => {
             ctx.sidebar_scroll.set_visible(false);
+            ctx.panes[1].borrow().root_box.set_visible(false);
+            ctx.preview_box.set_visible(false);
         }
         FilesLayout::Commander => {
             ctx.sidebar_scroll.set_visible(false);
+            ctx.panes[1].borrow().root_box.set_visible(true);
+            ctx.preview_box.set_visible(false);
+            ctx.btn_dual.set_active(true);
+        }
+        FilesLayout::Cyber => {
+            ctx.sidebar_scroll.set_visible(ctx.cfg.borrow().show_sidebar);
             ctx.panes[1].borrow().root_box.set_visible(true);
             ctx.btn_dual.set_active(true);
         }
         FilesLayout::Studio => {
             ctx.sidebar_scroll.set_visible(ctx.cfg.borrow().show_sidebar);
+            ctx.panes[1].borrow().root_box.set_visible(false);
             ctx.preview_box.set_visible(true);
             ctx.btn_preview.set_active(true);
         }
         FilesLayout::Gallery => {
             ctx.sidebar_scroll.set_visible(ctx.cfg.borrow().show_sidebar);
+            ctx.panes[1].borrow().root_box.set_visible(false);
+            ctx.preview_box.set_visible(false);
             for id in 0..2 {
                 let p = ctx.panes[id].borrow();
                 p.col_header.set_visible(false);
@@ -1625,9 +1751,24 @@ fn apply_files_layout_chrome(ctx: &Rc<AppCtx>) {
             }
         }
         _ => {
-            ctx.sidebar_scroll.set_visible(ctx.cfg.borrow().show_sidebar);
+            let (show_sb, dual, prev, mode) = {
+                let c = ctx.cfg.borrow();
+                (c.show_sidebar, c.dual_pane, c.show_preview, c.view_mode)
+            };
+            ctx.sidebar_scroll.set_visible(show_sb);
+            ctx.panes[1].borrow().root_box.set_visible(dual);
+            ctx.preview_box.set_visible(prev);
+            let child = if mode == ViewMode::Grid { "grid" } else { "list" };
+            for id in 0..2 {
+                let p = ctx.panes[id].borrow();
+                p.col_header.set_visible(mode != ViewMode::Grid);
+                if !p.visible_entries.is_empty() {
+                    p.view_stack.set_visible_child_name(child);
+                }
+            }
         }
     }
+    update_pane_focus_styles(ctx);
 }
 
 fn reload_css(ctx: &Rc<AppCtx>) {
@@ -1877,13 +2018,28 @@ fn populate_pane_store(
 
     // Update Rust state and clone GTK handles, then DROP `borrow_mut` completely
     // before mutating `ListStore` or `MultiSelection` (which fire signals synchronously!).
+    let auto_select_studio = {
+        let c = ctx.cfg.borrow();
+        (c.show_preview || c.layout == FilesLayout::Studio) && ctx.active_pane.get() == pane_id
+    };
     let (store, empty_label, view_stack, selection, select_idx) = {
         let mut p = ctx.panes[pane_id].borrow_mut();
         p.visible_entries = entries;
         let pending_sel = p.pending_select.take();
         let select_idx = pending_sel
             .as_ref()
-            .and_then(|target| p.visible_entries.iter().position(|e| &e.path == target));
+            .and_then(|target| p.visible_entries.iter().position(|e| &e.path == target))
+            .or_else(|| {
+                if auto_select_studio && !p.visible_entries.is_empty() {
+                    p.visible_entries
+                        .iter()
+                        .position(|e| !e.is_dir && matches!(e.kind, FileKind::Image | FileKind::Code | FileKind::Document))
+                        .or_else(|| p.visible_entries.iter().position(|e| !e.is_dir))
+                        .or(Some(0))
+                } else {
+                    None
+                }
+            });
         (
             p.store.clone(),
             p.empty_label.clone(),
