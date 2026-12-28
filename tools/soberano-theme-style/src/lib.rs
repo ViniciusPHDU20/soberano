@@ -153,7 +153,7 @@ pub fn map_font_preset(preset: &str) -> Option<&'static str> {
         "crimson-pro" => Some("'Crimson Pro', 'Noto Serif', serif"),
         "gentium" => Some("'Gentium Plus', 'Noto Serif', serif"),
         "hack" => Some("'Hack', 'JetBrainsMono Nerd Font', monospace"),
-        // Wave-2 Store exclusive typography (48/48 total distinct Arch extra families)
+        // Store exclusive typography (48/48 total distinct Arch extra families)
         "ipaex" | "ipaexgothic" => Some("'IPAexGothic', 'Noto Sans CJK JP', sans-serif"),
         "iawriter" | "iawriter-duo" => Some("'iMWritingDuo Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
         "geist-mono" | "geist" => Some("'GeistMono Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
@@ -2176,7 +2176,7 @@ pub fn write_steam_opacity_setting(opacity: u32) -> std::io::Result<()> {
 }
 
 // ============================================================================
-// Unified Level-3 App Overrides ("Mother Theme + Independent Child Materials")
+// Per-App Visual Overrides (Layer 2: System Theme + Optional Per-App Material/Layout)
 // ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3565,7 +3565,7 @@ fn parse_app_themes_toml(raw: &str) -> Vec<(String, AppThemeOverride)> {
 
 fn format_app_themes_toml(entries: &[(String, AppThemeOverride)]) -> String {
     let mut s = String::from(
-        "# Soberano Level-3 per-app visual overrides (auto-managed by Studio & apps)\n\
+        "# Soberano per-app visual overrides (auto-managed by Studio & apps)\n\
          # Apps omitted here inherit 100% of the active Soberano Mother theme.\n\n",
     );
     for (slug, ov) in entries {
@@ -3646,7 +3646,7 @@ pub fn reset_all_app_theme_overrides() -> std::io::Result<()> {
 }
 
 impl ThemeUiStyle {
-    /// Resolves the active Mother theme plus any Level-3 per-app override
+    /// Resolves the active System theme plus any per-app override (Layer 2)
     /// (`material`, `opacity`) for `app_slug`.
     /// When the app has no override (`Auto`), returns the exact Mother style
     /// and Mother texture CSS bit-for-bit.

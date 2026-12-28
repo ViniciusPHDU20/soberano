@@ -4,14 +4,14 @@
 **Ambiente:** CachyOS, kernel `7.3.9-2-cachyos`, PipeWire `1.6.12`, WirePlumber `0.5.21`,
 `pipewire-pulse` ativo, `pactl 15.0.0`, `pw-play`/`pw-record`/`pw-cli`/`pw-dump`.
 **Isolamento:** todo o spike rodou em um PipeWire próprio dentro de
-`dbus-run-session` com `XDG_RUNTIME_DIR=/tmp/opencode/pw-spike/...` e
-`PIPEWIRE_REMOTE`/`PIPEWIRE_RUNTIME_DIR` removidos. A sessão viva do operador
+`dbus-run-session` com `XDG_RUNTIME_DIR=/tmp/soberano-audio-dev/pw-spike/...` e
+`PIPEWIRE_REMOTE`/`PIPEWIRE_RUNTIME_DIR` removidos. A sessão gráfica ativa
 (`wayland-1`, `XDG_RUNTIME_DIR=/run/user/1000`) não foi tocada.
 
 ## Receita do ambiente isolado
 
 ```bash
-export XDG_RUNTIME_DIR=/tmp/opencode/pw-spike/run
+export XDG_RUNTIME_DIR=/tmp/soberano-audio-dev/pw-spike/run
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 unset PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR
 dbus-run-session -- bash -c '
@@ -253,7 +253,7 @@ enable --now soberano-audiod.service`).
      com `window.present()`.
 - **Rollback**: `systemctl --user disable --now soberano-audiod.service` +
   `pkill -f '(^|/)soberano-audiod(-rs)?([[:space:]]|$)'`; o sink padrão original está registrado em
-  `/tmp/opencode/live-audio-backup.txt` (e o serviço restaura o hardware ao
+  `/tmp/soberano-audio-dev/live-audio-backup.txt` (e o serviço restaura o hardware ao
   parar).
 
 ## Spike do microfone virtual e Fase 3 (2026-12-21)

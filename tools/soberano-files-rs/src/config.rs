@@ -292,7 +292,7 @@ impl FilesConfig {
         cfg
     }
 
-    /// Pulls Level-3 Studio overrides (`~/.cache/soberano_app_themes.toml` `[files]`)
+    /// Pulls per-app Studio overrides (Layer 2) (`~/.cache/soberano_app_themes.toml` `[files]`)
     /// so Soberano Studio and the in-app Style popover stay 100% synchronized.
     pub fn sync_from_shared_override(&mut self) {
         let ov = soberano_theme_style::read_app_theme_override("files");

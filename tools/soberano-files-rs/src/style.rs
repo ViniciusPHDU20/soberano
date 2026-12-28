@@ -17,7 +17,7 @@ pub fn build_css(cfg: &FilesConfig) -> String {
     let base_op = (cfg.surface_opacity.clamp(65, 100) as f32) / 100.0;
     base_st.shell_bg_alpha = base_op;
 
-    // Apply shared Level-3 SuiteMaterial (when Auto, delegates to Mother texture_css!)
+    // Apply shared per-app SuiteMaterial (Layer 2) (when Auto, delegates to Mother texture_css!)
     let (mat_st, material_css) = cfg.material.to_suite().apply_to_suite_style_inner(
         base_st,
         ".sf-root",

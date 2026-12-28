@@ -19,7 +19,7 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 STORE_DIR="${HOME}/WORKSPACE_CORE/2_Projetos_e_Bots/soberano-themes"
 BASE_QCOW="${HOME}/VMs/soberano-test/base-arch.qcow2"
 SSH_PORT="2225"
-SHOTS_DIR="/tmp/opencode/store-dashboard-shots"
+SHOTS_DIR="/tmp/soberano-qa/store-dashboard-shots"
 KEEP_VM=false
 
 while [ $# -gt 0 ]; do

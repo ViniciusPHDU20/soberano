@@ -271,7 +271,7 @@ flowchart LR
 - **`v2.3.2`**: `soberano-lock-rs` mit **23 lebendigen 60-FPS-GPU-Architekturen** (12 WGSL-Ebenen, 3D-Parallaxe + `wl_pointer`-Spotlight, 32-Tap-Vogel-Blur, automatische **Wallpaper-Engine**-Integration), **23 exklusiven DSP-`.opus`-Sets** (`lock`/`key`/`error`/`open` via `pw-play -P`) und eigenem Studio-Tab **`Lock · 23`** (23 1:1-Cairo-Vorschauen + `Sound: ON/OFF`).
 - **`v2.3.1`**: Optionaler **Headless-Autonom-Modus** (`soberano-sysup-helper` + wildcard-freie `visudo`-Regel + Spiel/Akku-Schutz), echtes Live-Hot-Reload über inotify in allen GTK4-Panels sowie E2E-QA in sauberen KVM-VMs für **Arch Linux (`24/24 PASS`)** und **CachyOS (`26/26 PASS`)**.
 - **`v2.3.0`**: Natives `soberano-lock-rs`, `soberano-audiod` (`2,6 MB PSS`) + `soberano-audiod-rs`, `soberano-sysup-rs`, `soberano-cleanup-legacy.sh` und `eglSwapInterval(0)` für echte `165 swaps/s` auf `165 Hz`.
-- **`v2.2.3` – `v2.1.4`**: Integrierter **Steam Workshop** mit QR-Login und `SFW`/`18+`-Filtern, adaptiver S4-Ruhezustand (Limine/GRUB/systemd-boot/Btrfs/ZRAM/NVIDIA), minimaler Input-Lag (`immediate = true`, PipeWire `256` Frames), `--live-restore` nach GameMode, 20 Wave-2-Themes (7 helle + 6 Valve + 7 Analog/CRT), SHA-256-Store-Updates und null `jq` zur Laufzeit.
+- **`v2.2.3` – `v2.1.4`**: Integrierter **Steam Workshop** mit QR-Login und `SFW`/`18+`-Filtern, adaptiver S4-Ruhezustand (Limine/GRUB/systemd-boot/Btrfs/ZRAM/NVIDIA), minimaler Input-Lag (`immediate = true`, PipeWire `256` Frames), `--live-restore` nach GameMode, 20 Themes (7 helle + 6 Valve + 7 Analog/CRT), SHA-256-Store-Updates und null `jq` zur Laufzeit.
 
 ---
 

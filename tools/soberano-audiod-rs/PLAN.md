@@ -427,7 +427,7 @@ Objetivo: provar no PipeWire 1.6.12 + WirePlumber 0.5.21 qual topologia funciona
 
 Tarefas:
 
-1. Subir um PipeWire isolado de teste (runtime dir próprio em `/tmp/opencode/pw-spike`, ou sessão viva apenas com nós `soberano-test-*` e limpeza garantida) com `pipewire` + `wireplumber` + `pipewire-pulse`.
+1. Subir um PipeWire isolado de teste (runtime dir próprio em `/tmp/soberano-audio-dev/pw-spike`, ou sessão viva apenas com nós `soberano-test-*` e limpeza garantida) com `pipewire` + `wireplumber` + `pipewire-pulse`.
 2. Criar via `pw-cli`/probe Rust um sink virtual `adapter` + `support.null-audio-sink` com as propriedades da seção 3.2; confirmar em `pw-dump`/`wpctl status`.
 3. Testar rota canal → hardware por **A** (links `link-factory` nas portas monitor → sink físico) e **B** (`module-loopback`); reproduzir tom senoidal (`pw-cat`/`ffmpeg`) e capturar para medir latência e confirmar áudio não silencioso; confirmar que `monitor.channel-volumes=true` faz o volume do sink afetar a saída.
 4. Testar movimento de app por metadado `default`/`target.node` (id do nó do stream → id do sink virtual) e comparar com `pactl move-sink-input`.
@@ -456,7 +456,7 @@ Critério de aceite: com o daemon rodando, criar canal via CLI, mover um app rea
 - `install.sh`: symlinks, seed de `~/.config/soberano/audio/config.toml` + `scenes/default.toml` se ausentes.
 - `scripts/soberano-update.sh`: `LOCAL_BINARIES` + symlinks (~linha 404).
 - `config/hypr/config/binds.lua`: bind novo `Super + Alt + O` → `$HOME/dotfiles/scripts/soberano-audiod-rs gui` (tecla livre na lista atual; `Super+Alt+M` já é o menu de sons, `Super+Alt+A` é animações). Binds `XF86Audio*` continuam com `wpctl` (master do hardware, funciona mesmo com o daemon parado).
-- `tools/README.md` (nova linha na tabela) e `opencode_changes.md`.
+- `tools/README.md` (nova linha na tabela de crates).
 - Feito: left-click do módulo custom `tape` da Wayle trocado de `pavucontrol` para `soberano-audio`; módulo `[modules.volume]` da Wayle permanece intocado.
 
 Critério de aceite: `./tools/build.sh --only soberano-audiod-rs --portable --no-sudo` gera `scripts/soberano-audiod-rs`; serviço sobe no login; `Super + Alt + O` abre a GUI temática; GUI controla tudo que a CLI controla; `qa-vm.sh --static-only` sem regressão.
@@ -478,7 +478,7 @@ Critério de aceite: trocar saída padrão aplica o perfil correspondente; app d
 - EQ 3 bandas por canal via `module-filter-chain` (`builtin:biquad`) ou `module-parametric-equalizer` (validado no spike), com presets persistidos na cena.
 - Medidores peak/RMS via stream de captura do monitor do canal (ou filtro de medição), publicados no IPC só para assinantes (sem wakeups quando ninguém assina).
 - Delay/sync por canal, mute groups, balanço L/R.
-- Empacotamento/limpeza de docs e handoff `AGENTS.md` para o agy.
+- Empacotamento e documentação final da crate.
 
 Critério de aceite: EQ audível e mensurável (resposta em frequência via sweep/captura), medidores batem com o sinal, overhead de CPU/latência medido e documentado.
 
@@ -496,7 +496,6 @@ Critério de aceite: EQ audível e mensurável (resposta em frequência via swee
 | `config/hypr/config/binds.lua` | Bind `Super + Alt + O` → `soberano-audiod-rs gui` (tecla livre; `XF86Audio*` intactos com `wpctl`) |
 | `config/wayle/config.toml` | Sem mudança no MVP; futuramente módulo custom ou trocar clique do `tape` (só com aprovação) |
 | `tools/README.md` | Linha do crate na tabela e contagem de crates |
-| `opencode_changes.md` | Registro de cada etapa/commit |
 
 Não mexer em: `soberano-soundd-rs` (sons de UI), `soberano-wallpaper-watcher-rs` (usa `pactl` para auto-mute), `config/pipewire/.../50-soberano-lowlatency.conf`, binds `XF86Audio*`. `pavucontrol` permanece instalado nesta máquina como ferramenta de emergência, mas não é mais dependência do `install.sh`.
 
@@ -506,7 +505,7 @@ Não mexer em: `soberano-soundd-rs` (sons de UI), `soberano-wallpaper-watcher-rs
 
 - **Unitários:** parsing/validação de config e cenas, merge cena→estado, regras de app (match exato/glob/prioridade), protocolo JSON-RPC, mapeamento de volume cúbico.
 - **FakeBackend:** daemon completo sem PipeWire (coordenador + IPC + CLI + persistência) em `cargo test`.
-- **Integração PipeWire isolada:** runtime dir próprio em `/tmp/opencode/` com PipeWire/WirePlumber/pipewire-pulse; sem tocar na sessão viva do operador. Testes `#[ignore]` rodados com `cargo test -- --ignored`.
+- **Integração PipeWire isolada:** runtime dir próprio em `/tmp/soberano-audio-dev/` com PipeWire/WirePlumber/pipewire-pulse; sem tocar na sessão gráfica ativa. Testes `#[ignore]` rodados com `cargo test -- --ignored`.
 - **Matriz de aceite manual (sessão viva, com cuidado):**
   1. Daemon sobe, cria canal, `wpctl status`/`pw-dump` mostram o nó `soberano.channel.*`.
   2. App real (ex.: `mpv`/`firefox`) movido para o canal toca no hardware alvo; volume/mute do app, do canal e do hardware agem de forma independente.

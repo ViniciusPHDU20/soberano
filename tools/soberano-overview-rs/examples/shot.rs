@@ -18,8 +18,8 @@ fn main() {
             for pixel in preview.bytes.as_chunks::<4>().0 {
                 ppm.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
             }
-            std::fs::write("/tmp/opencode/preview.ppm", ppm).unwrap();
-            println!("ok: {}x{} -> /tmp/opencode/preview.ppm", preview.width, preview.height);
+            std::fs::write("/tmp/soberano-overview-preview.ppm", ppm).unwrap();
+            println!("ok: {}x{} -> /tmp/soberano-overview-preview.ppm", preview.width, preview.height);
         }
         None => println!("captura falhou"),
     }
