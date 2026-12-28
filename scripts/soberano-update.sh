@@ -211,7 +211,7 @@ offer_legacy_retirement() {
         mkdir -p "$STATE_DIR" 2>/dev/null || true
         printf '%s\n' "$sig" > "$stamp" 2>/dev/null || true
         notify "Pacotes Legados Removíveis" \
-            "Substituídos pela suíte Rust Soberano: ${sig}. Abra Alt + U (Remover Legados) ou rode soberano-cleanup-legacy." \
+            "Substituídos pela suíte Rust Soberano: ${sig}. Abra Super + Alt + U (Remover Legados) ou rode soberano-cleanup-legacy." \
             "low"
     fi
 }
@@ -560,7 +560,7 @@ check_sysup_helper_notice() {
         printf ':: Dica Modo Autônomo: o helper root está numa versão anterior. Para atualizar (1 senha): sudo "%s" --install-auto-helper --user "%s"\n' "$src" "$USER"
     else
         notify "Modo Autônomo: helper atualizado disponível" \
-            "Sua cópia root do Modo Autônomo está numa versão anterior. Para atualizar: abra Alt + U (Revogar/Ativar) ou rode soberano-doctor." \
+            "Sua cópia root do Modo Autônomo está numa versão anterior. Para atualizar: abra Super + Alt + U (Revogar/Ativar) ou rode soberano-doctor." \
             "low"
     fi
 }

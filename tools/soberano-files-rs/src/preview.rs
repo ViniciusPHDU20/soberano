@@ -264,6 +264,7 @@ pub struct PreviewPayload {
     pub modified_label: String,
     pub perms_label: String,
     pub symlink_target: Option<String>,
+    pub extra_meta: Vec<(String, String)>,
     pub body: PreviewBody,
 }
 
@@ -338,9 +339,55 @@ pub fn build_preview_payload(entry: &FileEntry) -> PreviewPayload {
         PreviewBody::MetadataOnly
     };
 
+    let mut extra_meta: Vec<(String, String)> = if entry.is_dir {
+        Vec::new()
+    } else if crate::vault::is_vault_file(&entry.path) {
+        if let Ok(hdr) = crate::vault::inspect_vault_header(&entry.path) {
+            vec![
+                ("Cifra".to_string(), "XChaCha20-Poly1305 AEAD".to_string()),
+                (
+                    "Argon2id".to_string(),
+                    format!("{} MiB · t={} · p={}", hdr.mem_kib / 1024, hdr.t_cost, hdr.p_cost),
+                ),
+                ("Formato".to_string(), format!("Soberano Vault v{}", hdr.version)),
+            ]
+        } else {
+            Vec::new()
+        }
+    } else if matches!(
+        entry.kind,
+        FileKind::Video | FileKind::Audio | FileKind::Executable
+    ) {
+        crate::power_tools::probe_rich_metadata(&entry.path)
+            .summary_lines
+            .into_iter()
+            .filter(|(k, _)| k != "Tamanho")
+            .take(6)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if crate::archive_trash::is_inside_trash(&entry.path) {
+        if let Some(item) = crate::archive_trash::list_trash_items()
+            .into_iter()
+            .find(|t| t.file_path == entry.path)
+        {
+            extra_meta.push((
+                "Local original".to_string(),
+                item.original_path.display().to_string(),
+            ));
+            if !item.deletion_date.is_empty() {
+                extra_meta.push(("Excluído em".to_string(), item.deletion_date));
+            }
+        }
+    }
+
     PreviewPayload {
         title: entry.name.clone(),
-        kind_label: if entry.ext_lower.is_empty() {
+        kind_label: if crate::vault::is_vault_file(&entry.path) {
+            "Cofre Soberano (.svault)".to_string()
+        } else if entry.ext_lower.is_empty() {
             entry.kind.label().to_string()
         } else {
             format!("{} (.{})", entry.kind.label(), entry.ext_lower)
@@ -349,6 +396,7 @@ pub fn build_preview_payload(entry: &FileEntry) -> PreviewPayload {
         modified_label,
         perms_label,
         symlink_target: entry.symlink_target.clone(),
+        extra_meta,
         body,
     }
 }

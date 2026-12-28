@@ -133,6 +133,128 @@ pub fn set_executable(path: &Path, executable: bool) -> Result<(), String> {
         .map_err(|e| format!("Falha ao aplicar permissões: {e}"))
 }
 
+pub fn set_mode(path: &Path, new_mode: u32) -> Result<(), String> {
+    let masked = new_mode & 0o7777;
+    fs::set_permissions(path, fs::Permissions::from_mode(masked))
+        .map_err(|e| format!("Falha ao aplicar permissões ({:04o}): {e}", masked))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DirSummary {
+    pub total_bytes: u64,
+    pub files: usize,
+    pub dirs: usize,
+    pub symlinks: usize,
+}
+
+/// Off-thread cancellable recursive measurement for single or multiple paths
+/// (used by the Properties modal without blocking GTK4). Never dereferences symlinks.
+pub fn compute_tree_summary(paths: &[PathBuf], cancel: &AtomicBool) -> DirSummary {
+    let mut out = DirSummary::default();
+    let mut stack: Vec<(PathBuf, bool)> = paths.iter().cloned().map(|p| (p, true)).collect();
+    while let Some((p, is_root)) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            out.symlinks += 1;
+            continue;
+        }
+        if meta.is_dir() {
+            if !is_root || paths.len() > 1 {
+                out.dirs += 1;
+            }
+            if let Ok(rd) = fs::read_dir(&p) {
+                for dent in rd.flatten() {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    stack.push((dent.path(), false));
+                }
+            }
+        } else {
+            out.files += 1;
+            out.total_bytes = out.total_bytes.saturating_add(meta.len());
+        }
+    }
+    out
+}
+
+/// Detects destination collisions prior to starting copy/move operations.
+pub fn detect_conflicts(sources: &[PathBuf], dest_dir: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut out = Vec::new();
+    for src in sources {
+        let Some(name) = src.file_name() else {
+            continue;
+        };
+        let dst = dest_dir.join(name);
+        if dst != *src && fs::symlink_metadata(&dst).is_ok() {
+            out.push((src.clone(), dst));
+        }
+    }
+    out
+}
+
+/// Computes SHA-256 and MD5 digests off-thread using standard coreutils with cancel support.
+pub fn compute_checksums(path: &Path, cancel: &AtomicBool) -> Result<(String, String), String> {
+    if !path.is_file() {
+        return Err("Checksums estão disponíveis apenas para arquivos regulares.".to_string());
+    }
+    let sha256 = run_hash_cmd("sha256sum", path, cancel)?;
+    let md5 = run_hash_cmd("md5sum", path, cancel)?;
+    Ok((sha256, md5))
+}
+
+fn run_hash_cmd(bin: &str, path: &Path, cancel: &AtomicBool) -> Result<String, String> {
+    if !command_exists(bin) {
+        return Err(format!("Utilitário '{bin}' não encontrado no sistema."));
+    }
+    let mut child = Command::new(bin)
+        .arg("--")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Falha ao executar {bin}: {e}"))?;
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Cálculo cancelado.".to_string());
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(e) => return Err(format!("Erro aguardando {bin}: {e}")),
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Falha ao ler saída de {bin}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{bin} falhou: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let line = String::from_utf8_lossy(&out.stdout);
+    let digest = line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('\\')
+        .to_string();
+    if digest.is_empty() {
+        return Err(format!("Saída inesperada de {bin}."));
+    }
+    Ok(digest)
+}
+
 /// Sends paths to the Freedesktop Trash via GIO (never silently falls back to unlink).
 pub fn trash_paths(paths: &[PathBuf]) -> Result<usize, String> {
     let mut trashed = 0usize;
@@ -220,12 +342,27 @@ fn copy_file_streaming(
 ) -> io::Result<()> {
     let mut reader = File::open(src)?;
     let meta = reader.metadata()?;
-    let mut writer = File::create(dst)?;
-    let mut buf = vec![0u8; 256 * 1024];
     let name = src
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
+
+    // Instant zero-copy CoW reflink on Btrfs/XFS when supported by both source and destination.
+    if !cancel.load(Ordering::Relaxed) && crate::archive_trash::try_reflink_file(src, dst) {
+        let _ = fs::set_permissions(dst, meta.permissions());
+        *done_bytes = done_bytes.saturating_add(meta.len());
+        on_progress(OpProgress {
+            done_bytes: *done_bytes,
+            total_bytes,
+            done_items,
+            total_items,
+            current_item: name,
+        });
+        return Ok(());
+    }
+
+    let mut writer = File::create(dst)?;
+    let mut buf = vec![0u8; 256 * 1024];
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -499,6 +636,7 @@ pub fn undo_action(action: &UndoAction) -> Result<usize, String> {
 }
 
 /// Safely extracts an archive into a dedicated subdirectory (prevents tar bombs).
+#[cfg(test)]
 pub fn extract_archive(archive: &Path, dest_parent: &Path) -> Result<PathBuf, String> {
     let fname = archive
         .file_name()
@@ -562,7 +700,8 @@ pub fn extract_archive(archive: &Path, dest_parent: &Path) -> Result<PathBuf, St
     }
 }
 
-/// Compresses `sources` inside `base_dir` into `.zip` or `.tar.zst` via `bsdtar`.
+/// Compresses `sources` inside `base_dir` into `.zip`, `.tar.zst`, `.tar.gz`, or `.7z`.
+#[cfg(test)]
 pub fn compress_paths(
     sources: &[PathBuf],
     base_dir: &Path,
@@ -571,16 +710,52 @@ pub fn compress_paths(
     if sources.is_empty() {
         return Err("Selecione ao menos um item para compactar.".to_string());
     }
+    let clean_name = validate_entry_name(archive_name)?;
+    let lower = clean_name.to_ascii_lowercase();
+    let dest = unique_dest_path(base_dir, clean_name);
+
+    if lower.ends_with(".7z") {
+        if !command_exists("7z") {
+            return Err("Utilitário '7z' (7zip) não encontrado.".to_string());
+        }
+        let mut cmd = Command::new("7z");
+        cmd.args(["a", "-y"]).arg(&dest).current_dir(base_dir);
+        for src in sources {
+            if let Some(rel) = src
+                .strip_prefix(base_dir)
+                .ok()
+                .or_else(|| src.file_name().map(Path::new))
+            {
+                cmd.arg(rel);
+            }
+        }
+        let out = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("Falha ao executar 7z: {e}"))?;
+        return if out.status.success() {
+            Ok(dest)
+        } else {
+            let _ = fs::remove_file(&dest);
+            Err(format!(
+                "Erro ao compactar (.7z): {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        };
+    }
+
     if !command_exists("bsdtar") {
         return Err("Utilitário bsdtar (libarchive) não encontrado.".to_string());
     }
-    let clean_name = validate_entry_name(archive_name)?;
-    let dest = unique_dest_path(base_dir, clean_name);
     let mut cmd = Command::new("bsdtar");
-    if clean_name.to_ascii_lowercase().ends_with(".zip") {
+    if lower.ends_with(".zip") {
         cmd.args(["-a", "-cf"]);
-    } else if clean_name.to_ascii_lowercase().ends_with(".tar.zst") {
+    } else if lower.ends_with(".tar.zst") {
         cmd.args(["--zstd", "-cf"]);
+    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        cmd.args(["-czf"]);
     } else {
         cmd.args(["-a", "-cf"]);
     }
@@ -787,6 +962,43 @@ mod tests {
             assert!(extract_archive(&bad_arc, &ext_parent).is_err());
             let after_cnt = fs::read_dir(&ext_parent).unwrap().count();
             assert_eq!(before_cnt, after_cnt, "corrupt archive left empty dir behind!");
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mode_tree_summary_conflicts_and_checksums_work() {
+        let base = std::env::temp_dir().join(format!("soberano-files-meta-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let sub = base.join("sub");
+        let dst = base.join("dst");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+
+        let f = base.join("hello.txt");
+        fs::write(&f, "soberano").unwrap();
+        let f2 = sub.join("nested.bin");
+        fs::write(&f2, [1u8, 2, 3, 4, 5]).unwrap();
+        fs::write(dst.join("hello.txt"), "old").unwrap();
+
+        set_mode(&f, 0o640).unwrap();
+        assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o640);
+
+        let cancel = AtomicBool::new(false);
+        let sum = compute_tree_summary(&[base.clone()], &cancel);
+        assert_eq!(sum.files, 3);
+        assert_eq!(sum.dirs, 2);
+        assert_eq!(sum.total_bytes, 8 + 5 + 3);
+
+        let conflicts = detect_conflicts(&[f.clone(), f2.clone()], &dst);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].0, f);
+
+        if command_exists("sha256sum") && command_exists("md5sum") {
+            let (sha, md5) = compute_checksums(&f, &cancel).unwrap();
+            assert_eq!(sha.len(), 64);
+            assert_eq!(md5.len(), 32);
         }
 
         let _ = fs::remove_dir_all(&base);

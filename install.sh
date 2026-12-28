@@ -872,6 +872,10 @@ if [ "$INSTALL_PROFILE" = "minimal" ]; then
         wl-clipboard
         brightnessctl
         libnotify
+        7zip
+        gvfs
+        udisks2
+        fuse2
         gtk4
         gtk4-layer-shell
         adw-gtk-theme
@@ -950,10 +954,16 @@ else
         otf-monaspace
         ttf-go-nerd
 
-        # Desktop Apps (bound in variables.lua)
-        nemo
+        # Desktop Apps (bound in variables.lua — gerenciador de arquivos é o soberano-files-rs nativo)
         firefox
         gnome-text-editor
+
+        # Soberano Files Runtime Backends (AES-256 7z/volumes, montagem USB/SFTP/SMB, AppImage)
+        7zip
+        gvfs
+        gvfs-smb
+        udisks2
+        fuse2
 
         # Utilities & Shell Stack
         kitty

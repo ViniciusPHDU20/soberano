@@ -212,7 +212,7 @@ fi
 
 # 1.11 Migrations integrity + soberano-doctor preflight gates present
 mig_cnt=$(find "$CHECK_DIR/migrations" -maxdepth 1 -type f -name '[0-9][0-9][0-9][0-9]-*.sh' 2>/dev/null | wc -l)
-if [ "$mig_cnt" -ge 10 ] \
+if [ "$mig_cnt" -ge 11 ] \
     && grep -q -- '--preflight-dotfiles' "$CHECK_DIR/scripts/soberano-doctor.sh" \
     && grep -q -- '--preflight' "$CHECK_DIR/scripts/soberano-sysup-run.sh" \
     && grep -q -- '--preflight-dotfiles' "$CHECK_DIR/scripts/soberano-update.sh"; then
@@ -570,7 +570,7 @@ sudo rm -f /var/lib/pacman/db.lck
 # 3) Migrations baseline (0 pending bullets) + sysup dry-run + raw TTY + fish shell compatibility
 mig_out=$(~/dotfiles/scripts/soberano-migrate.sh --list 2>&1)
 ! printf "%s\n" "$mig_out" | grep -q "^• "
-printf "%s\n" "$mig_out" | grep -q "0010-audiod-recovery"
+printf "%s\n" "$mig_out" | grep -q "0011-soberano-files-ecosystem"
 TERM=linux ~/dotfiles/scripts/soberano-sysup-run.sh --dry-run >/dev/null
 if command -v fish >/dev/null 2>&1; then
     fish -c "~/dotfiles/scripts/soberano-doctor.sh --preflight --quiet; and ~/dotfiles/scripts/soberano-sysup-run.sh --dry-run >/dev/null"
@@ -604,7 +604,7 @@ git -C ~/dotfiles remote remove origin 2>/dev/null || true
 rm -rf /tmp/qa-upstream.git /tmp/qa-up-work /tmp/qa-update-sim.log
 echo "PREFLIGHT_UPD_OK lck_rc=$lck_rc"
 ' 2>&1) && {
-    pass "Doctor (--preflight / --json / db.lck), migrations (0001..0010), fish/TTY e simulação real de soberano-update.sh validados"
+    pass "Doctor (--preflight / --json / db.lck), migrations (0001..0011), fish/TTY e simulação real de soberano-update.sh validados"
 } || {
     printf "%s\n" "$PREFLIGHT_UPD_REPORT" >&2
     fail "Falha na validação de doctor preflight / migrations / fish / soberano-update.sh"
@@ -964,13 +964,13 @@ fi
 if [ "$store_ok" -ne 1 ]; then
     bad=1
 fi
-# Visual verification capture: Theme 3 (Velvet / Preset 1 Pilula) + Nemo GTK3 dark check
+# Visual verification capture: Theme 3 (Velvet / Preset 1 Pilula) + Soberano Files GTK4 check
 systemd-run --user --scope --quiet -- ~/dotfiles/scripts/soberano-theme.sh 3 >/dev/null 2>&1 || true
 sleep 1.4
-setsid -f nemo ~/dotfiles >/dev/null 2>&1 || true
+setsid -f ~/dotfiles/scripts/soberano-files-rs ~/dotfiles >/dev/null 2>&1 || true
 sleep 1.8
-~/dotfiles/scripts/soberano-shot-rs --output /tmp/qa-shots/nemo-wayle-velvet.png >/dev/null 2>&1 || true
-pkill -x nemo 2>/dev/null || true
+~/dotfiles/scripts/soberano-shot-rs --output /tmp/qa-shots/files-velvet.png >/dev/null 2>&1 || true
+pkill -f 'soberano-files-rs' 2>/dev/null || true
 sleep 0.3
 exit $bad
 REMOTE_SH

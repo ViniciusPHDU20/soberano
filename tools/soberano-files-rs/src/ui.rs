@@ -5,28 +5,52 @@
 //! - Async background copy/move/extract/compress with progress bar, cancellation & Ctrl+Z Undo
 //! - Native Wayland clipboard (`text/uri-list`) + Drag-and-Drop (`gdk::FileList`)
 
+use crate::archive_trash::{
+    compress_advanced, empty_trash, extract_archive_advanced, is_inside_trash, list_trash_items,
+    restore_trash_items, secure_delete, CompressOptions,
+};
 use crate::config::{
     cache_dir, config_dir, config_path, home_dir, FilesConfig, FilesLayout, FilesMaterial,
     SortKey, ViewMode,
 };
+use crate::dialogs::{
+    section_card, show_conflict_dialog, show_delete_confirm_dialog, show_disk_properties_dialog,
+    show_input_dialog, show_multi_properties_dialog, show_open_with_dialog,
+    show_preferences_dialog, show_properties_dialog, show_run_executable_dialog,
+    show_shortcuts_dialog, spacer, themed_icon, ExecChoice, ModalShell, PropertiesCallbacks,
+};
 use crate::fs_model::{
-    disk_space, format_mtime, format_permissions, human_size, scan_directory, search_recursive,
-    FileEntry, FileKind,
+    disk_space, format_mtime, human_size, scan_directory, search_recursive, FileEntry, FileKind,
 };
 use crate::fs_ops::{
-    compress_paths, copy_entries, create_dir, create_empty_file, delete_permanent, extract_archive,
-    move_entries, rename_entry, set_executable, trash_paths, undo_action, ConflictPolicy,
-    OpProgress, UndoAction,
+    copy_entries, create_dir, create_empty_file, delete_permanent, detect_conflicts, move_entries,
+    rename_entry, trash_paths, undo_action, ConflictPolicy, OpProgress, UndoAction,
 };
 use crate::item_obj::FileItemObject;
+use crate::power_dialogs::{
+    show_advanced_search_dialog, show_bulk_rename_dialog, show_connect_server_dialog,
+    show_disk_usage_dialog, show_folder_compare_dialog,
+};
 use crate::preview::{
     build_preview_payload, PreviewBody, PreviewPayload, ThumbCache, ThumbKey, ThumbPool,
 };
-use crate::style::build_css;
-use crate::volumes::{
-    apps_for_path, list_mounts, open_terminal_in, open_with_app, open_with_default,
-    standard_places, trash_files_dir, unmount_drive,
+use crate::security_dialogs::{
+    show_archive_inspector_dialog, show_archive_password_dialog, show_compress_pro_dialog,
+    show_secure_delete_dialog, show_vault_change_password_dialog, show_vault_create_dialog,
+    show_vault_unlock_dialog,
 };
+use crate::style::build_css;
+use crate::vault::{
+    change_vault_password, create_vault, discard_vault_session, is_vault_file,
+    lock_and_save_vault, unlock_vault, VaultSession,
+};
+use crate::volumes::{
+    classify_exec, launch_appimage, launch_desktop_file, launch_detached_binary,
+    launch_executable_in_terminal, list_mounts, mount_entry, open_terminal_in, open_with_app,
+    open_with_custom_command, open_with_default, standard_places, trash_files_dir, unmount_entry,
+    ExecKind, MountEntry,
+};
+use zeroize::Zeroizing;
 
 use gtk4::gdk;
 use gtk4::gio;
@@ -53,9 +77,25 @@ pub struct LaunchOptions {
     pub dual_pane: Option<bool>,
     pub show_preview: Option<bool>,
     pub open_appearance: bool,
+    pub open_properties: Option<PathBuf>,
+    pub open_prefs: bool,
+    pub open_shortcuts: bool,
+    pub open_disk_usage: bool,
+    pub open_search: bool,
+    pub open_vault_new: bool,
+    pub open_connect: bool,
+    pub open_compress: bool,
+    pub open_bulk_rename: bool,
+    pub open_compare: bool,
+    pub open_inspect_archive: Option<PathBuf>,
     pub layout_override: Option<FilesLayout>,
     pub material_override: Option<FilesMaterial>,
     pub view_override: Option<ViewMode>,
+}
+
+struct ActiveVault {
+    session: VaultSession,
+    password: Zeroizing<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +215,7 @@ impl PaneState {
 
 struct AppCtx {
     window: ApplicationWindow,
-    cfg: RefCell<FilesConfig>,
+    cfg: Rc<RefCell<FilesConfig>>,
     css_provider: CssProvider,
     root_box: GtkBox,
     topbar: GtkBox,
@@ -208,6 +248,11 @@ struct AppCtx {
     progress_bar: ProgressBar,
     progress_label: Label,
     op_cancel: RefCell<Option<Arc<AtomicBool>>>,
+    vault_banner: GtkBox,
+    vault_banner_label: Label,
+    trash_banner: GtkBox,
+    trash_banner_label: Label,
+    active_vaults: RefCell<Vec<ActiveVault>>,
     clipboard: RefCell<Option<FileClipboard>>,
     undo_stack: RefCell<Vec<UndoAction>>,
     theme_monitors: RefCell<Vec<gio::FileMonitor>>,
@@ -293,7 +338,16 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
         .build();
     window.add_css_class("sf-window");
 
-    let initial_tabs = resolve_initial_tabs(opts);
+    let (initial_tabs, right_dir) = if (opts.open_compare || cfg.dual_pane) && opts.paths.len() >= 2
+    {
+        let left_p = opts.paths[0].clone();
+        let right_p = opts.paths[1].clone();
+        let l = if left_p.is_dir() { left_p } else { home_dir() };
+        let r = if right_p.is_dir() { right_p } else { l.clone() };
+        (vec![TabState::new(l)], Some(r))
+    } else {
+        (resolve_initial_tabs(opts), None)
+    };
     let thumbs = Rc::new(RefCell::new(ThumbCache::new()));
     let thumb_pool = ThumbPool::new();
 
@@ -408,6 +462,12 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
         .build();
     btn_term.add_css_class("sf-tool-btn");
 
+    let btn_tools = MenuButton::builder()
+        .icon_name("applications-utilities-symbolic")
+        .tooltip_text("Ferramentas Pro: Cofre (.svault), Busca, Disco, Lote & Servidor")
+        .build();
+    btn_tools.add_css_class("sf-tool-btn");
+
     let btn_style = MenuButton::builder()
         .icon_name("applications-graphics-symbolic")
         .tooltip_text("Aparência, Layouts & Materiais Matugen")
@@ -430,11 +490,61 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
         btn_preview.upcast_ref(),
         btn_hidden.upcast_ref(),
         btn_term.upcast_ref(),
+        btn_tools.upcast_ref(),
         btn_style.upcast_ref(),
     ] {
         topbar.append(w);
     }
     root.append(&topbar);
+
+    // ------------------------------------------------------------------
+    // Contextual Security & Trash Banners (hidden when inactive)
+    // ------------------------------------------------------------------
+    let vault_banner = GtkBox::new(Orientation::Horizontal, 8);
+    vault_banner.add_css_class("sf-vault-banner");
+    vault_banner.set_visible(false);
+    let vault_ic = Image::from_icon_name("changes-allow-symbolic");
+    vault_ic.set_pixel_size(16);
+    let vault_banner_label = Label::new(Some("Cofre Soberano aberto em RAM (/dev/shm)"));
+    vault_banner_label.set_halign(Align::Start);
+    vault_banner_label.set_xalign(0.0);
+    vault_banner_label.set_hexpand(true);
+    vault_banner_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    let btn_vault_open_dir = Button::with_label("Abrir pasta");
+    btn_vault_open_dir.add_css_class("sf-tool-btn");
+    let btn_vault_lock = Button::with_label("Trancar & Salvar");
+    btn_vault_lock.add_css_class("sf-primary-btn");
+    let btn_vault_discard = Button::with_label("Descartar");
+    btn_vault_discard.add_css_class("sf-danger-btn");
+    vault_banner.append(&vault_ic);
+    vault_banner.append(&vault_banner_label);
+    vault_banner.append(&btn_vault_open_dir);
+    vault_banner.append(&btn_vault_lock);
+    vault_banner.append(&btn_vault_discard);
+    root.append(&vault_banner);
+
+    let trash_banner = GtkBox::new(Orientation::Horizontal, 8);
+    trash_banner.add_css_class("sf-trash-banner");
+    trash_banner.set_visible(false);
+    let trash_ic = Image::from_icon_name("user-trash-symbolic");
+    trash_ic.set_pixel_size(16);
+    let trash_banner_label = Label::new(Some("Lixeira"));
+    trash_banner_label.set_halign(Align::Start);
+    trash_banner_label.set_xalign(0.0);
+    trash_banner_label.set_hexpand(true);
+    trash_banner_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    let btn_trash_restore_sel = Button::with_label("Restaurar Selecionados");
+    btn_trash_restore_sel.add_css_class("sf-tool-btn");
+    let btn_trash_restore_all = Button::with_label("Restaurar Tudo");
+    btn_trash_restore_all.add_css_class("sf-primary-btn");
+    let btn_trash_empty = Button::with_label("Esvaziar Lixeira");
+    btn_trash_empty.add_css_class("sf-danger-btn");
+    trash_banner.append(&trash_ic);
+    trash_banner.append(&trash_banner_label);
+    trash_banner.append(&btn_trash_restore_sel);
+    trash_banner.append(&btn_trash_restore_all);
+    trash_banner.append(&btn_trash_empty);
+    root.append(&trash_banner);
 
     // ------------------------------------------------------------------
     // Main Body: Sidebar | Split Panes | Quick Look Preview
@@ -487,7 +597,7 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
         &thumb_pool,
         "PAINEL A · ORIGEM",
     );
-    let right_dir = pane0.borrow().current_dir();
+    let right_dir = right_dir.unwrap_or_else(|| pane0.borrow().current_dir());
     let pane1 = build_pane(
         vec![TabState::new(right_dir)],
         None,
@@ -595,7 +705,7 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
 
     let ctx = Rc::new(AppCtx {
         window: window.clone(),
-        cfg: RefCell::new(cfg),
+        cfg: Rc::new(RefCell::new(cfg)),
         css_provider,
         root_box: root.clone(),
         topbar: topbar.clone(),
@@ -628,14 +738,82 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
         progress_bar,
         progress_label,
         op_cancel: RefCell::new(None),
+        vault_banner: vault_banner.clone(),
+        vault_banner_label: vault_banner_label.clone(),
+        trash_banner: trash_banner.clone(),
+        trash_banner_label: trash_banner_label.clone(),
+        active_vaults: RefCell::new(Vec::new()),
         clipboard: RefCell::new(None),
         undo_stack: RefCell::new(Vec::new()),
         theme_monitors: RefCell::new(Vec::new()),
         volume_monitor: gio::VolumeMonitor::get(),
     });
 
-    // Style customization popover
+    // Pro tools & Style customization popovers
+    build_tools_popover(&ctx, &btn_tools);
     build_style_popover(&ctx, &btn_style);
+
+    // Wire RAM Vault contextual banner
+    {
+        let c = Rc::clone(&ctx);
+        btn_vault_open_dir.connect_clicked(move |_| {
+            if let Some(idx) = focused_vault_index(&c) {
+                let dir = c.active_vaults.borrow()[idx].session.work_dir.clone();
+                navigate_to(&c, c.active_pane.get(), dir, true);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctx);
+        btn_vault_lock.connect_clicked(move |_| {
+            if let Some(idx) = focused_vault_index(&c) {
+                run_vault_lock_and_save_op(&c, idx);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctx);
+        btn_vault_discard.connect_clicked(move |_| {
+            if let Some(idx) = focused_vault_index(&c) {
+                run_vault_discard_op(&c, idx);
+            }
+        });
+    }
+
+    // Wire Real Trash contextual banner
+    {
+        let c = Rc::clone(&ctx);
+        btn_trash_restore_sel.connect_clicked(move |_| {
+            let pid = c.active_pane.get();
+            let paths = c.panes[pid].borrow().selected_paths();
+            if paths.is_empty() {
+                set_toast(&c, "Selecione ao menos um item na Lixeira para restaurar");
+                return;
+            }
+            restore_trash_paths(&c, pid, paths);
+        });
+    }
+    {
+        let c = Rc::clone(&ctx);
+        btn_trash_restore_all.connect_clicked(move |_| {
+            let pid = c.active_pane.get();
+            let all_paths: Vec<PathBuf> = list_trash_items()
+                .into_iter()
+                .map(|t| t.file_path)
+                .collect();
+            if all_paths.is_empty() {
+                set_toast(&c, "A Lixeira já está vazia");
+                return;
+            }
+            restore_trash_paths(&c, pid, all_paths);
+        });
+    }
+    {
+        let c = Rc::clone(&ctx);
+        btn_trash_empty.connect_clicked(move |_| {
+            confirm_empty_trash(&c);
+        });
+    }
 
     // Wire pane interactions (activation, selection, DnD, context menu, headers, path entry)
     for pane_id in 0..2 {
@@ -828,11 +1006,40 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
         let c = Rc::clone(&ctx);
         ctx.volume_monitor.connect_mount_removed(move |_, _| rebuild_sidebar(&c));
     }
+    {
+        let c = Rc::clone(&ctx);
+        ctx.volume_monitor.connect_volume_added(move |_, _| rebuild_sidebar(&c));
+    }
+    {
+        let c = Rc::clone(&ctx);
+        ctx.volume_monitor.connect_volume_removed(move |_, _| rebuild_sidebar(&c));
+    }
+    {
+        let c = Rc::clone(&ctx);
+        ctx.volume_monitor.connect_volume_changed(move |_, _| rebuild_sidebar(&c));
+    }
+    {
+        let c = Rc::clone(&ctx);
+        ctx.volume_monitor.connect_drive_connected(move |_, _| rebuild_sidebar(&c));
+    }
+    {
+        let c = Rc::clone(&ctx);
+        ctx.volume_monitor.connect_drive_disconnected(move |_, _| rebuild_sidebar(&c));
+    }
 
-    // Persist window geometry cleanly on close
+    // Persist window geometry & auto-lock/wipe every active RAM vault on close
     {
         let c = Rc::clone(&ctx);
         window.connect_close_request(move |w| {
+            let open_vaults: Vec<ActiveVault> = c.active_vaults.borrow_mut().drain(..).collect();
+            for av in open_vaults {
+                if let Err(e) = lock_and_save_vault(&av.session, &av.password) {
+                    eprintln!(
+                        "soberano-files-rs: falha ao re-criptografar cofre {} ao fechar: {e}",
+                        av.session.vault_path.display()
+                    );
+                }
+            }
             let mut cfg = c.cfg.borrow_mut();
             let (ww, wh) = (w.width(), w.height());
             if ww >= 680 && wh >= 460 {
@@ -858,6 +1065,93 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
         let b = btn_style.clone();
         glib::timeout_add_local_once(Duration::from_millis(250), move || {
             b.popup();
+        });
+    }
+    if let Some(prop_path) = opts.open_properties.clone() {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            if let Some(entry) = FileEntry::from_path(prop_path) {
+                open_properties_for_entries(&c, vec![entry]);
+            }
+        });
+    }
+    if opts.open_prefs {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            open_preferences_modal(&c);
+        });
+    }
+    if opts.open_shortcuts {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            show_shortcuts_dialog(&c.window);
+        });
+    }
+    if opts.open_disk_usage {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            open_disk_usage_modal(&c, c.active_pane.get());
+        });
+    }
+    if opts.open_search {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            open_advanced_search_modal(&c, c.active_pane.get());
+        });
+    }
+    if opts.open_vault_new {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            open_vault_create_modal(&c, c.active_pane.get());
+        });
+    }
+    if opts.open_connect {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            open_connect_server_modal(&c);
+        });
+    }
+    if opts.open_compress {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(320), move || {
+            let pid = c.active_pane.get();
+            let cur_dir = c.panes[pid].borrow().current_dir();
+            let mut srcs = c.panes[pid].borrow().selected_paths();
+            if srcs.is_empty() {
+                srcs = c.panes[pid]
+                    .borrow()
+                    .visible_entries
+                    .iter()
+                    .take(5)
+                    .map(|e| e.path.clone())
+                    .collect();
+            }
+            if srcs.is_empty() {
+                srcs.push(cur_dir.clone());
+            }
+            open_compress_pro_modal(&c, srcs, cur_dir);
+        });
+    }
+    if opts.open_bulk_rename {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(320), move || {
+            open_bulk_rename_modal(&c, c.active_pane.get());
+        });
+    }
+    if opts.open_compare {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(280), move || {
+            open_folder_compare_modal(&c);
+        });
+    }
+    if let Some(arc_path) = opts.open_inspect_archive.clone() {
+        let c = Rc::clone(&ctx);
+        glib::timeout_add_local_once(Duration::from_millis(260), move || {
+            let dest = arc_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| c.panes[c.active_pane.get()].borrow().current_dir());
+            open_archive_inspector_modal(&c, &arc_path, &dest);
         });
     }
 }
@@ -1453,6 +1747,26 @@ fn wire_keyboard_shortcuts(ctx: &Rc<AppCtx>, btn_sidebar: &ToggleButton) {
             navigate_up(&c, pid);
             return glib::Propagation::Stop;
         }
+        if k == gdk::Key::F1 {
+            show_shortcuts_dialog(&c.window);
+            return glib::Propagation::Stop;
+        }
+        if ctrl && k == gdk::Key::comma {
+            open_preferences_modal(&c);
+            return glib::Propagation::Stop;
+        }
+        if alt && (k == gdk::Key::Return || k == gdk::Key::KP_Enter) {
+            let sel = c.panes[pid].borrow().selected_entries();
+            if sel.is_empty() {
+                let cur = c.panes[pid].borrow().current_dir();
+                if let Some(e) = FileEntry::from_path(cur) {
+                    open_properties_for_entries(&c, vec![e]);
+                }
+            } else {
+                open_properties_for_entries(&c, sel);
+            }
+            return glib::Propagation::Stop;
+        }
         if k == gdk::Key::F3 {
             let cur = c.btn_dual.is_active();
             c.btn_dual.set_active(!cur);
@@ -1482,9 +1796,25 @@ fn wire_keyboard_shortcuts(ctx: &Rc<AppCtx>, btn_sidebar: &ToggleButton) {
             p.path_entry.select_region(0, -1);
             return glib::Propagation::Stop;
         }
+        if ctrl && shift && (k == gdk::Key::F || k == gdk::Key::f) {
+            open_advanced_search_modal(&c, pid);
+            return glib::Propagation::Stop;
+        }
         if ctrl && k == gdk::Key::f {
             c.search_entry.grab_focus();
             c.search_entry.select_region(0, -1);
+            return glib::Propagation::Stop;
+        }
+        if ctrl && k == gdk::Key::u {
+            open_disk_usage_modal(&c, pid);
+            return glib::Propagation::Stop;
+        }
+        if ctrl && k == gdk::Key::k {
+            open_connect_server_modal(&c);
+            return glib::Propagation::Stop;
+        }
+        if ctrl && shift && (k == gdk::Key::V || k == gdk::Key::v) {
+            open_vault_create_modal(&c, pid);
             return glib::Propagation::Stop;
         }
         if ctrl && k == gdk::Key::h {
@@ -1545,7 +1875,12 @@ fn wire_keyboard_shortcuts(ctx: &Rc<AppCtx>, btn_sidebar: &ToggleButton) {
             return glib::Propagation::Stop;
         }
         if k == gdk::Key::F2 {
-            prompt_rename_selected(&c, pid);
+            let sel_len = c.panes[pid].borrow().selected_entries().len();
+            if shift || sel_len > 1 {
+                open_bulk_rename_modal(&c, pid);
+            } else {
+                prompt_rename_selected(&c, pid);
+            }
             return glib::Propagation::Stop;
         }
         if k == gdk::Key::Delete {
@@ -1597,6 +1932,7 @@ fn set_active_pane(ctx: &Rc<AppCtx>, pane_id: usize) {
     ctx.search_entry.set_text(&tab.filter);
     ctx.btn_recursive.set_active(tab.recursive);
     update_statusbar(ctx);
+    update_contextual_banners(ctx);
     if ctx.cfg.borrow().show_preview {
         refresh_preview(ctx);
     }
@@ -2065,6 +2401,7 @@ fn populate_pane_store(
 
     if ctx.active_pane.get() == pane_id {
         update_statusbar(ctx);
+        update_contextual_banners(ctx);
         if ctx.cfg.borrow().show_preview {
             refresh_preview(ctx);
         }
@@ -2312,42 +2649,87 @@ fn rebuild_sidebar(ctx: &Rc<AppCtx>) {
         }
     }
 
-    // 3. Mounted Drives / GVFS / USB
+    // 3. All Disks & Volumes (Root, static /mnt/*, internal SSD/HDD, USB mounted & unmounted, GVFS)
     clear_box(&ctx.mounts_box);
     for m in list_mounts() {
+        let is_active = m
+            .root
+            .as_ref()
+            .map(|r| {
+                if r == Path::new("/") {
+                    active_dir == Path::new("/")
+                } else {
+                    active_dir == *r || active_dir.starts_with(r)
+                }
+            })
+            .unwrap_or(false);
+
         let card = GtkBox::new(Orientation::Vertical, 2);
+        card.add_css_class("sf-drive-card");
+        if is_active {
+            card.add_css_class("sf-drive-active");
+        }
+        if !m.is_mounted {
+            card.add_css_class("sf-drive-unmounted");
+        }
+
         let top = GtkBox::new(Orientation::Horizontal, 2);
-        let btn = make_sidebar_btn(&m.name, &m.icon, m.root == active_dir);
+        let btn = make_sidebar_btn(&m.name, &m.icon, is_active);
         btn.set_hexpand(true);
-        let c = Rc::clone(ctx);
-        let dest = m.root.clone();
-        btn.connect_clicked(move |_| {
-            navigate_to(&c, c.active_pane.get(), dest.clone(), true);
-        });
+        let tip = match (&m.device, &m.model, &m.root) {
+            (Some(d), Some(mo), Some(r)) => format!("{mo}\n{d} → {}", r.display()),
+            (Some(d), Some(mo), None) => format!("{mo}\n{d} (clique para montar)"),
+            (Some(d), None, Some(r)) => format!("{d} → {}", r.display()),
+            (Some(d), None, None) => format!("{d} (clique para montar)"),
+            _ => m.subtitle.clone(),
+        };
+        btn.set_tooltip_text(Some(&tip));
+
+        {
+            let c = Rc::clone(ctx);
+            let m_click = m.clone();
+            btn.connect_clicked(move |_| {
+                if let Some(dest) = m_click.root.clone() {
+                    navigate_to(&c, c.active_pane.get(), dest, true);
+                } else {
+                    mount_and_open_disk(&c, m_click.clone());
+                }
+            });
+        }
         top.append(&btn);
 
-        if m.can_unmount {
-            if let Some(mobj) = m.mount_obj.clone() {
-                let eject = Button::builder()
-                    .icon_name("media-eject-symbolic")
-                    .tooltip_text("Ejetar / Desmontar com segurança")
-                    .build();
-                eject.add_css_class("sf-place-btn");
-                let c2 = Rc::clone(ctx);
-                eject.connect_clicked(move |_| {
-                    let c3 = Rc::clone(&c2);
-                    unmount_drive(&mobj, move |res| match res {
-                        Ok(()) => {
-                            set_toast(&c3, "Volume desmontado com segurança");
-                            rebuild_sidebar(&c3);
-                        }
-                        Err(e) => set_toast(&c3, &format!("Falha ao desmontar: {e}")),
-                    });
-                });
-                top.append(&eject);
-            }
+        if m.is_mounted && m.can_unmount {
+            let eject = Button::builder()
+                .icon_name("media-eject-symbolic")
+                .tooltip_text("Ejetar / Desmontar com segurança")
+                .build();
+            eject.add_css_class("sf-place-btn");
+            let c2 = Rc::clone(ctx);
+            let m_um = m.clone();
+            eject.connect_clicked(move |_| {
+                unmount_disk(&c2, m_um.clone());
+            });
+            top.append(&eject);
+        } else if !m.is_mounted {
+            let mnt_b = Button::builder()
+                .icon_name("media-mount-symbolic")
+                .tooltip_text("Montar volume")
+                .build();
+            mnt_b.add_css_class("sf-place-btn");
+            let c2 = Rc::clone(ctx);
+            let m_mt = m.clone();
+            mnt_b.connect_clicked(move |_| {
+                mount_and_open_disk(&c2, m_mt.clone());
+            });
+            top.append(&mnt_b);
         }
         card.append(&top);
+
+        let sub_lbl = Label::new(Some(&m.subtitle));
+        sub_lbl.add_css_class("sf-drive-sub");
+        sub_lbl.set_halign(Align::Start);
+        sub_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        card.append(&sub_lbl);
 
         if let Some(sp) = m.space {
             let bar = ProgressBar::new();
@@ -2355,6 +2737,7 @@ fn rebuild_sidebar(ctx: &Rc<AppCtx>) {
             bar.set_fraction(sp.used_fraction());
             bar.set_margin_start(8);
             bar.set_margin_end(8);
+            bar.set_margin_top(2);
             bar.set_tooltip_text(Some(&format!(
                 "{} livres de {}",
                 human_size(sp.free_bytes),
@@ -2362,8 +2745,125 @@ fn rebuild_sidebar(ctx: &Rc<AppCtx>) {
             )));
             card.append(&bar);
         }
+
+        // Right-click disk context menu (Open / New Tab / Mount-Unmount / Disk Properties)
+        {
+            let c_rc = Rc::clone(ctx);
+            let m_rc = m.clone();
+            let card_anchor = card.clone().upcast::<Widget>();
+            let rclick = GestureClick::new();
+            rclick.set_button(3);
+            rclick.connect_pressed(move |_, _, x, y| {
+                show_disk_context_menu(&c_rc, &m_rc, &card_anchor, x, y);
+            });
+            card.add_controller(rclick);
+        }
+
         ctx.mounts_box.append(&card);
     }
+}
+
+fn mount_and_open_disk(ctx: &Rc<AppCtx>, entry: MountEntry) {
+    set_toast(ctx, &format!("Montando {}...", entry.name));
+    let c = Rc::clone(ctx);
+    let label = entry.name.clone();
+    mount_entry(&entry, move |res| match res {
+        Ok(mp) => {
+            set_toast(&c, &format!("{label} montado em {}", mp.display()));
+            navigate_to(&c, c.active_pane.get(), mp, true);
+            rebuild_sidebar(&c);
+        }
+        Err(e) => set_toast(&c, &e),
+    });
+}
+
+fn unmount_disk(ctx: &Rc<AppCtx>, entry: MountEntry) {
+    let c = Rc::clone(ctx);
+    let label = entry.name.clone();
+    let root_opt = entry.root.clone();
+    unmount_entry(&entry, move |res| match res {
+        Ok(()) => {
+            if let Some(r) = root_opt {
+                for pid in 0..2 {
+                    let cur = c.panes[pid].borrow().current_dir();
+                    if cur == r || cur.starts_with(&r) {
+                        navigate_to(&c, pid, home_dir(), false);
+                    }
+                }
+            }
+            set_toast(&c, &format!("{label} desmontado com segurança"));
+            rebuild_sidebar(&c);
+        }
+        Err(e) => set_toast(&c, &format!("Falha ao desmontar: {e}")),
+    });
+}
+
+fn show_disk_context_menu(ctx: &Rc<AppCtx>, entry: &MountEntry, anchor: &Widget, x: f64, y: f64) {
+    let pop = Popover::new();
+    pop.set_parent(anchor);
+    pop.set_has_arrow(false);
+    pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+
+    let menu = GtkBox::new(Orientation::Vertical, 2);
+    menu.set_width_request(210);
+
+    let add = |icon: &str, label: &str, danger: bool, pop_r: &Popover, cb: Box<dyn Fn()>| {
+        let b = make_menu_button(icon, label, None, danger);
+        let p = pop_r.clone();
+        b.connect_clicked(move |_| {
+            p.popdown();
+            cb();
+        });
+        menu.append(&b);
+    };
+
+    if let Some(root) = entry.root.clone() {
+        let c = Rc::clone(ctx);
+        let r1 = root.clone();
+        add("folder-open-symbolic", "Abrir disco", false, &pop, Box::new(move || {
+            navigate_to(&c, c.active_pane.get(), r1.clone(), true);
+        }));
+        let c2 = Rc::clone(ctx);
+        let r2 = root.clone();
+        add("tab-new-symbolic", "Abrir em nova aba", false, &pop, Box::new(move || {
+            open_new_tab(&c2, c2.active_pane.get(), r2.clone());
+        }));
+        if entry.can_unmount {
+            let c3 = Rc::clone(ctx);
+            let e3 = entry.clone();
+            add("media-eject-symbolic", "Desmontar / Ejetar", true, &pop, Box::new(move || {
+                unmount_disk(&c3, e3.clone());
+            }));
+        }
+    } else {
+        let c = Rc::clone(ctx);
+        let e1 = entry.clone();
+        add("media-mount-symbolic", "Montar e abrir", false, &pop, Box::new(move || {
+            mount_and_open_disk(&c, e1.clone());
+        }));
+    }
+
+    menu.append(&Separator::new(Orientation::Horizontal));
+    {
+        let c = Rc::clone(ctx);
+        let e_prop = entry.clone();
+        add("dialog-information-symbolic", "Propriedades do Disco", false, &pop, Box::new(move || {
+            let c_open = Rc::clone(&c);
+            let c_mnt = Rc::clone(&c);
+            let c_um = Rc::clone(&c);
+            show_disk_properties_dialog(
+                &c.window,
+                &e_prop,
+                move |p| navigate_to(&c_open, c_open.active_pane.get(), p, true),
+                move |m| mount_and_open_disk(&c_mnt, m),
+                move |m| unmount_disk(&c_um, m),
+            );
+        }));
+    }
+
+    pop.set_child(Some(&menu));
+    pop.connect_closed(|p| p.unparent());
+    pop.popup();
 }
 
 fn make_sidebar_btn(label: &str, icon_name: &str, active: bool) -> Button {
@@ -2393,11 +2893,102 @@ fn activate_item_at(ctx: &Rc<AppCtx>, pane_id: usize, pos: u32) {
         .and_downcast::<FileItemObject>()
         .and_then(|o| o.entry());
     let Some(entry) = entry else { return };
+    open_entry(ctx, pane_id, &entry);
+}
+
+fn open_entry(ctx: &Rc<AppCtx>, pane_id: usize, entry: &FileEntry) {
     if entry.is_dir {
-        navigate_to(ctx, pane_id, entry.path, true);
-    } else if let Err(e) = open_with_default(&entry.path) {
-        set_toast(ctx, &e);
+        navigate_to(ctx, pane_id, entry.path.clone(), true);
+        return;
     }
+
+    if is_vault_file(&entry.path) {
+        if let Some(work_dir) = find_unlocked_vault_dir(ctx, &entry.path) {
+            set_toast(ctx, "Cofre já destrancado em RAM — abrindo pasta");
+            navigate_to(ctx, pane_id, work_dir, true);
+        } else {
+            open_vault_unlock_modal(ctx, &entry.path);
+        }
+        return;
+    }
+
+    if entry.is_archive() {
+        let dest = ctx.panes[pane_id].borrow().current_dir();
+        open_archive_inspector_modal(ctx, &entry.path, &dest);
+        return;
+    }
+
+    let kind = classify_exec(&entry.path);
+    match kind {
+        ExecKind::AppImage { executable: true } => match launch_appimage(&entry.path, false) {
+            Ok(()) => set_toast(ctx, &format!("Abrindo AppImage: {}", entry.name)),
+            Err(e) => set_toast(ctx, &e),
+        },
+        ExecKind::AppImage { executable: false } => {
+            if ctx.cfg.borrow().auto_exec_appimage {
+                match launch_appimage(&entry.path, true) {
+                    Ok(()) => {
+                        set_toast(ctx, &format!("Abrindo AppImage: {}", entry.name));
+                        reload_pane(ctx, pane_id);
+                    }
+                    Err(e) => set_toast(ctx, &e),
+                }
+            } else {
+                open_exec_modal(ctx, pane_id, entry, kind);
+            }
+        }
+        ExecKind::DesktopFile => match launch_desktop_file(&entry.path) {
+            Ok(()) => set_toast(ctx, &format!("Iniciando {}", entry.name)),
+            Err(e) => set_toast(ctx, &e),
+        },
+        ExecKind::Script { executable: true } | ExecKind::ElfBinary { executable: true } => {
+            open_exec_modal(ctx, pane_id, entry, kind);
+        }
+        ExecKind::Script { executable: false }
+        | ExecKind::ElfBinary { executable: false }
+        | ExecKind::Regular => {
+            if let Err(e) = open_with_default(&entry.path) {
+                set_toast(ctx, &e);
+            }
+        }
+    }
+}
+
+fn open_exec_modal(ctx: &Rc<AppCtx>, pane_id: usize, entry: &FileEntry, kind: ExecKind) {
+    let c = Rc::clone(ctx);
+    let path = entry.path.clone();
+    let name = entry.name.clone();
+    show_run_executable_dialog(&ctx.window, entry, kind, move |choice| match choice {
+        ExecChoice::RunAppImage { remember_auto } => {
+            if remember_auto {
+                c.cfg.borrow_mut().auto_exec_appimage = true;
+                let _ = c.cfg.borrow().save();
+            }
+            match launch_appimage(&path, true) {
+                Ok(()) => {
+                    set_toast(&c, &format!("Abrindo AppImage: {name}"));
+                    reload_pane(&c, pane_id);
+                }
+                Err(e) => set_toast(&c, &e),
+            }
+        }
+        ExecChoice::RunDirect => match launch_detached_binary(&path) {
+            Ok(()) => set_toast(&c, &format!("Executando {name}")),
+            Err(e) => set_toast(&c, &e),
+        },
+        ExecChoice::RunInTerminal => {
+            let pref = c.cfg.borrow().terminal_cmd.clone();
+            if let Err(e) = launch_executable_in_terminal(&path, &pref) {
+                set_toast(&c, &e);
+            }
+        }
+        ExecChoice::OpenAsText => {
+            if let Err(e) = open_with_default(&path) {
+                set_toast(&c, &e);
+            }
+        }
+        ExecChoice::OpenWith => open_with_modal(&c, &path),
+    });
 }
 
 fn update_statusbar(ctx: &Rc<AppCtx>) {
@@ -2489,7 +3080,9 @@ fn render_preview_payload(ctx: &Rc<AppCtx>, p: PreviewPayload) {
 
     let title = Label::new(Some(&p.title));
     title.add_css_class("sf-brand");
-    title.set_halign(Align::Start);
+    title.set_halign(Align::Fill);
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
     title.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
     title.set_tooltip_text(Some(&p.title));
     ctx.preview_content.append(&title);
@@ -2585,6 +3178,22 @@ fn render_preview_payload(ctx: &Rc<AppCtx>, p: PreviewPayload) {
         row.append(&vl);
         meta_card.append(&row);
     }
+    for (k, v) in p.extra_meta {
+        let row = GtkBox::new(Orientation::Horizontal, 6);
+        let kl = Label::new(Some(&k));
+        kl.add_css_class("sf-muted");
+        kl.set_halign(Align::Start);
+        kl.set_xalign(0.0);
+        let vl = Label::new(Some(&v));
+        vl.add_css_class("sf-mono");
+        vl.set_halign(Align::End);
+        vl.set_hexpand(true);
+        vl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        vl.set_tooltip_text(Some(&v));
+        row.append(&kl);
+        row.append(&vl);
+        meta_card.append(&row);
+    }
     if let Some(tgt) = p.symlink_target {
         let l = Label::new(Some(&format!("Alvo symlink: {tgt}")));
         l.add_css_class("sf-muted");
@@ -2595,10 +3204,35 @@ fn render_preview_payload(ctx: &Rc<AppCtx>, p: PreviewPayload) {
     ctx.preview_content.append(&meta_card);
 }
 
+fn make_menu_button(icon_name: &str, label: &str, shortcut: Option<&str>, danger: bool) -> Button {
+    let b = Button::new();
+    b.add_css_class("sf-menu-item");
+    if danger {
+        b.add_css_class("sf-menu-danger");
+    }
+    let row = GtkBox::new(Orientation::Horizontal, 8);
+    let ic = Image::from_icon_name(icon_name);
+    ic.set_pixel_size(15);
+    let lbl = Label::new(Some(label));
+    lbl.set_halign(Align::Start);
+    lbl.set_hexpand(true);
+    row.append(&ic);
+    row.append(&lbl);
+    if let Some(sc) = shortcut {
+        let sl = Label::new(Some(sc));
+        sl.add_css_class("sf-menu-shortcut");
+        sl.set_halign(Align::End);
+        row.append(&sl);
+    }
+    b.set_child(Some(&row));
+    b
+}
+
 fn show_context_menu(ctx: &Rc<AppCtx>, pane_id: usize, anchor: &Widget, x: f64, y: f64) {
     let selected = ctx.panes[pane_id].borrow().selected_entries();
     let cur_dir = ctx.panes[pane_id].borrow().current_dir();
     let has_clip = ctx.clipboard.borrow().is_some();
+    let in_trash = is_inside_trash(&cur_dir);
 
     let pop = Popover::new();
     pop.set_parent(anchor);
@@ -2606,17 +3240,15 @@ fn show_context_menu(ctx: &Rc<AppCtx>, pane_id: usize, anchor: &Widget, x: f64, 
     pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
 
     let menu = GtkBox::new(Orientation::Vertical, 2);
-    menu.set_width_request(220);
+    menu.set_width_request(272);
 
-    let add_item = |label: &str, danger: bool, pop_ref: &Popover, cb: Box<dyn Fn()>| {
-        let b = Button::with_label(label);
-        b.add_css_class("sf-menu-item");
-        if danger {
-            b.add_css_class("sf-menu-danger");
-        }
-        if let Some(l) = b.child().and_downcast::<Label>() {
-            l.set_halign(Align::Start);
-        }
+    let add_item = |icon: &str,
+                    label: &str,
+                    shortcut: Option<&str>,
+                    danger: bool,
+                    pop_ref: &Popover,
+                    cb: Box<dyn Fn()>| {
+        let b = make_menu_button(icon, label, shortcut, danger);
         let p = pop_ref.clone();
         b.connect_clicked(move |_| {
             p.popdown();
@@ -2625,45 +3257,129 @@ fn show_context_menu(ctx: &Rc<AppCtx>, pane_id: usize, anchor: &Widget, x: f64, 
         menu.append(&b);
     };
 
-    if let Some(first) = selected.first().cloned() {
-        let c = Rc::clone(ctx);
-        let f1 = first.clone();
-        add_item("Abrir", false, &pop, Box::new(move || {
-            if f1.is_dir {
-                navigate_to(&c, pane_id, f1.path.clone(), true);
-            } else if let Err(e) = open_with_default(&f1.path) {
-                set_toast(&c, &e);
-            }
-        }));
+    if in_trash {
+        if !selected.is_empty() {
+            let c_rs = Rc::clone(ctx);
+            let paths_rs: Vec<PathBuf> = selected.iter().map(|e| e.path.clone()).collect();
+            add_item(
+                "edit-undo-symbolic",
+                "Restaurar para local original",
+                None,
+                false,
+                &pop,
+                Box::new(move || restore_trash_paths(&c_rs, pane_id, paths_rs.clone())),
+            );
+        }
+        let c_em = Rc::clone(ctx);
+        add_item(
+            "user-trash-symbolic",
+            "Esvaziar Lixeira",
+            None,
+            true,
+            &pop,
+            Box::new(move || confirm_empty_trash(&c_em)),
+        );
+        menu.append(&Separator::new(Orientation::Horizontal));
+    }
 
-        if first.is_dir {
-            let c = Rc::clone(ctx);
-            let dir_p = first.path.clone();
-            add_item("Abrir em nova aba", false, &pop, Box::new(move || {
-                open_new_tab(&c, pane_id, dir_p.clone());
-            }));
+    if let Some(first) = selected.first().cloned() {
+        if selected.len() == 1 && is_vault_file(&first.path) {
+            let c_u = Rc::clone(ctx);
+            let vp_u = first.path.clone();
+            add_item(
+                "changes-allow-symbolic",
+                "Destrancar Cofre em RAM",
+                Some("Enter"),
+                false,
+                &pop,
+                Box::new(move || {
+                    if let Some(wd) = find_unlocked_vault_dir(&c_u, &vp_u) {
+                        navigate_to(&c_u, pane_id, wd, true);
+                    } else {
+                        open_vault_unlock_modal(&c_u, &vp_u);
+                    }
+                }),
+            );
+            let c_pw = Rc::clone(ctx);
+            let vp_pw = first.path.clone();
+            add_item(
+                "dialog-password-symbolic",
+                "Trocar Senha do Cofre",
+                None,
+                false,
+                &pop,
+                Box::new(move || open_vault_change_password_modal(&c_pw, &vp_pw)),
+            );
+            menu.append(&Separator::new(Orientation::Horizontal));
         } else {
-            let apps = apps_for_path(&first.path);
-            if !apps.is_empty() {
-                let c = Rc::clone(ctx);
-                let fp = first.path.clone();
-                add_item("Abrir com...", false, &pop, Box::new(move || {
-                    show_open_with_dialog(&c, &fp, apps.clone());
+            let exec_kind = if first.is_dir {
+                ExecKind::Regular
+            } else {
+                classify_exec(&first.path)
+            };
+            let (open_icon, open_lbl) = if first.is_archive() {
+                ("package-x-generic-symbolic", "Inspecionar Compactado")
+            } else {
+                match exec_kind {
+                    ExecKind::AppImage { .. } => {
+                        ("media-playback-start-symbolic", "Executar AppImage")
+                    }
+                    ExecKind::DesktopFile => {
+                        ("media-playback-start-symbolic", "Iniciar Aplicativo")
+                    }
+                    ExecKind::Script { executable: true }
+                    | ExecKind::ElfBinary { executable: true } => {
+                        ("media-playback-start-symbolic", "Executar")
+                    }
+                    _ => ("document-open-symbolic", "Abrir"),
+                }
+            };
+            let c = Rc::clone(ctx);
+            let f1 = first.clone();
+            add_item(open_icon, open_lbl, Some("Enter"), false, &pop, Box::new(move || {
+                open_entry(&c, pane_id, &f1);
+            }));
+
+            if matches!(
+                exec_kind,
+                ExecKind::AppImage { .. } | ExecKind::Script { .. } | ExecKind::ElfBinary { .. }
+            ) {
+                let c_t = Rc::clone(ctx);
+                let fp_t = first.path.clone();
+                add_item("utilities-terminal-symbolic", "Executar no Terminal", None, false, &pop, Box::new(move || {
+                    let pref = c_t.cfg.borrow().terminal_cmd.clone();
+                    if let Err(e) = launch_executable_in_terminal(&fp_t, &pref) {
+                        set_toast(&c_t, &e);
+                    }
                 }));
             }
+
+            if first.is_dir {
+                let c = Rc::clone(ctx);
+                let dir_p = first.path.clone();
+                add_item("tab-new-symbolic", "Abrir em nova aba", None, false, &pop, Box::new(move || {
+                    open_new_tab(&c, pane_id, dir_p.clone());
+                }));
+            } else {
+                let c = Rc::clone(ctx);
+                let fp = first.path.clone();
+                add_item("applications-other-symbolic", "Abrir com...", None, false, &pop, Box::new(move || {
+                    open_with_modal(&c, &fp);
+                }));
+            }
+            menu.append(&Separator::new(Orientation::Horizontal));
         }
-        menu.append(&Separator::new(Orientation::Horizontal));
     }
 
     {
         let c = Rc::clone(ctx);
-        add_item("Nova Pasta (Ctrl+Shift+N)", false, &pop, Box::new(move || {
+        add_item("folder-new-symbolic", "Nova Pasta", Some("Ctrl+Shift+N"), false, &pop, Box::new(move || {
             prompt_new_folder(&c, pane_id);
         }));
     }
     {
         let c = Rc::clone(ctx);
-        add_item("Novo Arquivo Vazio", false, &pop, Box::new(move || {
+        add_item("document-new-symbolic", "Novo Arquivo Vazio", None, false, &pop, Box::new(move || {
             prompt_new_file(&c, pane_id);
         }));
     }
@@ -2674,7 +3390,7 @@ fn show_context_menu(ctx: &Rc<AppCtx>, pane_id: usize, anchor: &Widget, x: f64, 
             .filter(|e| e.is_dir)
             .map(|e| e.path.clone())
             .unwrap_or_else(|| cur_dir.clone());
-        add_item("Abrir no Terminal (F4)", false, &pop, Box::new(move || {
+        add_item("utilities-terminal-symbolic", "Abrir no Terminal", Some("F4"), false, &pop, Box::new(move || {
             let pref = c.cfg.borrow().terminal_cmd.clone();
             if let Err(e) = open_terminal_in(&target_dir, &pref) {
                 set_toast(&c, &e);
@@ -2686,17 +3402,17 @@ fn show_context_menu(ctx: &Rc<AppCtx>, pane_id: usize, anchor: &Widget, x: f64, 
 
     if !selected.is_empty() {
         let c = Rc::clone(ctx);
-        add_item("Recortar (Ctrl+X)", false, &pop, Box::new(move || {
+        add_item("edit-cut-symbolic", "Recortar", Some("Ctrl+X"), false, &pop, Box::new(move || {
             copy_or_cut_selected(&c, pane_id, ClipOp::Cut);
         }));
         let c = Rc::clone(ctx);
-        add_item("Copiar (Ctrl+C)", false, &pop, Box::new(move || {
+        add_item("edit-copy-symbolic", "Copiar", Some("Ctrl+C"), false, &pop, Box::new(move || {
             copy_or_cut_selected(&c, pane_id, ClipOp::Copy);
         }));
     }
     if has_clip {
         let c = Rc::clone(ctx);
-        add_item("Colar aqui (Ctrl+V)", false, &pop, Box::new(move || {
+        add_item("edit-paste-symbolic", "Colar aqui", Some("Ctrl+V"), false, &pop, Box::new(move || {
             paste_into_pane(&c, pane_id);
         }));
     }
@@ -2704,13 +3420,18 @@ fn show_context_menu(ctx: &Rc<AppCtx>, pane_id: usize, anchor: &Widget, x: f64, 
     if let Some(first) = selected.first().cloned() {
         if selected.len() == 1 {
             let c = Rc::clone(ctx);
-            add_item("Renomear (F2)", false, &pop, Box::new(move || {
+            add_item("document-edit-symbolic", "Renomear", Some("F2"), false, &pop, Box::new(move || {
                 prompt_rename_selected(&c, pane_id);
+            }));
+        } else {
+            let c = Rc::clone(ctx);
+            add_item("document-edit-symbolic", "Renomear em Lote...", Some("Shift+F2"), false, &pop, Box::new(move || {
+                open_bulk_rename_modal(&c, pane_id);
             }));
         }
         let c = Rc::clone(ctx);
         let copy_path = first.path.to_string_lossy().into_owned();
-        add_item("Copiar caminho", false, &pop, Box::new(move || {
+        add_item("edit-copy-symbolic", "Copiar caminho", None, false, &pop, Box::new(move || {
             if let Some(disp) = gdk::Display::default() {
                 disp.clipboard().set_text(&copy_path);
                 set_toast(&c, "Caminho copiado");
@@ -2718,45 +3439,84 @@ fn show_context_menu(ctx: &Rc<AppCtx>, pane_id: usize, anchor: &Widget, x: f64, 
         }));
 
         if selected.len() == 1 && first.is_archive() {
+            let c_in = Rc::clone(ctx);
+            let arc_in = first.path.clone();
+            let dest_in = cur_dir.clone();
+            add_item("document-preview-symbolic", "Inspecionar Compactado...", None, false, &pop, Box::new(move || {
+                open_archive_inspector_modal(&c_in, &arc_in, &dest_in);
+            }));
+
             let c = Rc::clone(ctx);
             let arc = first.path.clone();
             let dest = cur_dir.clone();
-            add_item("Extrair aqui (subpasta segura)", false, &pop, Box::new(move || {
-                run_extract_op(&c, arc.clone(), dest.clone());
+            add_item("package-x-generic-symbolic", "Extrair aqui (subpasta segura)", None, false, &pop, Box::new(move || {
+                run_extract_advanced_op(&c, arc.clone(), dest.clone(), None, None);
             }));
         }
 
-        let c_zip = Rc::clone(ctx);
-        let srcs_zip: Vec<PathBuf> = selected.iter().map(|e| e.path.clone()).collect();
-        let base_zip = cur_dir.clone();
-        let stem = first.name.clone();
-        add_item("Compactar em .zip", false, &pop, Box::new(move || {
-            run_compress_op(&c_zip, srcs_zip.clone(), base_zip.clone(), format!("{stem}.zip"));
-        }));
+        if !in_trash {
+            let c_cmp = Rc::clone(ctx);
+            let srcs_cmp: Vec<PathBuf> = selected.iter().map(|e| e.path.clone()).collect();
+            let base_cmp = cur_dir.clone();
+            add_item("package-x-generic-symbolic", "Compactar (AES-256 / Pro)...", None, false, &pop, Box::new(move || {
+                open_compress_pro_modal(&c_cmp, srcs_cmp.clone(), base_cmp.clone());
+            }));
 
-        let c_zst = Rc::clone(ctx);
-        let srcs_zst: Vec<PathBuf> = selected.iter().map(|e| e.path.clone()).collect();
-        let base_zst = cur_dir.clone();
-        let stem2 = first.name.clone();
-        add_item("Compactar em .tar.zst", false, &pop, Box::new(move || {
-            run_compress_op(&c_zst, srcs_zst.clone(), base_zst.clone(), format!("{stem2}.tar.zst"));
-        }));
+            let c_vl = Rc::clone(ctx);
+            add_item("security-high-symbolic", "Guardar em Cofre Soberano (.svault)...", None, false, &pop, Box::new(move || {
+                open_vault_create_modal(&c_vl, pane_id);
+            }));
+        }
 
         menu.append(&Separator::new(Orientation::Horizontal));
 
-        let c_tr = Rc::clone(ctx);
-        add_item("Mover para Lixeira (Del)", true, &pop, Box::new(move || {
-            trash_selected(&c_tr, pane_id);
-        }));
+        if !in_trash {
+            let c_tr = Rc::clone(ctx);
+            add_item("user-trash-symbolic", "Mover para Lixeira", Some("Del"), true, &pop, Box::new(move || {
+                trash_selected(&c_tr, pane_id);
+            }));
+        }
         let c_rm = Rc::clone(ctx);
-        add_item("Excluir Permanentemente (Shift+Del)", true, &pop, Box::new(move || {
+        add_item("edit-delete-symbolic", "Excluir Permanentemente", Some("Shift+Del"), true, &pop, Box::new(move || {
             confirm_permanent_delete(&c_rm, pane_id);
         }));
+        if !in_trash {
+            let c_sh = Rc::clone(ctx);
+            let paths_sh: Vec<PathBuf> = selected.iter().map(|e| e.path.clone()).collect();
+            add_item("security-high-symbolic", "Exclusão Segura (Shred)...", None, true, &pop, Box::new(move || {
+                let c2 = Rc::clone(&c_sh);
+                let p2 = paths_sh.clone();
+                show_secure_delete_dialog(&c_sh.window, &paths_sh, move |passes| {
+                    run_secure_delete_op(&c2, p2.clone(), passes);
+                });
+            }));
+        }
 
         menu.append(&Separator::new(Orientation::Horizontal));
         let c_prop = Rc::clone(ctx);
-        add_item("Propriedades & Permissões", false, &pop, Box::new(move || {
-            show_properties_dialog(&c_prop, &first);
+        let sel_prop = selected.clone();
+        add_item("document-properties-symbolic", "Propriedades", Some("Alt+Enter"), false, &pop, Box::new(move || {
+            open_properties_for_entries(&c_prop, sel_prop.clone());
+        }));
+    } else {
+        menu.append(&Separator::new(Orientation::Horizontal));
+        if !in_trash {
+            let c_du = Rc::clone(ctx);
+            add_item("drive-harddisk-symbolic", "Analisar Espaço nesta Pasta", Some("Ctrl+U"), false, &pop, Box::new(move || {
+                open_disk_usage_modal(&c_du, pane_id);
+            }));
+            let c_vc = Rc::clone(ctx);
+            add_item("security-high-symbolic", "Novo Cofre Soberano (.svault)", Some("Ctrl+Shift+V"), false, &pop, Box::new(move || {
+                open_vault_create_modal(&c_vc, pane_id);
+            }));
+            menu.append(&Separator::new(Orientation::Horizontal));
+        }
+        let c_prop = Rc::clone(ctx);
+        let dir_prop = cur_dir.clone();
+        add_item("document-properties-symbolic", "Propriedades desta Pasta", Some("Alt+Enter"), false, &pop, Box::new(move || {
+            if let Some(entry) = FileEntry::from_path(dir_prop.clone()) {
+                open_properties_for_entries(&c_prop, vec![entry]);
+            }
         }));
     }
 
@@ -2832,6 +3592,32 @@ fn run_transfer_op(ctx: &Rc<AppCtx>, sources: Vec<PathBuf>, dest_dir: PathBuf, i
         set_toast(ctx, "Aguarde a operação atual terminar");
         return;
     }
+    if ctx.cfg.borrow().confirm_conflict {
+        let conflicts = detect_conflicts(&sources, &dest_dir);
+        if !conflicts.is_empty() {
+            let c = Rc::clone(ctx);
+            let s_cl = sources.clone();
+            let d_cl = dest_dir.clone();
+            show_conflict_dialog(&ctx.window, &conflicts, is_move, move |policy| {
+                execute_transfer_op(&c, s_cl.clone(), d_cl.clone(), is_move, policy);
+            });
+            return;
+        }
+    }
+    execute_transfer_op(ctx, sources, dest_dir, is_move, ConflictPolicy::AutoRename);
+}
+
+fn execute_transfer_op(
+    ctx: &Rc<AppCtx>,
+    sources: Vec<PathBuf>,
+    dest_dir: PathBuf,
+    is_move: bool,
+    policy: ConflictPolicy,
+) {
+    if ctx.op_cancel.borrow().is_some() {
+        set_toast(ctx, "Aguarde a operação atual terminar");
+        return;
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     *ctx.op_cancel.borrow_mut() = Some(Arc::clone(&cancel));
     ctx.progress_box.set_visible(true);
@@ -2846,7 +3632,7 @@ fn run_transfer_op(ctx: &Rc<AppCtx>, sources: Vec<PathBuf>, dest_dir: PathBuf, i
     std::thread::spawn(move || {
         let tx_p = tx.clone();
         if is_move {
-            match move_entries(&sources, &dest_dir, ConflictPolicy::AutoRename, &cancel, |p| {
+            match move_entries(&sources, &dest_dir, policy, &cancel, |p| {
                 let _ = tx_p.send(OpWorkerMsg::Progress(p));
             }) {
                 Ok(pairs) => {
@@ -2870,7 +3656,7 @@ fn run_transfer_op(ctx: &Rc<AppCtx>, sources: Vec<PathBuf>, dest_dir: PathBuf, i
                 }
             }
         } else {
-            match copy_entries(&sources, &dest_dir, ConflictPolicy::AutoRename, &cancel, |p| {
+            match copy_entries(&sources, &dest_dir, policy, &cancel, |p| {
                 let _ = tx_p.send(OpWorkerMsg::Progress(p));
             }) {
                 Ok(created) => {
@@ -2894,7 +3680,50 @@ fn run_transfer_op(ctx: &Rc<AppCtx>, sources: Vec<PathBuf>, dest_dir: PathBuf, i
     poll_worker(ctx, rx);
 }
 
-fn run_extract_op(ctx: &Rc<AppCtx>, archive: PathBuf, dest_dir: PathBuf) {
+fn open_compress_pro_modal(ctx: &Rc<AppCtx>, sources: Vec<PathBuf>, base_dir: PathBuf) {
+    let stem = if sources.len() == 1 {
+        sources[0]
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("arquivo")
+            .to_string()
+    } else {
+        base_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("arquivos")
+            .to_string()
+    };
+    let c = Rc::clone(ctx);
+    let srcs = sources.clone();
+    let base = base_dir.clone();
+    show_compress_pro_dialog(&ctx.window, &stem, sources.len(), &base_dir, move |opts| {
+        run_compress_advanced_op(&c, srcs.clone(), base.clone(), opts);
+    });
+}
+
+fn open_archive_inspector_modal(ctx: &Rc<AppCtx>, archive_path: &Path, dest_dir: &Path) {
+    let c_ext = Rc::clone(ctx);
+    let c_toast = Rc::clone(ctx);
+    show_archive_inspector_dialog(
+        &ctx.window,
+        archive_path,
+        dest_dir,
+        move |arc, dest, pass, members| {
+            run_extract_advanced_op(&c_ext, arc, dest, pass, members);
+        },
+        Rc::new(move |m| set_toast(&c_toast, m)),
+    );
+}
+
+fn run_compress_advanced_op(
+    ctx: &Rc<AppCtx>,
+    sources: Vec<PathBuf>,
+    base_dir: PathBuf,
+    opts: CompressOptions,
+) {
     if ctx.op_cancel.borrow().is_some() {
         set_toast(ctx, "Aguarde a operação atual terminar");
         return;
@@ -2903,18 +3732,413 @@ fn run_extract_op(ctx: &Rc<AppCtx>, archive: PathBuf, dest_dir: PathBuf) {
     *ctx.op_cancel.borrow_mut() = Some(cancel);
     ctx.progress_box.set_visible(true);
     ctx.progress_bar.pulse();
-    ctx.progress_label.set_text(&format!(
-        "Extraindo {}...",
-        archive.file_name().unwrap_or_default().to_string_lossy()
-    ));
+    let ext = opts.format.ext();
+    let label_name = if opts
+        .archive_name
+        .to_ascii_lowercase()
+        .ends_with(ext)
+    {
+        opts.archive_name.clone()
+    } else {
+        format!("{}{}", opts.archive_name, ext)
+    };
+    ctx.progress_label
+        .set_text(&format!("Compactando {label_name}..."));
 
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let msg = match extract_archive(&archive, &dest_dir) {
-            Ok(out_dir) => OpWorkerMsg::Finished {
+        let msg = match compress_advanced(&sources, &base_dir, &opts) {
+            Ok(files) => {
+                let summary = if files.len() > 1 {
+                    format!(
+                        "Compactado em {} volumes ({})",
+                        files.len(),
+                        files[0].file_name().unwrap_or_default().to_string_lossy()
+                    )
+                } else if let Some(first) = files.first() {
+                    format!(
+                        "Criado {}",
+                        first.file_name().unwrap_or_default().to_string_lossy()
+                    )
+                } else {
+                    "Compactação concluída".to_string()
+                };
+                OpWorkerMsg::Finished {
+                    summary,
+                    undo: None,
+                    is_error: false,
+                }
+            }
+            Err(e) => OpWorkerMsg::Finished {
+                summary: e,
+                undo: None,
+                is_error: true,
+            },
+        };
+        let _ = tx.send(msg);
+    });
+    poll_worker(ctx, rx);
+}
+
+fn run_extract_advanced_op(
+    ctx: &Rc<AppCtx>,
+    archive: PathBuf,
+    dest_dir: PathBuf,
+    password: Option<String>,
+    selected_members: Option<Vec<String>>,
+) {
+    if ctx.op_cancel.borrow().is_some() {
+        set_toast(ctx, "Aguarde a operação atual terminar");
+        return;
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    *ctx.op_cancel.borrow_mut() = Some(cancel);
+    ctx.progress_box.set_visible(true);
+    ctx.progress_bar.pulse();
+    let arc_name = archive
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    ctx.progress_label
+        .set_text(&format!("Extraindo {arc_name}..."));
+
+    let (tx, rx) = mpsc::channel();
+    let arc_bg = archive.clone();
+    let dest_bg = dest_dir.clone();
+    let members_bg = selected_members.clone();
+    std::thread::spawn(move || {
+        let res = extract_archive_advanced(
+            &arc_bg,
+            &dest_bg,
+            password.as_deref(),
+            members_bg.as_deref(),
+            true,
+        );
+        let _ = tx.send(res);
+    });
+
+    let c = Rc::clone(ctx);
+    glib::timeout_add_local(Duration::from_millis(32), move || match rx.try_recv() {
+        Ok(res) => {
+            c.progress_box.set_visible(false);
+            *c.op_cancel.borrow_mut() = None;
+            match res {
+                Ok(out_dir) => {
+                    set_toast(
+                        &c,
+                        &format!(
+                            "Extraído em {}",
+                            out_dir.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                    );
+                    reload_pane(&c, 0);
+                    if c.cfg.borrow().dual_pane {
+                        reload_pane(&c, 1);
+                    }
+                }
+                Err(e) if e.contains("SENHA_NECESSARIA") => {
+                    set_toast(&c, "Compactado protegido por senha");
+                    let c_retry = Rc::clone(&c);
+                    let arc_r = archive.clone();
+                    let dest_r = dest_dir.clone();
+                    let mem_r = selected_members.clone();
+                    show_archive_password_dialog(&c.window, &arc_name, move |pw| {
+                        run_extract_advanced_op(
+                            &c_retry,
+                            arc_r.clone(),
+                            dest_r.clone(),
+                            Some(pw),
+                            mem_r.clone(),
+                        );
+                    });
+                }
+                Err(e) => set_toast(&c, &e),
+            }
+            glib::ControlFlow::Break
+        }
+        Err(mpsc::TryRecvError::Empty) => {
+            c.progress_bar.pulse();
+            glib::ControlFlow::Continue
+        }
+        Err(mpsc::TryRecvError::Disconnected) => {
+            c.progress_box.set_visible(false);
+            *c.op_cancel.borrow_mut() = None;
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+fn find_unlocked_vault_dir(ctx: &Rc<AppCtx>, vault_path: &Path) -> Option<PathBuf> {
+    let canon = std::fs::canonicalize(vault_path).unwrap_or_else(|_| vault_path.to_path_buf());
+    ctx.active_vaults.borrow().iter().find_map(|av| {
+        let av_canon = std::fs::canonicalize(&av.session.vault_path)
+            .unwrap_or_else(|_| av.session.vault_path.clone());
+        if av_canon == canon {
+            Some(av.session.work_dir.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn focused_vault_index(ctx: &Rc<AppCtx>) -> Option<usize> {
+    let cur = ctx.panes[ctx.active_pane.get()].borrow().current_dir();
+    let vaults = ctx.active_vaults.borrow();
+    if vaults.is_empty() {
+        return None;
+    }
+    vaults
+        .iter()
+        .position(|av| cur == av.session.work_dir || cur.starts_with(&av.session.work_dir))
+        .or_else(|| Some(vaults.len() - 1))
+}
+
+fn update_contextual_banners(ctx: &Rc<AppCtx>) {
+    // 1. Active RAM Vault banner
+    let vault_count = ctx.active_vaults.borrow().len();
+    if let Some(idx) = focused_vault_index(ctx) {
+        let name = ctx.active_vaults.borrow()[idx].session.name.clone();
+        let extra = if vault_count > 1 {
+            format!(" (+{} outro(s))", vault_count - 1)
+        } else {
+            String::new()
+        };
+        ctx.vault_banner_label.set_text(&format!(
+            "Cofre aberto em RAM (/dev/shm): {name}{extra} — trancado automaticamente ao fechar"
+        ));
+        ctx.vault_banner.set_visible(true);
+    } else {
+        ctx.vault_banner.set_visible(false);
+    }
+
+    // 2. Real Freedesktop Trash banner
+    let pid = ctx.active_pane.get();
+    let (cur_dir, count) = {
+        let p = ctx.panes[pid].borrow();
+        (p.current_dir(), p.visible_entries.len())
+    };
+    if is_inside_trash(&cur_dir) {
+        let items = list_trash_items();
+        let total_bytes: u64 = items.iter().map(|t| t.size).sum();
+        let dirs = items.iter().filter(|t| t.is_dir).count();
+        let restorable = items.iter().filter(|t| t.info_path.exists()).count();
+        let detail = if items.is_empty() {
+            "Lixeira do Sistema — vazia".to_string()
+        } else if dirs > 0 {
+            format!(
+                "Lixeira do Sistema — {count} item(ns) ({dirs} pasta(s), {}) · {restorable} restaurável(is)",
+                human_size(total_bytes)
+            )
+        } else {
+            format!(
+                "Lixeira do Sistema — {count} item(ns) ({}) · {restorable} restaurável(is)",
+                human_size(total_bytes)
+            )
+        };
+        ctx.trash_banner_label.set_text(&detail);
+        ctx.trash_banner.set_visible(true);
+    } else {
+        ctx.trash_banner.set_visible(false);
+    }
+}
+
+fn open_vault_create_modal(ctx: &Rc<AppCtx>, pane_id: usize) {
+    let cur_dir = ctx.panes[pane_id].borrow().current_dir();
+    let initial_sources = ctx.panes[pane_id].borrow().selected_paths();
+    let c = Rc::clone(ctx);
+    show_vault_create_dialog(
+        &ctx.window,
+        &initial_sources,
+        &cur_dir,
+        move |vault_path, sources, password, mem_kib, shred_originals| {
+            run_vault_create_op(&c, vault_path, sources, password, mem_kib, shred_originals);
+        },
+    );
+}
+
+fn open_vault_unlock_modal(ctx: &Rc<AppCtx>, vault_path: &Path) {
+    let c_u = Rc::clone(ctx);
+    let c_ch = Rc::clone(ctx);
+    show_vault_unlock_dialog(
+        &ctx.window,
+        vault_path,
+        move |vp, pw| run_vault_unlock_op(&c_u, vp, pw),
+        move |vp| open_vault_change_password_modal(&c_ch, &vp),
+    );
+}
+
+fn open_vault_change_password_modal(ctx: &Rc<AppCtx>, vault_path: &Path) {
+    let c = Rc::clone(ctx);
+    show_vault_change_password_dialog(&ctx.window, vault_path, move |vp, old_pw, new_pw| {
+        run_vault_change_password_op(&c, vp, old_pw, new_pw);
+    });
+}
+
+fn run_vault_create_op(
+    ctx: &Rc<AppCtx>,
+    vault_path: PathBuf,
+    sources: Vec<PathBuf>,
+    password: String,
+    mem_kib: u32,
+    shred_originals: bool,
+) {
+    if ctx.op_cancel.borrow().is_some() {
+        set_toast(ctx, "Aguarde a operação atual terminar");
+        return;
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    *ctx.op_cancel.borrow_mut() = Some(Arc::clone(&cancel));
+    ctx.progress_box.set_visible(true);
+    ctx.progress_bar.pulse();
+    let vname = vault_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    ctx.progress_label
+        .set_text(&format!("Criptografando Cofre Soberano {vname} (Argon2id + XChaCha20)..."));
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let pw = Zeroizing::new(password);
+        let msg = match create_vault(&vault_path, &sources, &pw, mem_kib) {
+            Ok(stats) => {
+                let mut note = format!(
+                    "Cofre {vname} criado ({} arquivo(s), {})",
+                    stats.files,
+                    human_size(stats.encrypted_bytes)
+                );
+                if shred_originals && !sources.is_empty() {
+                    match secure_delete(&sources, 1, &cancel) {
+                        Ok(n) => note.push_str(&format!(" • {n} original(is) triturado(s)")),
+                        Err(e) => note.push_str(&format!(" • aviso shred: {e}")),
+                    }
+                }
+                OpWorkerMsg::Finished {
+                    summary: note,
+                    undo: None,
+                    is_error: false,
+                }
+            }
+            Err(e) => OpWorkerMsg::Finished {
+                summary: e,
+                undo: None,
+                is_error: true,
+            },
+        };
+        let _ = tx.send(msg);
+    });
+    poll_worker(ctx, rx);
+}
+
+fn run_vault_unlock_op(ctx: &Rc<AppCtx>, vault_path: PathBuf, password: String) {
+    if ctx.op_cancel.borrow().is_some() {
+        set_toast(ctx, "Aguarde a operação atual terminar");
+        return;
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    *ctx.op_cancel.borrow_mut() = Some(cancel);
+    ctx.progress_box.set_visible(true);
+    ctx.progress_bar.pulse();
+    let vname = vault_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    ctx.progress_label
+        .set_text(&format!("Destrancando {vname} em RAM (/dev/shm)..."));
+
+    let (tx, rx) = mpsc::channel();
+    let pw_box = Zeroizing::new(password);
+    std::thread::spawn(move || {
+        let res = unlock_vault(&vault_path, &pw_box).map(|sess| (sess, pw_box));
+        let _ = tx.send(res);
+    });
+
+    let c = Rc::clone(ctx);
+    glib::timeout_add_local(Duration::from_millis(32), move || match rx.try_recv() {
+        Ok(res) => {
+            c.progress_box.set_visible(false);
+            *c.op_cancel.borrow_mut() = None;
+            match res {
+                Ok((session, password)) => {
+                    let work_dir = session.work_dir.clone();
+                    let name = session.name.clone();
+                    c.active_vaults
+                        .borrow_mut()
+                        .push(ActiveVault { session, password });
+                    update_contextual_banners(&c);
+                    navigate_to(&c, c.active_pane.get(), work_dir, true);
+                    set_toast(&c, &format!("Cofre {name} destrancado em RAM (/dev/shm)"));
+                }
+                Err(e) => set_toast(&c, &e),
+            }
+            glib::ControlFlow::Break
+        }
+        Err(mpsc::TryRecvError::Empty) => {
+            c.progress_bar.pulse();
+            glib::ControlFlow::Continue
+        }
+        Err(mpsc::TryRecvError::Disconnected) => {
+            c.progress_box.set_visible(false);
+            *c.op_cancel.borrow_mut() = None;
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+fn evacuate_panes_from_dir(ctx: &Rc<AppCtx>, work_dir: &Path, fallback: &Path) {
+    let dest = if fallback.is_dir() {
+        fallback.to_path_buf()
+    } else {
+        home_dir()
+    };
+    for pid in 0..2 {
+        let cur = ctx.panes[pid].borrow().current_dir();
+        if cur == work_dir || cur.starts_with(work_dir) {
+            navigate_to(ctx, pid, dest.clone(), false);
+        }
+    }
+}
+
+fn run_vault_lock_and_save_op(ctx: &Rc<AppCtx>, idx: usize) {
+    if ctx.op_cancel.borrow().is_some() {
+        set_toast(ctx, "Aguarde a operação atual terminar");
+        return;
+    }
+    let av = {
+        let mut vaults = ctx.active_vaults.borrow_mut();
+        if idx >= vaults.len() {
+            return;
+        }
+        vaults.remove(idx)
+    };
+    let fallback = av
+        .session
+        .vault_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(home_dir);
+    evacuate_panes_from_dir(ctx, &av.session.work_dir, &fallback);
+    update_contextual_banners(ctx);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    *ctx.op_cancel.borrow_mut() = Some(cancel);
+    ctx.progress_box.set_visible(true);
+    ctx.progress_bar.pulse();
+    let vname = av.session.name.clone();
+    ctx.progress_label
+        .set_text(&format!("Trancando e salvando {vname} (limpando RAM)..."));
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let msg = match lock_and_save_vault(&av.session, &av.password) {
+            Ok(stats) => OpWorkerMsg::Finished {
                 summary: format!(
-                    "Extraído em {}",
-                    out_dir.file_name().unwrap_or_default().to_string_lossy()
+                    "Cofre {vname} trancado e salvo ({} arquivo(s), {}) — RAM limpa",
+                    stats.files,
+                    human_size(stats.encrypted_bytes)
                 ),
                 undo: None,
                 is_error: false,
@@ -2930,7 +4154,37 @@ fn run_extract_op(ctx: &Rc<AppCtx>, archive: PathBuf, dest_dir: PathBuf) {
     poll_worker(ctx, rx);
 }
 
-fn run_compress_op(ctx: &Rc<AppCtx>, sources: Vec<PathBuf>, base_dir: PathBuf, name: String) {
+fn run_vault_discard_op(ctx: &Rc<AppCtx>, idx: usize) {
+    let av = {
+        let mut vaults = ctx.active_vaults.borrow_mut();
+        if idx >= vaults.len() {
+            return;
+        }
+        vaults.remove(idx)
+    };
+    let fallback = av
+        .session
+        .vault_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(home_dir);
+    evacuate_panes_from_dir(ctx, &av.session.work_dir, &fallback);
+    update_contextual_banners(ctx);
+    match discard_vault_session(&av.session) {
+        Ok(()) => set_toast(
+            ctx,
+            &format!("Sessão RAM de {} descartada e zerada", av.session.name),
+        ),
+        Err(e) => set_toast(ctx, &e),
+    }
+}
+
+fn run_vault_change_password_op(
+    ctx: &Rc<AppCtx>,
+    vault_path: PathBuf,
+    old_pw: String,
+    new_pw: String,
+) {
     if ctx.op_cancel.borrow().is_some() {
         set_toast(ctx, "Aguarde a operação atual terminar");
         return;
@@ -2939,16 +4193,16 @@ fn run_compress_op(ctx: &Rc<AppCtx>, sources: Vec<PathBuf>, base_dir: PathBuf, n
     *ctx.op_cancel.borrow_mut() = Some(cancel);
     ctx.progress_box.set_visible(true);
     ctx.progress_bar.pulse();
-    ctx.progress_label.set_text(&format!("Compactando {name}..."));
+    ctx.progress_label
+        .set_text("Recriptografando cofre com nova senha...");
 
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let msg = match compress_paths(&sources, &base_dir, &name) {
-            Ok(arc) => OpWorkerMsg::Finished {
-                summary: format!(
-                    "Criado {}",
-                    arc.file_name().unwrap_or_default().to_string_lossy()
-                ),
+        let old_z = Zeroizing::new(old_pw);
+        let new_z = Zeroizing::new(new_pw);
+        let msg = match change_vault_password(&vault_path, &old_z, &new_z) {
+            Ok(()) => OpWorkerMsg::Finished {
+                summary: "Senha do Cofre Soberano atualizada com sucesso".to_string(),
                 undo: None,
                 is_error: false,
             },
@@ -2961,6 +4215,331 @@ fn run_compress_op(ctx: &Rc<AppCtx>, sources: Vec<PathBuf>, base_dir: PathBuf, n
         let _ = tx.send(msg);
     });
     poll_worker(ctx, rx);
+}
+
+fn run_secure_delete_op(ctx: &Rc<AppCtx>, paths: Vec<PathBuf>, passes: u8) {
+    if ctx.op_cancel.borrow().is_some() {
+        set_toast(ctx, "Aguarde a operação atual terminar");
+        return;
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    *ctx.op_cancel.borrow_mut() = Some(Arc::clone(&cancel));
+    ctx.progress_box.set_visible(true);
+    ctx.progress_bar.pulse();
+    ctx.progress_label.set_text(&format!(
+        "Sobrescrevendo {} item(ns) ({passes} passada(s))...",
+        paths.len()
+    ));
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let msg = match secure_delete(&paths, passes, &cancel) {
+            Ok(n) => OpWorkerMsg::Finished {
+                summary: format!("{n} item(ns) triturado(s) e removido(s) com segurança"),
+                undo: None,
+                is_error: false,
+            },
+            Err(e) => OpWorkerMsg::Finished {
+                summary: e,
+                undo: None,
+                is_error: true,
+            },
+        };
+        let _ = tx.send(msg);
+    });
+    poll_worker(ctx, rx);
+}
+
+fn restore_trash_paths(ctx: &Rc<AppCtx>, pane_id: usize, paths: Vec<PathBuf>) {
+    match restore_trash_items(&paths) {
+        Ok(n) => {
+            set_toast(
+                ctx,
+                &format!("{n} item(ns) restaurado(s) para o local original"),
+            );
+            reload_pane(ctx, pane_id);
+        }
+        Err(e) => set_toast(ctx, &e),
+    }
+}
+
+fn confirm_empty_trash(ctx: &Rc<AppCtx>) {
+    let items = list_trash_items();
+    if items.is_empty() {
+        set_toast(ctx, "A Lixeira já está vazia");
+        return;
+    }
+    let badge = format!("{} ITEM(NS)", items.len());
+    let modal = ModalShell::new(
+        &ctx.window,
+        "Esvaziar Lixeira",
+        Some("Todos os arquivos na Lixeira serão apagados definitivamente"),
+        &themed_icon("user-trash-full"),
+        Some((&badge, true)),
+        440,
+        true,
+    );
+    let card = section_card(Some("CONFIRMAÇÃO"));
+    let msg = Label::new(Some(&format!(
+        "Esta ação removerá permanentemente {} item(ns) e seus registros .trashinfo. Não é possível desfazer.",
+        items.len()
+    )));
+    msg.set_wrap(true);
+    msg.set_halign(Align::Start);
+    msg.set_xalign(0.0);
+    card.append(&msg);
+    modal.body.append(&card);
+
+    let btn_cancel = Button::with_label("Cancelar");
+    btn_cancel.add_css_class("sf-tool-btn");
+    let w_c = modal.window.clone();
+    btn_cancel.connect_clicked(move |_| w_c.close());
+
+    let btn_ok = Button::with_label("Esvaziar Agora");
+    btn_ok.add_css_class("sf-danger-btn");
+    {
+        let c = Rc::clone(ctx);
+        let w = modal.window.clone();
+        btn_ok.connect_clicked(move |_| {
+            w.close();
+            match empty_trash() {
+                Ok(n) => {
+                    set_toast(&c, &format!("Lixeira esvaziada ({n} item(ns) removido(s))"));
+                    reload_pane(&c, 0);
+                    if c.cfg.borrow().dual_pane {
+                        reload_pane(&c, 1);
+                    }
+                }
+                Err(e) => set_toast(&c, &e),
+            }
+        });
+    }
+    modal.footer.append(&spacer());
+    modal.footer.append(&btn_cancel);
+    modal.footer.append(&btn_ok);
+    modal.window.present();
+}
+
+fn open_bulk_rename_modal(ctx: &Rc<AppCtx>, pane_id: usize) {
+    let mut paths = ctx.panes[pane_id].borrow().selected_paths();
+    if paths.len() <= 1 {
+        paths = ctx.panes[pane_id]
+            .borrow()
+            .visible_entries
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+    }
+    if paths.is_empty() {
+        set_toast(ctx, "Nenhum item disponível para renomear em lote");
+        return;
+    }
+    let c_app = Rc::clone(ctx);
+    let c_toast = Rc::clone(ctx);
+    show_bulk_rename_dialog(
+        &ctx.window,
+        &paths,
+        move |pairs| {
+            if !pairs.is_empty() {
+                let n = pairs.len();
+                c_app
+                    .undo_stack
+                    .borrow_mut()
+                    .push(UndoAction::Moves(pairs));
+                set_toast(&c_app, &format!("{n} item(ns) renomeado(s) — Ctrl+Z desfaz"));
+                reload_pane(&c_app, pane_id);
+            }
+        },
+        Rc::new(move |m| set_toast(&c_toast, m)),
+    );
+}
+
+fn open_disk_usage_modal(ctx: &Rc<AppCtx>, pane_id: usize) {
+    let root = ctx.panes[pane_id].borrow().current_dir();
+    let c = Rc::clone(ctx);
+    show_disk_usage_dialog(&ctx.window, &root, move |dir| {
+        navigate_to(&c, pane_id, dir, true);
+    });
+}
+
+fn open_advanced_search_modal(ctx: &Rc<AppCtx>, pane_id: usize) {
+    let root = ctx.panes[pane_id].borrow().current_dir();
+    let show_hidden = ctx.cfg.borrow().show_hidden;
+    let c = Rc::clone(ctx);
+    show_advanced_search_dialog(&ctx.window, &root, show_hidden, move |hit_path| {
+        if hit_path.is_dir() {
+            navigate_to(&c, pane_id, hit_path, true);
+        } else if let Some(parent) = hit_path.parent() {
+            c.panes[pane_id].borrow_mut().pending_select = Some(hit_path.clone());
+            navigate_to(&c, pane_id, parent.to_path_buf(), true);
+        }
+    });
+}
+
+fn open_folder_compare_modal(ctx: &Rc<AppCtx>) {
+    let left = ctx.panes[0].borrow().current_dir();
+    let right = if ctx.cfg.borrow().dual_pane {
+        ctx.panes[1].borrow().current_dir()
+    } else {
+        ctx.panes[1].borrow().current_dir()
+    };
+    let show_hidden = ctx.cfg.borrow().show_hidden;
+    let c_sync = Rc::clone(ctx);
+    let c_toast = Rc::clone(ctx);
+    show_folder_compare_dialog(
+        &ctx.window,
+        &left,
+        &right,
+        show_hidden,
+        move |sources, dest_dir| {
+            run_transfer_op(&c_sync, sources, dest_dir, false);
+        },
+        Rc::new(move |m| set_toast(&c_toast, m)),
+    );
+}
+
+fn open_connect_server_modal(ctx: &Rc<AppCtx>) {
+    let c_ok = Rc::clone(ctx);
+    let c_toast = Rc::clone(ctx);
+    show_connect_server_dialog(
+        &ctx.window,
+        move |uri| {
+            rebuild_sidebar(&c_ok);
+            set_toast(&c_ok, &format!("Servidor montado: {uri}"));
+        },
+        Rc::new(move |m| set_toast(&c_toast, m)),
+    );
+}
+
+fn build_tools_popover(ctx: &Rc<AppCtx>, btn: &MenuButton) {
+    let pop = Popover::new();
+    let menu = GtkBox::new(Orientation::Vertical, 2);
+    menu.set_width_request(286);
+    menu.set_margin_top(6);
+    menu.set_margin_bottom(6);
+    menu.set_margin_start(6);
+    menu.set_margin_end(6);
+
+    let hdr = Label::new(Some("FERRAMENTAS PRO & SEGURANÇA"));
+    hdr.add_css_class("sf-sidebar-title");
+    hdr.set_halign(Align::Start);
+    hdr.set_xalign(0.0);
+    menu.append(&hdr);
+
+    let add = |icon: &str, label: &str, shortcut: Option<&str>, pop_r: &Popover, cb: Box<dyn Fn()>| {
+        let b = make_menu_button(icon, label, shortcut, false);
+        let p = pop_r.clone();
+        b.connect_clicked(move |_| {
+            p.popdown();
+            cb();
+        });
+        menu.append(&b);
+    };
+
+    {
+        let c = Rc::clone(ctx);
+        add(
+            "security-high-symbolic",
+            "Novo Cofre Soberano (.svault)",
+            Some("Ctrl+Shift+V"),
+            &pop,
+            Box::new(move || open_vault_create_modal(&c, c.active_pane.get())),
+        );
+    }
+    {
+        let c = Rc::clone(ctx);
+        add(
+            "package-x-generic-symbolic",
+            "Compactar Selecionados (AES-256)",
+            None,
+            &pop,
+            Box::new(move || {
+                let pid = c.active_pane.get();
+                let cur_dir = c.panes[pid].borrow().current_dir();
+                let srcs = c.panes[pid].borrow().selected_paths();
+                if srcs.is_empty() {
+                    set_toast(&c, "Selecione ao menos um arquivo ou pasta para compactar");
+                    return;
+                }
+                open_compress_pro_modal(&c, srcs, cur_dir);
+            }),
+        );
+    }
+    menu.append(&Separator::new(Orientation::Horizontal));
+    {
+        let c = Rc::clone(ctx);
+        add(
+            "system-search-symbolic",
+            "Busca Avançada & Conteúdo",
+            Some("Ctrl+Shift+F"),
+            &pop,
+            Box::new(move || open_advanced_search_modal(&c, c.active_pane.get())),
+        );
+    }
+    {
+        let c = Rc::clone(ctx);
+        add(
+            "drive-harddisk-symbolic",
+            "Analisar Espaço em Disco",
+            Some("Ctrl+U"),
+            &pop,
+            Box::new(move || open_disk_usage_modal(&c, c.active_pane.get())),
+        );
+    }
+    {
+        let c = Rc::clone(ctx);
+        add(
+            "document-edit-symbolic",
+            "Renomeação em Lote (Regex)",
+            Some("Shift+F2"),
+            &pop,
+            Box::new(move || open_bulk_rename_modal(&c, c.active_pane.get())),
+        );
+    }
+    {
+        let c = Rc::clone(ctx);
+        add(
+            "view-dual-symbolic",
+            "Comparar Pastas (Painel A ↔ B)",
+            None,
+            &pop,
+            Box::new(move || open_folder_compare_modal(&c)),
+        );
+    }
+    {
+        let c = Rc::clone(ctx);
+        add(
+            "network-server-symbolic",
+            "Conectar ao Servidor (SFTP/SMB)",
+            Some("Ctrl+K"),
+            &pop,
+            Box::new(move || open_connect_server_modal(&c)),
+        );
+    }
+    menu.append(&Separator::new(Orientation::Horizontal));
+    {
+        let c = Rc::clone(ctx);
+        add(
+            "preferences-system-symbolic",
+            "Preferências",
+            Some("Ctrl+,"),
+            &pop,
+            Box::new(move || open_preferences_modal(&c)),
+        );
+    }
+    {
+        let c = Rc::clone(ctx);
+        add(
+            "preferences-desktop-keyboard-shortcuts-symbolic",
+            "Atalhos de Teclado",
+            Some("F1"),
+            &pop,
+            Box::new(move || show_shortcuts_dialog(&c.window)),
+        );
+    }
+
+    pop.set_child(Some(&menu));
+    btn.set_popover(Some(&pop));
 }
 
 fn poll_worker(ctx: &Rc<AppCtx>, rx: mpsc::Receiver<OpWorkerMsg>) {
@@ -3034,65 +4613,21 @@ fn confirm_permanent_delete(ctx: &Rc<AppCtx>, pane_id: usize) {
     if paths.is_empty() {
         return;
     }
-    let dlg = gtk4::Window::builder()
-        .transient_for(&ctx.window)
-        .modal(true)
-        .title("Excluir Permanentemente")
-        .default_width(420)
-        .resizable(false)
-        .build();
-    dlg.add_css_class("sf-window");
-
-    let box_v = GtkBox::new(Orientation::Vertical, 12);
-    box_v.add_css_class("sf-card");
-    box_v.set_margin_top(14);
-    box_v.set_margin_bottom(14);
-    box_v.set_margin_start(14);
-    box_v.set_margin_end(14);
-
-    let msg = if paths.len() == 1 {
-        format!(
-            "Excluir permanentemente '{}'? Esta ação não pode ser desfeita.",
-            paths[0].file_name().unwrap_or_default().to_string_lossy()
-        )
-    } else {
-        format!(
-            "Excluir permanentemente {} itens? Esta ação não pode ser desfeita.",
-            paths.len()
-        )
-    };
-    let lbl = Label::new(Some(&msg));
-    lbl.set_wrap(true);
-    lbl.set_halign(Align::Start);
-
-    let btns = GtkBox::new(Orientation::Horizontal, 8);
-    btns.set_halign(Align::End);
-    let cancel_b = Button::with_label("Cancelar");
-    cancel_b.add_css_class("sf-tool-btn");
-    let del_b = Button::with_label("Excluir de vez");
-    del_b.add_css_class("sf-danger-btn");
-
-    let d1 = dlg.clone();
-    cancel_b.connect_clicked(move |_| d1.close());
-    let d2 = dlg.clone();
-    let c = Rc::clone(ctx);
-    del_b.connect_clicked(move |_| {
-        d2.close();
-        match delete_permanent(&paths) {
+    let c_tr = Rc::clone(ctx);
+    let c_del = Rc::clone(ctx);
+    let p_del = paths.clone();
+    show_delete_confirm_dialog(
+        &ctx.window,
+        &paths,
+        move || trash_selected(&c_tr, pane_id),
+        move || match delete_permanent(&p_del) {
             Ok(n) => {
-                set_toast(&c, &format!("{n} item(ns) excluído(s) permanentemente"));
-                reload_pane(&c, pane_id);
+                set_toast(&c_del, &format!("{n} item(ns) excluído(s) permanentemente"));
+                reload_pane(&c_del, pane_id);
             }
-            Err(e) => set_toast(&c, &e),
-        }
-    });
-
-    btns.append(&cancel_b);
-    btns.append(&del_b);
-    box_v.append(&lbl);
-    box_v.append(&btns);
-    dlg.set_child(Some(&box_v));
-    dlg.present();
+            Err(e) => set_toast(&c_del, &e),
+        },
+    );
 }
 
 fn perform_undo(ctx: &Rc<AppCtx>) {
@@ -3112,114 +4647,50 @@ fn perform_undo(ctx: &Rc<AppCtx>) {
     }
 }
 
-fn prompt_input_dialog(
-    ctx: &Rc<AppCtx>,
-    title: &str,
-    placeholder: &str,
-    initial: &str,
-    confirm_label: &str,
-    on_submit: impl Fn(String) + 'static,
-) {
-    let dlg = gtk4::Window::builder()
-        .transient_for(&ctx.window)
-        .modal(true)
-        .title(title)
-        .default_width(400)
-        .resizable(false)
-        .build();
-    dlg.add_css_class("sf-window");
-
-    let box_v = GtkBox::new(Orientation::Vertical, 12);
-    box_v.add_css_class("sf-card");
-    box_v.set_margin_top(14);
-    box_v.set_margin_bottom(14);
-    box_v.set_margin_start(14);
-    box_v.set_margin_end(14);
-
-    let entry = Entry::new();
-    entry.add_css_class("sf-input");
-    entry.set_placeholder_text(Some(placeholder));
-    entry.set_text(initial);
-
-    let btns = GtkBox::new(Orientation::Horizontal, 8);
-    btns.set_halign(Align::End);
-    let cancel_b = Button::with_label("Cancelar");
-    cancel_b.add_css_class("sf-tool-btn");
-    let ok_b = Button::with_label(confirm_label);
-    ok_b.add_css_class("sf-primary-btn");
-
-    let cb = Rc::new(on_submit);
-    {
-        let d = dlg.clone();
-        cancel_b.connect_clicked(move |_| d.close());
-    }
-    {
-        let d = dlg.clone();
-        let e = entry.clone();
-        let f = Rc::clone(&cb);
-        ok_b.connect_clicked(move |_| {
-            let txt = e.text().to_string();
-            d.close();
-            f(txt);
-        });
-    }
-    {
-        let d = dlg.clone();
-        let f = Rc::clone(&cb);
-        entry.connect_activate(move |e| {
-            let txt = e.text().to_string();
-            d.close();
-            f(txt);
-        });
-    }
-
-    let key = EventControllerKey::new();
-    let d_esc = dlg.clone();
-    key.connect_key_pressed(move |_, k, _, _| {
-        if k == gdk::Key::Escape {
-            d_esc.close();
-            return glib::Propagation::Stop;
-        }
-        glib::Propagation::Proceed
-    });
-    dlg.add_controller(key);
-
-    btns.append(&cancel_b);
-    btns.append(&ok_b);
-    box_v.append(&entry);
-    box_v.append(&btns);
-    dlg.set_child(Some(&box_v));
-    dlg.present();
-    entry.grab_focus();
-    entry.select_region(0, -1);
-}
-
 fn prompt_new_folder(ctx: &Rc<AppCtx>, pane_id: usize) {
     let dir = ctx.panes[pane_id].borrow().current_dir();
     let c = Rc::clone(ctx);
-    prompt_input_dialog(ctx, "Nova Pasta", "Nome da pasta...", "", "Criar", move |name| {
-        match create_dir(&dir, &name) {
+    let d_cl = dir.clone();
+    show_input_dialog(
+        &ctx.window,
+        "Nova Pasta",
+        "folder-new-symbolic",
+        &dir,
+        "Nome da nova pasta...",
+        "",
+        "Criar Pasta",
+        false,
+        move |name| match create_dir(&d_cl, &name) {
             Ok(p) => {
                 c.panes[pane_id].borrow_mut().pending_select = Some(p);
                 reload_pane(&c, pane_id);
             }
             Err(e) => set_toast(&c, &e),
-        }
-    });
+        },
+    );
 }
 
 fn prompt_new_file(ctx: &Rc<AppCtx>, pane_id: usize) {
     let dir = ctx.panes[pane_id].borrow().current_dir();
     let c = Rc::clone(ctx);
-    prompt_input_dialog(ctx, "Novo Arquivo", "Nome do arquivo...", "", "Criar", move |name| {
-        match create_empty_file(&dir, &name) {
+    let d_cl = dir.clone();
+    show_input_dialog(
+        &ctx.window,
+        "Novo Arquivo",
+        "document-new-symbolic",
+        &dir,
+        "Nome do arquivo (ex: notas.md)...",
+        "",
+        "Criar Arquivo",
+        false,
+        move |name| match create_empty_file(&d_cl, &name) {
             Ok(p) => {
                 c.panes[pane_id].borrow_mut().pending_select = Some(p);
                 reload_pane(&c, pane_id);
             }
             Err(e) => set_toast(&c, &e),
-        }
-    });
+        },
+    );
 }
 
 fn prompt_rename_selected(ctx: &Rc<AppCtx>, pane_id: usize) {
@@ -3227,10 +4698,23 @@ fn prompt_rename_selected(ctx: &Rc<AppCtx>, pane_id: usize) {
     let Some(first) = sel.first().cloned() else {
         return;
     };
+    let parent_dir = first
+        .path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| ctx.panes[pane_id].borrow().current_dir());
     let c = Rc::clone(ctx);
     let src = first.path.clone();
-    prompt_input_dialog(ctx, "Renomear", "Novo nome...", &first.name, "Renomear", move |name| {
-        match rename_entry(&src, &name) {
+    show_input_dialog(
+        &ctx.window,
+        "Renomear",
+        "document-edit-symbolic",
+        &parent_dir,
+        "Novo nome...",
+        &first.name,
+        "Renomear",
+        !first.is_dir,
+        move |name| match rename_entry(&src, &name) {
             Ok(dst) => {
                 if dst != src {
                     c.undo_stack
@@ -3241,118 +4725,71 @@ fn prompt_rename_selected(ctx: &Rc<AppCtx>, pane_id: usize) {
                 reload_pane(&c, pane_id);
             }
             Err(e) => set_toast(&c, &e),
+        },
+    );
+}
+
+fn open_with_modal(ctx: &Rc<AppCtx>, path: &Path) {
+    let c1 = Rc::clone(ctx);
+    let c2 = Rc::clone(ctx);
+    let c3 = Rc::clone(ctx);
+    show_open_with_dialog(
+        &ctx.window,
+        path,
+        move |p, app| {
+            if let Err(e) = open_with_app(p, app) {
+                set_toast(&c1, &e);
+            }
+        },
+        move |p, cmd| {
+            if let Err(e) = open_with_custom_command(p, cmd) {
+                set_toast(&c2, &e);
+            }
+        },
+        Rc::new(move |msg| set_toast(&c3, msg)),
+    );
+}
+
+fn open_properties_for_entries(ctx: &Rc<AppCtx>, entries: Vec<FileEntry>) {
+    if entries.is_empty() {
+        return;
+    }
+    if entries.len() > 1 {
+        let c_toast = Rc::clone(ctx);
+        show_multi_properties_dialog(&ctx.window, &entries, Rc::new(move |m| set_toast(&c_toast, m)));
+        return;
+    }
+    let entry = &entries[0];
+    let c_toast = Rc::clone(ctx);
+    let c_reload = Rc::clone(ctx);
+    let c_ow = Rc::clone(ctx);
+    let c_run = Rc::clone(ctx);
+    show_properties_dialog(
+        &ctx.window,
+        entry,
+        PropertiesCallbacks {
+            on_toast: Rc::new(move |m| set_toast(&c_toast, m)),
+            on_reload: Rc::new(move || reload_pane(&c_reload, c_reload.active_pane.get())),
+            on_open_with: Rc::new(move |p| open_with_modal(&c_ow, &p)),
+            on_run_exec: Rc::new(move |p| {
+                if let Some(e) = FileEntry::from_path(p) {
+                    open_entry(&c_run, c_run.active_pane.get(), &e);
+                }
+            }),
+        },
+    );
+}
+
+fn open_preferences_modal(ctx: &Rc<AppCtx>) {
+    let c = Rc::clone(ctx);
+    show_preferences_dialog(&ctx.window, &ctx.cfg, move || {
+        let hid = c.cfg.borrow().show_hidden;
+        c.btn_hidden.set_active(hid);
+        reload_pane(&c, 0);
+        if c.cfg.borrow().dual_pane {
+            reload_pane(&c, 1);
         }
     });
-}
-
-fn show_open_with_dialog(ctx: &Rc<AppCtx>, path: &Path, apps: Vec<gio::AppInfo>) {
-    let dlg = gtk4::Window::builder()
-        .transient_for(&ctx.window)
-        .modal(true)
-        .title("Abrir com...")
-        .default_width(340)
-        .resizable(false)
-        .build();
-    dlg.add_css_class("sf-window");
-
-    let box_v = GtkBox::new(Orientation::Vertical, 6);
-    box_v.add_css_class("sf-card");
-    box_v.set_margin_top(12);
-    box_v.set_margin_bottom(12);
-    box_v.set_margin_start(12);
-    box_v.set_margin_end(12);
-
-    for app in apps {
-        let btn = Button::with_label(&app.name());
-        btn.add_css_class("sf-menu-item");
-        let c = Rc::clone(ctx);
-        let p = path.to_path_buf();
-        let d = dlg.clone();
-        btn.connect_clicked(move |_| {
-            d.close();
-            if let Err(e) = open_with_app(&p, &app) {
-                set_toast(&c, &e);
-            }
-        });
-        box_v.append(&btn);
-    }
-
-    dlg.set_child(Some(&box_v));
-    dlg.present();
-}
-
-fn show_properties_dialog(ctx: &Rc<AppCtx>, entry: &FileEntry) {
-    let dlg = gtk4::Window::builder()
-        .transient_for(&ctx.window)
-        .modal(true)
-        .title(&format!("Propriedades — {}", entry.name))
-        .default_width(440)
-        .resizable(false)
-        .build();
-    dlg.add_css_class("sf-window");
-
-    let box_v = GtkBox::new(Orientation::Vertical, 10);
-    box_v.add_css_class("sf-card");
-    box_v.set_margin_top(14);
-    box_v.set_margin_bottom(14);
-    box_v.set_margin_start(14);
-    box_v.set_margin_end(14);
-
-    let rows = [
-        ("Nome", entry.name.clone()),
-        ("Caminho", entry.path.display().to_string()),
-        ("Tipo", entry.kind.label().to_string()),
-        (
-            "Tamanho",
-            if entry.is_dir {
-                "Diretório".to_string()
-            } else {
-                format!("{} ({} bytes)", human_size(entry.size), entry.size)
-            },
-        ),
-        ("Modificado", format_mtime(entry.modified_secs)),
-        ("Permissões", format_permissions(entry.mode)),
-    ];
-    for (k, v) in rows {
-        let r = GtkBox::new(Orientation::Horizontal, 10);
-        let kl = Label::new(Some(k));
-        kl.add_css_class("sf-muted");
-        kl.set_width_request(100);
-        kl.set_halign(Align::Start);
-        let vl = Label::new(Some(&v));
-        vl.add_css_class("sf-mono");
-        vl.set_selectable(true);
-        vl.set_wrap(true);
-        vl.set_halign(Align::Start);
-        r.append(&kl);
-        r.append(&vl);
-        box_v.append(&r);
-    }
-
-    if !entry.is_dir && !entry.is_symlink {
-        let chk_exec = CheckButton::with_label("Permitir execução como programa (chmod +x)");
-        chk_exec.set_active((entry.mode & 0o111) != 0);
-        let p = entry.path.clone();
-        let c = Rc::clone(ctx);
-        chk_exec.connect_toggled(move |b| match set_executable(&p, b.is_active()) {
-            Ok(()) => {
-                set_toast(&c, "Permissões atualizadas");
-                reload_pane(&c, c.active_pane.get());
-            }
-            Err(e) => set_toast(&c, &e),
-        });
-        box_v.append(&chk_exec);
-    }
-
-    let close_b = Button::with_label("Fechar");
-    close_b.add_css_class("sf-primary-btn");
-    close_b.set_halign(Align::End);
-    let d = dlg.clone();
-    close_b.connect_clicked(move |_| d.close());
-    box_v.append(&close_b);
-
-    dlg.set_child(Some(&box_v));
-    dlg.present();
 }
 
 fn build_style_popover(ctx: &Rc<AppCtx>, btn: &MenuButton) {
@@ -3562,6 +4999,33 @@ fn build_style_popover(ctx: &Rc<AppCtx>, btn: &MenuButton) {
         });
     }
     v.append(&chk_dirs);
+
+    // Quick links to Preferences (Ctrl+,) and Keyboard Shortcuts (F1)
+    let util_row = GtkBox::new(Orientation::Horizontal, 6);
+    util_row.set_homogeneous(true);
+    let btn_prefs = Button::with_label("Preferências (Ctrl+,)");
+    btn_prefs.add_css_class("sf-tool-btn");
+    {
+        let c = Rc::clone(ctx);
+        let p_close = pop.clone();
+        btn_prefs.connect_clicked(move |_| {
+            p_close.popdown();
+            open_preferences_modal(&c);
+        });
+    }
+    let btn_keys = Button::with_label("Atalhos (F1)");
+    btn_keys.add_css_class("sf-tool-btn");
+    {
+        let c = Rc::clone(ctx);
+        let p_close = pop.clone();
+        btn_keys.connect_clicked(move |_| {
+            p_close.popdown();
+            show_shortcuts_dialog(&c.window);
+        });
+    }
+    util_row.append(&btn_prefs);
+    util_row.append(&btn_keys);
+    v.append(&util_row);
 
     // Direct shortcut to Soberano Studio visual gallery
     let btn_studio = Button::with_label("Abrir galeria visual no Studio");

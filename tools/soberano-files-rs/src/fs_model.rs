@@ -165,6 +165,14 @@ impl FileEntry {
             names.push("folder-symbolic");
             return gio::ThemedIcon::from_names(&names).upcast();
         }
+        if self.ext_lower == "svault" {
+            return gio::ThemedIcon::from_names(&[
+                "changes-prevent",
+                "security-high",
+                "application-x-archive",
+            ])
+            .upcast();
+        }
         let (ctype, _uncertain) = gio::content_type_guess(Some(&self.path), None);
         if !ctype.is_empty() && ctype != "application/octet-stream" {
             return gio::content_type_get_icon(&ctype);

@@ -690,6 +690,33 @@ esac
 
 warn_critical_pacnew
 
+# Garante os backends leves do Soberano Files (7z AES-256, discos, SMB, AppImage) como explícitos
+# antes da aposentadoria do nemo e da limpeza de órfãos (evita que `pacman -Rns nemo` leve gvfs/udisks2).
+ensure_soberano_files_runtime_deps() {
+    command -v pacman >/dev/null 2>&1 || return 0
+    [ -x "$DOTFILES_DIR/scripts/soberano-files-rs" ] || return 0
+    local _req=(7zip gvfs gvfs-smb udisks2 fuse2)
+    local _missing=() _asdeps=() _p
+    for _p in "${_req[@]}"; do
+        if ! pacman -Qq "$_p" >/dev/null 2>&1; then
+            pacman -Si "$_p" >/dev/null 2>&1 && _missing+=("$_p")
+        elif pacman -Qdq "$_p" >/dev/null 2>&1; then
+            _asdeps+=("$_p")
+        fi
+    done
+    if [ ${#_asdeps[@]} -gt 0 ]; then
+        sudo pacman -D --asexplicit --noconfirm "${_asdeps[@]}" >/dev/null 2>&1 || true
+    fi
+    if [ ${#_missing[@]} -gt 0 ]; then
+        info "Instalando backends nativos do Soberano Files (${_missing[*]})..."
+        sudo pacman -S --needed --noconfirm --asexplicit "${_missing[@]}" || true
+    fi
+}
+
+if { [ -t 0 ] && [ -t 1 ]; } || [ "${SOBERANO_CLEANUP_FORCE_TTY:-0}" = "1" ]; then
+    ensure_soberano_files_runtime_deps
+fi
+
 if [ -x "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" ] \
     && { { [ -t 0 ] && [ -t 1 ]; } || [ "${SOBERANO_CLEANUP_FORCE_TTY:-0}" = "1" ]; }; then
     _legacy_ready="$(bash "$DOTFILES_DIR/scripts/soberano-cleanup-legacy.sh" --list 2>/dev/null || true)"

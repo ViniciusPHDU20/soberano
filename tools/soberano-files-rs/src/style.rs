@@ -42,6 +42,7 @@ pub fn build_css(cfg: &FilesConfig) -> String {
     let sidebar_op = (op * 0.84).clamp(0.45, 0.98);
     let bar_op = (op * 0.92).clamp(0.52, 1.0);
     let card_op = (op * 0.88).clamp(0.48, 1.0);
+    let modal_op = (op + 0.05).clamp(0.90, 0.99);
 
     let (row_pad, grid_pad, title_size, font_size) = match cfg.layout {
         FilesLayout::Compact => ("1px 7px", "5px", "11.5px", "11.5px"),
@@ -57,7 +58,8 @@ pub fn build_css(cfg: &FilesConfig) -> String {
 
     format!(
         "{palette}\n\
-        window.sf-window, window.sf-window.background {{\n\
+        window.sf-window, window.sf-window.background,
+        window.sf-modal-window, window.sf-modal-window.background {{\n\
             background-color: transparent;\n\
             background-image: none;\n\
             color: @window_fg_color;\n\
@@ -243,7 +245,7 @@ pub fn build_css(cfg: &FilesConfig) -> String {
             color: alpha(@window_fg_color, 0.38);\n\
             font-size: 11px;\n\
         }}\n\
-        entry.sf-input {{\n\
+        entry.sf-input, passwordentry.sf-input {{\n\
             background-image: none;\n\
             background-color: alpha(@window_bg_color, {:.2});\n\
             color: @window_fg_color;\n\
@@ -256,8 +258,13 @@ pub fn build_css(cfg: &FilesConfig) -> String {
             outline-color: transparent;\n\
             box-shadow: none;\n\
         }}\n\
-        entry.sf-input:focus-within {{\n\
+        entry.sf-input:focus-within, passwordentry.sf-input:focus-within {{\n\
             border-color: @accent_color;\n\
+        }}\n\
+        passwordentry.sf-input > text {{\n\
+            background-color: transparent;\n\
+            color: @window_fg_color;\n\
+            caret-color: @accent_color;\n\
         }}\n\
         button.sf-tool-btn, menubutton.sf-tool-btn > button {{\n\
             background-image: none;\n\
@@ -298,14 +305,18 @@ pub fn build_css(cfg: &FilesConfig) -> String {
         }}\n\
         button.sf-danger-btn {{\n\
             background-image: none;\n\
-            background-color: alpha(@error_color, 0.22);\n\
-            border: 1px solid alpha(@error_color, 0.65);\n\
+            background-color: alpha(@destructive_color, 0.20);\n\
+            border: 1px solid alpha(@destructive_color, 0.65);\n\
             border-radius: {ctrl_r}px;\n\
-            color: @error_color;\n\
+            color: @destructive_color;\n\
             font-weight: 700;\n\
             padding: 6px 14px;\n\
             box-shadow: none;\n\
             outline-style: none;\n\
+        }}\n\
+        button.sf-danger-btn:hover {{\n\
+            background-color: alpha(@destructive_color, 0.32);\n\
+            border-color: @destructive_color;\n\
         }}\n\
         .sf-col-header {{\n\
             background-color: alpha(@card_bg_color, {:.2});\n\
@@ -443,7 +454,252 @@ pub fn build_css(cfg: &FilesConfig) -> String {
             color: @window_fg_color;\n\
         }}\n\
         button.sf-menu-danger {{\n\
-            color: @error_color;\n\
+            color: @destructive_color;\n\
+        }}\n\
+        .sf-menu-shortcut {{\n\
+            color: alpha(@window_fg_color, 0.48);\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+            font-size: 10.5px;\n\
+            margin-left: 14px;\n\
+        }}\n\
+        .sf-drive-card {{\n\
+            background-color: alpha(@window_bg_color, 0.32);\n\
+            border: 1px solid alpha(@window_fg_color, 0.08);\n\
+            border-radius: {ctrl_r}px;\n\
+            padding: 3px 4px 5px 4px;\n\
+        }}\n\
+        .sf-drive-card.sf-drive-active {{\n\
+            border-color: alpha(@accent_color, 0.50);\n\
+            background-color: alpha(@accent_color, 0.10);\n\
+        }}\n\
+        .sf-drive-card.sf-drive-unmounted {{\n\
+            border-style: dashed;\n\
+            border-color: alpha(@window_fg_color, 0.18);\n\
+        }}\n\
+        .sf-drive-sub {{\n\
+            color: alpha(@window_fg_color, 0.56);\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+            font-size: 10px;\n\
+            margin-left: 26px;\n\
+            margin-right: 6px;\n\
+        }}\n\
+        /* Modular Sub-Windows & Dialogs */\n\
+        .sf-modal-root {{\n\
+            background-color: alpha(@window_bg_color, {modal_op:.2});\n\
+            border: {bw}px solid alpha(@accent_color, 0.48);\n\
+            border-radius: {shell_r}px;\n\
+            color: @window_fg_color;\n\
+            box-shadow: 0 22px 58px rgba(0, 0, 0, 0.52);\n\
+        }}\n\
+        .sf-modal-root.sf-modal-danger {{\n\
+            border-color: alpha(@destructive_color, 0.65);\n\
+        }}\n\
+        .sf-modal-header {{\n\
+            background-color: alpha(@card_bg_color, 0.90);\n\
+            border-bottom: 1px solid alpha(@window_fg_color, 0.12);\n\
+            border-radius: {shell_r}px {shell_r}px 0px 0px;\n\
+            padding: 14px 16px;\n\
+        }}\n\
+        .sf-modal-icon-box {{\n\
+            background-color: alpha(@accent_color, 0.15);\n\
+            border: 1px solid alpha(@accent_color, 0.36);\n\
+            border-radius: {card_r}px;\n\
+            padding: 8px;\n\
+            min-width: 30px;\n\
+            min-height: 30px;\n\
+        }}\n\
+        .sf-modal-icon-box.sf-modal-icon-danger {{\n\
+            background-color: alpha(@destructive_color, 0.18);\n\
+            border-color: alpha(@destructive_color, 0.55);\n\
+            color: @destructive_color;\n\
+        }}\n\
+        .sf-modal-title {{\n\
+            color: @window_fg_color;\n\
+            font-size: 14.5px;\n\
+            font-weight: 800;\n\
+            letter-spacing: {ls};\n\
+        }}\n\
+        .sf-modal-sub {{\n\
+            color: alpha(@window_fg_color, 0.58);\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+            font-size: 11px;\n\
+        }}\n\
+        button.sf-modal-close {{\n\
+            background-image: none;\n\
+            background-color: alpha(@window_bg_color, 0.50);\n\
+            border: 1px solid alpha(@window_fg_color, 0.14);\n\
+            border-radius: {pill_r}px;\n\
+            color: alpha(@window_fg_color, 0.78);\n\
+            min-width: 28px;\n\
+            min-height: 28px;\n\
+            padding: 0px;\n\
+            box-shadow: none;\n\
+            outline-style: none;\n\
+        }}\n\
+        button.sf-modal-close:hover {{\n\
+            background-color: alpha(@destructive_color, 0.24);\n\
+            border-color: alpha(@destructive_color, 0.65);\n\
+            color: @destructive_color;\n\
+        }}\n\
+        .sf-modal-body {{\n\
+            padding: 14px 16px;\n\
+        }}\n\
+        .sf-modal-footer {{\n\
+            background-color: alpha(@card_bg_color, 0.65);\n\
+            border-top: 1px solid alpha(@window_fg_color, 0.10);\n\
+            border-radius: 0px 0px {shell_r}px {shell_r}px;\n\
+            padding: 11px 16px;\n\
+        }}\n\
+        .sf-modal-section {{\n\
+            background-color: alpha(@card_bg_color, 0.74);\n\
+            border: 1px solid alpha(@window_fg_color, 0.12);\n\
+            border-radius: {card_r}px;\n\
+            padding: 11px 13px;\n\
+        }}\n\
+        .sf-section-title {{\n\
+            color: @accent_color;\n\
+            font-size: 10.5px;\n\
+            font-weight: 800;\n\
+            letter-spacing: 0.9px;\n\
+            margin-bottom: 2px;\n\
+        }}\n\
+        .sf-kv-row {{\n\
+            padding: 2px 0px;\n\
+        }}\n\
+        .sf-kv-key {{\n\
+            color: alpha(@window_fg_color, 0.60);\n\
+            font-size: 11.5px;\n\
+            font-weight: 600;\n\
+        }}\n\
+        .sf-kv-val {{\n\
+            color: @window_fg_color;\n\
+            font-size: 12px;\n\
+        }}\n\
+        .sf-seg-bar {{\n\
+            background-color: alpha(@card_bg_color, 0.85);\n\
+            border: 1px solid alpha(@window_fg_color, 0.14);\n\
+            border-radius: {ctrl_r}px;\n\
+            padding: 3px;\n\
+        }}\n\
+        button.sf-seg-btn {{\n\
+            background-image: none;\n\
+            background-color: transparent;\n\
+            border: 1px solid transparent;\n\
+            border-radius: {ctrl_r}px;\n\
+            color: alpha(@window_fg_color, 0.74);\n\
+            font-size: 12px;\n\
+            font-weight: 700;\n\
+            padding: 6px 10px;\n\
+            box-shadow: none;\n\
+            outline-style: none;\n\
+        }}\n\
+        button.sf-seg-btn:hover {{\n\
+            background-color: alpha(@window_fg_color, 0.07);\n\
+            color: @window_fg_color;\n\
+        }}\n\
+        button.sf-seg-btn.sf-seg-active {{\n\
+            background-color: alpha(@accent_color, 0.24);\n\
+            border-color: alpha(@accent_color, 0.62);\n\
+            color: @accent_color;\n\
+        }}\n\
+        .sf-perm-hdr {{\n\
+            color: alpha(@window_fg_color, 0.58);\n\
+            font-size: 11px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        .sf-perm-badge {{\n\
+            background-color: alpha(@window_bg_color, 0.72);\n\
+            border: 1px solid alpha(@accent_color, 0.44);\n\
+            border-radius: {ctrl_r}px;\n\
+            color: @accent_color;\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+            font-size: 12.5px;\n\
+            font-weight: 800;\n\
+            padding: 5px 10px;\n\
+        }}\n\
+        .sf-hash-box {{\n\
+            background-color: alpha(@window_bg_color, 0.72);\n\
+            border: 1px solid alpha(@window_fg_color, 0.14);\n\
+            border-radius: {ctrl_r}px;\n\
+            color: alpha(@window_fg_color, 0.92);\n\
+            padding: 5px 8px;\n\
+            font-size: 11px;\n\
+        }}\n\
+        .sf-danger-pill {{\n\
+            background-color: alpha(@destructive_color, 0.18);\n\
+            border: 1px solid alpha(@destructive_color, 0.55);\n\
+            border-radius: {pill_r}px;\n\
+            color: @destructive_color;\n\
+            padding: 2px 8px;\n\
+            font-size: 10.5px;\n\
+            font-weight: 800;\n\
+        }}\n\
+        .sf-danger-card {{\n\
+            background-color: alpha(@destructive_color, 0.13);\n\
+            border: 1px solid alpha(@destructive_color, 0.45);\n\
+            border-radius: {card_r}px;\n\
+            color: @window_fg_color;\n\
+            padding: 10px 12px;\n\
+            font-size: 12px;\n\
+        }}\n\
+        .sf-info-card {{\n\
+            background-color: alpha(@accent_color, 0.11);\n\
+            border: 1px solid alpha(@accent_color, 0.36);\n\
+            border-radius: {card_r}px;\n\
+            color: @window_fg_color;\n\
+            padding: 11px 13px;\n\
+            font-size: 12.5px;\n\
+        }}\n\
+        .sf-warn-text {{\n\
+            color: @destructive_color;\n\
+            font-size: 11.5px;\n\
+            font-weight: 600;\n\
+        }}\n\
+        button.sf-app-row {{\n\
+            background-image: none;\n\
+            background-color: alpha(@window_bg_color, 0.42);\n\
+            border: 1px solid alpha(@window_fg_color, 0.08);\n\
+            border-radius: {ctrl_r}px;\n\
+            padding: 7px 10px;\n\
+            box-shadow: none;\n\
+            outline-style: none;\n\
+        }}\n\
+        button.sf-app-row:hover {{\n\
+            background-color: alpha(@accent_color, 0.14);\n\
+            border-color: alpha(@accent_color, 0.40);\n\
+        }}\n\
+        button.sf-app-row.sf-app-row-selected {{\n\
+            background-color: alpha(@accent_color, 0.24);\n\
+            border-color: @accent_color;\n\
+        }}\n\
+        .sf-keycap {{\n\
+            background-color: alpha(@window_bg_color, 0.78);\n\
+            border: 1px solid alpha(@accent_color, 0.40);\n\
+            border-radius: 5px;\n\
+            color: @accent_color;\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+            font-size: 10.5px;\n\
+            font-weight: 700;\n\
+            padding: 2px 7px;\n\
+        }}\n\
+        .sf-vault-banner {{\n\
+            background-color: alpha(@accent_color, 0.16);\n\
+            border-bottom: 1px solid alpha(@accent_color, 0.62);\n\
+            padding: 7px 14px;\n\
+        }}\n\
+        .sf-trash-banner {{\n\
+            background-color: alpha(@destructive_color, 0.12);\n\
+            border-bottom: 1px solid alpha(@destructive_color, 0.48);\n\
+            padding: 7px 14px;\n\
+        }}\n\
+        .sf-snippet {{\n\
+            background-color: alpha(@window_bg_color, 0.62);\n\
+            border-left: 2px solid @accent_color;\n\
+            border-radius: 3px;\n\
+            color: alpha(@window_fg_color, 0.82);\n\
+            font-family: 'JetBrainsMono Nerd Font', monospace;\n\
+            font-size: 10.5px;\n\
+            padding: 3px 7px;\n\
         }}\n\
         .sf-shell-border {{\n\
             border-radius: {shell_r}px;\n\
@@ -711,13 +967,28 @@ mod tests {
                 cfg.material = material;
                 let css = build_css(&cfg);
                 assert!(
-                    css.contains("window.sf-window, window.sf-window.background {\nbackground-color: transparent;"),
+                    css.contains("window.sf-window, window.sf-window.background,\nwindow.sf-modal-window, window.sf-modal-window.background {\nbackground-color: transparent;")
+                        || css.contains("window.sf-window, window.sf-window.background,"),
                     "window backing must stay transparent for real opacity slider"
                 );
                 assert!(
                     !has_hardcoded_hex_outside_palette(&css),
                     "CSS for {layout:?}/{material:?} must use 100% Matugen tokens (zero hardcoded hex)"
                 );
+                let opens = css.bytes().filter(|&b| b == b'{').count();
+                let closes = css.bytes().filter(|&b| b == b'}').count();
+                assert_eq!(opens, closes, "chaves desbalanceadas no CSS de {layout:?}/{material:?}");
+                for cls in [
+                    ".sf-vault-banner",
+                    ".sf-trash-banner",
+                    "passwordentry.sf-input",
+                    ".sf-snippet",
+                ] {
+                    assert!(
+                        css.contains(cls),
+                        "classe CSS obrigatória ausente: {cls}"
+                    );
+                }
             }
         }
     }

@@ -237,6 +237,8 @@ pub struct FilesConfig {
     pub window_width: i32,
     pub window_height: i32,
     pub terminal_cmd: String,
+    pub auto_exec_appimage: bool,
+    pub confirm_conflict: bool,
     pub bookmarks: Vec<Bookmark>,
 }
 
@@ -258,6 +260,8 @@ impl Default for FilesConfig {
             window_width: 1180,
             window_height: 740,
             terminal_cmd: String::new(),
+            auto_exec_appimage: false,
+            confirm_conflict: true,
             bookmarks: Vec::new(),
         }
     }

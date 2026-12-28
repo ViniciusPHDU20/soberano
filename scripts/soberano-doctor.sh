@@ -851,10 +851,10 @@ if command -v xdg-mime >/dev/null 2>&1 && { [ -f "$HOME/.local/share/application
     CUR_MIME="$(xdg-mime query default inode/directory 2>/dev/null || echo '')"
     TARGET_FM="nemo.desktop"
     [ -f "$HOME/.local/share/applications/soberano-files.desktop" ] && TARGET_FM="soberano-files.desktop"
-    if [ "$CUR_MIME" = "soberano-files.desktop" ] || [ "$CUR_MIME" = "nemo.desktop" ] || { [ -n "$CUR_MIME" ] && [ "$CUR_MIME" != "kitty-open.desktop" ]; }; then
+    if [ "$CUR_MIME" = "soberano-files.desktop" ] || { [ -n "$CUR_MIME" ] && [ "$CUR_MIME" != "kitty-open.desktop" ] && [ "$CUR_MIME" != "nemo.desktop" ]; }; then
         rec_ok "MIME inode/directory" "$CUR_MIME"
     else
-        rec_warn "MIME inode/directory" "Atual: '${CUR_MIME:-vazio}' (abrir pasta abre terminal)"
+        rec_warn "MIME inode/directory" "Atual: '${CUR_MIME:-vazio}' (esperado: $TARGET_FM)"
         if [ "$DO_FIX" = true ]; then
             xdg-mime default "$TARGET_FM" inode/directory >/dev/null 2>&1 || true
             if [ "$(xdg-mime query default inode/directory 2>/dev/null || true)" = "$TARGET_FM" ]; then
@@ -863,6 +863,19 @@ if command -v xdg-mime >/dev/null 2>&1 && { [ -f "$HOME/.local/share/application
                 rec_warn "MIME inode/directory" "xdg-mime não confirmou a troca para $TARGET_FM"
             fi
         fi
+    fi
+fi
+
+if command -v pacman >/dev/null 2>&1 && [ -x "$DOTFILES_DIR/scripts/soberano-files-rs" ]; then
+    _missing_files_deps=()
+    for _fd in 7zip gvfs udisks2 fuse2; do
+        pacman -Qq "$_fd" >/dev/null 2>&1 || _missing_files_deps+=("$_fd")
+    done
+    if [ ${#_missing_files_deps[@]} -eq 0 ]; then
+        rec_ok "Backends Soberano Files" "7zip, gvfs, udisks2 e fuse2 instalados"
+    else
+        rec_warn "Backends Soberano Files" "Opcional ausente: ${_missing_files_deps[*]} (AES-256 7z / discos / AppImage)"
+        ROOT_ACTIONS+=("sudo pacman -S --needed --asexplicit 7zip gvfs gvfs-smb udisks2 fuse2")
     fi
 fi
 

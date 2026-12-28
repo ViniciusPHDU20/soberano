@@ -41,6 +41,17 @@ const MAX_LOG_BYTES: u64 = 512 * 1024;
 /// Static root-owned whitelist of retired legacy desktop utility packages replaced by Soberano's
 /// native Rust suite. Display managers (SDDM/GDM/LightDM/Ly/tuigreet) are intentionally excluded
 /// so autonomous mode never changes the login manager without interactive user consent.
+/// Nemo-only extension plugins that cannot operate without `nemo`; retired cleanly together
+/// with `nemo` so users with `nemo-fileroller` etc. don't get stuck keeping redundant Nemo.
+const NEMO_ONLY_PLUGINS: &[&str] = &[
+    "nemo-fileroller",
+    "nemo-preview",
+    "nemo-share",
+    "nemo-seahorse",
+    "nemo-image-converter",
+    "nemo-terminal",
+];
+
 pub const LEGACY_RETIRE_CANDIDATES: &[&str] = &[
     "pavucontrol",
     "hyprlock",
@@ -57,7 +68,19 @@ pub const LEGACY_RETIRE_CANDIDATES: &[&str] = &[
     "wayle",
     "wayle-bin",
     "wayle-git",
+    "nemo-fileroller",
+    "nemo-preview",
+    "nemo-share",
+    "nemo-seahorse",
+    "nemo-image-converter",
+    "nemo-terminal",
+    "nemo",
 ];
+
+/// Static root-owned whitelist of lightweight runtime backends required by `soberano-files-rs`
+/// (AES-256 7z/volumes, Trash/SFTP/SMB, disk mount, Type-2 AppImage). Marked `--asexplicit`
+/// before retiring `nemo` so `pacman -Rns nemo` never removes shared GVFS/UDisks backends.
+const SOBERANO_FILES_RUNTIME_DEPS: &[&str] = &["7zip", "gvfs", "gvfs-smb", "udisks2", "fuse2"];
 
 const LOCK_EX: i32 = 2;
 const LOCK_NB: i32 = 4;
@@ -1067,18 +1090,35 @@ fn check_aur_pending_as_user(target_user: &str, uid: u32, home: &str) -> usize {
     0
 }
 
-/// Parses `LC_ALL=C pacman -Qi <pkg>` output and returns `true` only when the
-/// `Required By` line is present and equals `None` (no installed package depends on it).
-pub fn parse_pacman_qi_is_unneeded(qi_stdout: &str) -> bool {
+/// Extracts the reverse-dependency list from `LC_ALL=C pacman -Qi <pkg>` output.
+/// Returns `None` when the `Required By` line is missing; `Some(vec![])` when `Required By : None`.
+pub fn parse_pacman_qi_required_by(qi_stdout: &str) -> Option<Vec<&str>> {
     for line in qi_stdout.lines() {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim() == "Required By" {
                 let val = v.trim();
-                return val.is_empty() || val == "None";
+                if val.is_empty() || val == "None" {
+                    return Some(Vec::new());
+                }
+                return Some(val.split_whitespace().collect());
             }
         }
     }
-    false
+    None
+}
+
+/// Parses `LC_ALL=C pacman -Qi <pkg>` output and returns `true` only when the
+/// `Required By` line is present and equals `None` (no installed package depends on it).
+pub fn parse_pacman_qi_is_unneeded(qi_stdout: &str) -> bool {
+    matches!(parse_pacman_qi_required_by(qi_stdout), Some(deps) if deps.is_empty())
+}
+
+/// Returns `true` if `nemo` has either no dependents or only Nemo-only extension plugins.
+pub fn parse_nemo_qi_retirable(qi_stdout: &str) -> bool {
+    match parse_pacman_qi_required_by(qi_stdout) {
+        Some(deps) => deps.iter().all(|d| NEMO_ONLY_PLUGINS.contains(d)),
+        None => false,
+    }
 }
 
 fn pacman_is_installed(pkg: &str) -> bool {
@@ -1095,21 +1135,43 @@ fn pacman_is_installed(pkg: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn pacman_pkg_is_unneeded(pkg: &str) -> bool {
-    if !pacman_is_installed(pkg) {
-        return false;
-    }
-    let Ok(out) = Command::new("/usr/bin/pacman")
+fn pacman_qi_stdout(pkg: &str) -> Option<String> {
+    let out = Command::new("/usr/bin/pacman")
         .args(["-Qi", "--", pkg])
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()
-    else {
+        .ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        None
+    }
+}
+
+fn pacman_pkg_is_unneeded(pkg: &str) -> bool {
+    if !pacman_is_installed(pkg) {
+        return false;
+    }
+    let Some(stdout) = pacman_qi_stdout(pkg) else {
         return false;
     };
-    out.status.success() && parse_pacman_qi_is_unneeded(&String::from_utf8_lossy(&out.stdout))
+    if parse_pacman_qi_is_unneeded(&stdout) {
+        return true;
+    }
+    if pkg == "nemo" && parse_nemo_qi_retirable(&stdout) {
+        if let Some(deps) = parse_pacman_qi_required_by(&stdout) {
+            return !deps.is_empty()
+                && deps.iter().all(|d| {
+                    pacman_qi_stdout(d)
+                        .map(|s| parse_pacman_qi_is_unneeded(&s))
+                        .unwrap_or(false)
+                });
+        }
+    }
+    false
 }
 
 fn run_user_health_probe(
@@ -1176,7 +1238,68 @@ fn replacement_healthy_as_user(target_user: &str, uid: u32, home: &str, pkg: &st
             unit.is_file()
                 && run_user_health_probe(target_user, uid, home, "soberano-bar-rs", "--check")
         }
+        "nemo"
+        | "nemo-fileroller"
+        | "nemo-preview"
+        | "nemo-share"
+        | "nemo-seahorse"
+        | "nemo-image-converter"
+        | "nemo-terminal" => {
+            let desktop =
+                PathBuf::from(home).join(".local/share/applications/soberano-files.desktop");
+            desktop.is_file()
+                && run_user_health_probe(target_user, uid, home, "soberano-files-rs", "--version")
+        }
         _ => false,
+    }
+}
+
+fn ensure_soberano_files_runtime_deps_auto(home: &str) {
+    if Path::new(PACMAN_LOCK).exists() {
+        return;
+    }
+    let files_bin = PathBuf::from(home).join("dotfiles/scripts/soberano-files-rs");
+    if !files_bin.is_file() {
+        return;
+    }
+
+    let mut installed: Vec<&str> = Vec::new();
+    let mut missing: Vec<&str> = Vec::new();
+    for &pkg in SOBERANO_FILES_RUNTIME_DEPS {
+        if pacman_is_installed(pkg) {
+            installed.push(pkg);
+        } else {
+            missing.push(pkg);
+        }
+    }
+
+    // Mark already-installed deps explicit FIRST so retiring `nemo` offline or online never drops them
+    if !installed.is_empty() {
+        let mut args = vec!["-D", "--asexplicit", "--noconfirm", "--"];
+        args.extend(installed.iter().copied());
+        let _ = Command::new("/usr/bin/pacman")
+            .args(&args)
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .output();
+    }
+
+    if !missing.is_empty() {
+        append_auto_log(&format!(
+            "files-deps: instalando backends nativos do Soberano Files: {}",
+            missing.join(", ")
+        ));
+        let mut args = vec!["-S", "--needed", "--noconfirm", "--asexplicit", "--"];
+        args.extend(missing.iter().copied());
+        let _ = Command::new("/usr/bin/pacman")
+            .args(&args)
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .output();
     }
 }
 
@@ -1212,6 +1335,10 @@ fn retire_legacy_packages_auto(target_user: &str, uid: u32, home: &str) -> Vec<S
             "/usr/bin/systemctl",
             &["--user", "disable", "--now", "hyprpolkitagent.service"],
         );
+    }
+    if eligible.contains(&"nemo") {
+        ensure_soberano_files_runtime_deps_auto(home);
+        let _ = run_as_target_user(target_user, uid, home, "/usr/bin/pkill", &["-x", "nemo"]);
     }
 
     let mut args = vec!["-Rns", "--noconfirm", "--"];
@@ -1769,6 +1896,9 @@ pub fn helper_run_auto(dry_run: bool) -> Result<(), String> {
         sync_native_rust_suite_as_user(&cfg.target_user, uid, &home, &pre_head);
     }
 
+    // Step 2.4: Ensure lightweight runtime backends for soberano-files-rs are marked explicit
+    ensure_soberano_files_runtime_deps_auto(&home);
+
     // Step 2.5: Safely retire legacy desktop packages replaced by Soberano's native Rust suite
     // (strict root-owned whitelist, Required By: None, unprivileged replacement health check)
     let legacy_removed = retire_legacy_packages_auto(&cfg.target_user, uid, &home);
@@ -2114,7 +2244,7 @@ mod tests {
         assert!(!parse_pacman_qi_is_unneeded(qi_needed));
         assert!(!parse_pacman_qi_is_unneeded(qi_missing));
 
-        assert_eq!(LEGACY_RETIRE_CANDIDATES.len(), 15);
+        assert_eq!(LEGACY_RETIRE_CANDIDATES.len(), 22);
         for required_legacy in [
             "pavucontrol",
             "hyprlock",
@@ -2131,9 +2261,14 @@ mod tests {
             "wayle",
             "wayle-bin",
             "wayle-git",
+            "nemo-fileroller",
+            "nemo",
         ] {
             assert!(LEGACY_RETIRE_CANDIDATES.contains(&required_legacy));
         }
+        assert!(parse_nemo_qi_retirable("Name : nemo\nRequired By : None\n"));
+        assert!(parse_nemo_qi_retirable("Name : nemo\nRequired By : nemo-fileroller\n"));
+        assert!(!parse_nemo_qi_retirable("Name : nemo\nRequired By : cinnamon nemo-fileroller\n"));
         // Must never touch display managers or core system packages autonomously
         for forbidden in ["sddm", "gdm", "lightdm", "ly", "greetd", "tuigreet", "hyprland", "kitty", "pacman"] {
             assert!(!LEGACY_RETIRE_CANDIDATES.contains(&forbidden));

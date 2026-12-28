@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Soberano — aposentadoria segura dos 15 pacotes legados substituídos pela suíte Rust:
+# Soberano — aposentadoria segura dos pacotes legados substituídos pela suíte Rust:
 #   pavucontrol, hyprlock, swaylock, swaylock-effects, quickshell, fuzzel,
 #   gnome-calculator, grim, slurp, swappy, hyprpicker, hyprpolkitagent,
-#   wayle, wayle-bin, wayle-git
+#   wayle, wayle-bin, wayle-git, nemo (+ plugins exclusivos do nemo)
 # Só remove um pacote antigo quando:
 #   1. Ele está instalado e não é dependência de nenhum outro pacote (Required By = None).
 #   2. O substituto nativo em Rust do Soberano está instalado e verificado saudável.
@@ -32,7 +32,9 @@ Uso:
   soberano-cleanup-legacy [--list] [--yes] [--dry-run] [--only <pacote>|all]
 Pacotes elegíveis: pavucontrol, hyprlock, swaylock, swaylock-effects, quickshell,
                    fuzzel, gnome-calculator, grim, slurp, swappy, hyprpicker,
-                   hyprpolkitagent, wayle, wayle-bin, wayle-git
+                   hyprpolkitagent, wayle, wayle-bin, wayle-git, nemo,
+                   nemo-fileroller, nemo-preview, nemo-share, nemo-seahorse,
+                   nemo-image-converter, nemo-terminal
 EOF
             exit 0
             ;;
@@ -48,12 +50,40 @@ say() { printf '%s\n' "$*" >&2; }
 
 command -v pacman >/dev/null 2>&1 || exit 0
 
+NEMO_ONLY_PLUGINS=(nemo-fileroller nemo-preview nemo-share nemo-seahorse nemo-image-converter nemo-terminal)
+
+is_nemo_only_plugin() {
+    local x="$1" p
+    for p in "${NEMO_ONLY_PLUGINS[@]}"; do
+        [ "$x" = "$p" ] && return 0
+    done
+    return 1
+}
+
+pkg_required_by() {
+    LC_ALL=C pacman -Qi "$1" 2>/dev/null | awk -F': ' '/^Required By/{print $2; exit}'
+}
+
 pkg_is_unneeded() {
     local pkg="$1"
     pacman -Qq "$pkg" >/dev/null 2>&1 || return 1
     local req
-    req=$(LC_ALL=C pacman -Qi "$pkg" 2>/dev/null | awk -F': ' '/^Required By/{print $2; exit}')
-    [ -z "$req" ] || [ "$req" = "None" ]
+    req="$(pkg_required_by "$pkg")"
+    if [ -z "$req" ] || [ "$req" = "None" ]; then
+        return 0
+    fi
+    # Allow retiring `nemo` when every reverse-dependency is strictly an unneeded Nemo-only plugin
+    # (never touches `nemo` if Cinnamon or any non-Nemo package depends on it).
+    if [ "$pkg" = "nemo" ]; then
+        local dep dep_req
+        for dep in $req; do
+            is_nemo_only_plugin "$dep" || return 1
+            dep_req="$(pkg_required_by "$dep")"
+            [ -z "$dep_req" ] || [ "$dep_req" = "None" ] || return 1
+        done
+        return 0
+    fi
+    return 1
 }
 
 replacement_ready() {
@@ -112,6 +142,12 @@ replacement_ready() {
             fi
             return 0
             ;;
+        nemo|nemo-fileroller|nemo-preview|nemo-share|nemo-seahorse|nemo-image-converter|nemo-terminal)
+            [ -x "$DOTFILES_DIR/scripts/soberano-files-rs" ] || return 1
+            WAYLAND_DISPLAY="" DISPLAY="" timeout 2 "$DOTFILES_DIR/scripts/soberano-files-rs" --version >/dev/null 2>&1 || return 1
+            [ -f "$HOME/.local/share/applications/soberano-files.desktop" ] || return 1
+            return 0
+            ;;
         *)
             return 1
             ;;
@@ -119,8 +155,9 @@ replacement_ready() {
 }
 
 case "$TARGET" in
-    all)        CANDIDATES=(pavucontrol hyprlock swaylock swaylock-effects quickshell fuzzel gnome-calculator grim slurp swappy hyprpicker hyprpolkitagent wayle wayle-bin wayle-git) ;;
-    pavucontrol|hyprlock|swaylock|swaylock-effects|quickshell|fuzzel|gnome-calculator|grim|slurp|swappy|hyprpicker|hyprpolkitagent|wayle|wayle-bin|wayle-git) CANDIDATES=("$TARGET") ;;
+    all)        CANDIDATES=(pavucontrol hyprlock swaylock swaylock-effects quickshell fuzzel gnome-calculator grim slurp swappy hyprpicker hyprpolkitagent wayle wayle-bin wayle-git nemo-fileroller nemo-preview nemo-share nemo-seahorse nemo-image-converter nemo-terminal nemo) ;;
+    nemo)       CANDIDATES=(nemo-fileroller nemo-preview nemo-share nemo-seahorse nemo-image-converter nemo-terminal nemo) ;;
+    pavucontrol|hyprlock|swaylock|swaylock-effects|quickshell|fuzzel|gnome-calculator|grim|slurp|swappy|hyprpicker|hyprpolkitagent|wayle|wayle-bin|wayle-git|nemo-fileroller|nemo-preview|nemo-share|nemo-seahorse|nemo-image-converter|nemo-terminal) CANDIDATES=("$TARGET") ;;
     *)          say "alvo desconhecido: $TARGET"; exit 2 ;;
 esac
 
@@ -172,11 +209,20 @@ fi
 
 mark_quickshell_dealt_if_present
 
-# Stop legacy polkit agent cleanly before retiring its package
+# Stop legacy polkit agent / file manager and protect shared files backends before pacman -Rns
 for _p in "${READY_PKGS[@]}"; do
     if [ "$_p" = "hyprpolkitagent" ] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user disable --now hyprpolkitagent.service >/dev/null 2>&1 || true
         pkill -f /usr/lib/hyprpolkitagent/hyprpolkitagent >/dev/null 2>&1 || true
+    elif [ "$_p" = "nemo" ]; then
+        # Preserve gvfs/udisks2 explicitly BEFORE `pacman -Rns nemo` so Trash, disks and SFTP/SMB never break
+        _keep_exp=()
+        for _dep in 7zip gvfs gvfs-smb udisks2 fuse2; do
+            pacman -Qq "$_dep" >/dev/null 2>&1 && _keep_exp+=("$_dep")
+        done
+        [ ${#_keep_exp[@]} -gt 0 ] && sudo pacman -D --asexplicit --noconfirm "${_keep_exp[@]}" >/dev/null 2>&1 || true
+        sudo pacman -S --needed --noconfirm --asexplicit 7zip gvfs gvfs-smb udisks2 fuse2 >/dev/null 2>&1 || true
+        pkill -x nemo >/dev/null 2>&1 || true
     fi
 done
 
