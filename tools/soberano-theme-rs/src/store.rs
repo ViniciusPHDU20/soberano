@@ -626,6 +626,7 @@ pub fn is_valid_hud_mode(s: &str) -> bool {
             | "phosphor-matrix"
             | "terracotta-sundial"
             | "hydrophone-strip"
+            | "ophanim-halo"
             | "cyberpunk"
             | "swiss"
             | "retro"
@@ -2056,6 +2057,7 @@ shader = "shader-dark.glsl"
             "phosphor-matrix",
             "terracotta-sundial",
             "hydrophone-strip",
+            "ophanim-halo",
         ] {
             assert!(is_valid_hud_mode(mode), "missing hud_mode {mode}");
         }

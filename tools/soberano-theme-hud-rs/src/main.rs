@@ -62,6 +62,7 @@ enum HudMode {
     PhosphorMatrix,
     TerracottaSundial,
     HydrophoneStrip,
+    OphanimHalo,
 }
 
 impl HudMode {
@@ -106,6 +107,7 @@ impl HudMode {
             "phosphor-matrix" => Some(Self::PhosphorMatrix),
             "terracotta-sundial" => Some(Self::TerracottaSundial),
             "hydrophone-strip" => Some(Self::HydrophoneStrip),
+            "ophanim-halo" => Some(Self::OphanimHalo),
             _ => None,
         }
     }
@@ -151,6 +153,7 @@ impl HudMode {
             Self::PhosphorMatrix => "phosphor_matrix",
             Self::TerracottaSundial => "terracotta_sundial",
             Self::HydrophoneStrip => "hydrophone_strip",
+            Self::OphanimHalo => "ophanim_halo",
         }
     }
 }
@@ -1828,6 +1831,7 @@ fn draw_hud(mode: HudMode, cr: &cairo::Context, width: i32, height: i32, st: &Hu
         HudMode::PhosphorMatrix => store_huds_creative::draw_phosphor_matrix(cr, w, h, st),
         HudMode::TerracottaSundial => store_huds_creative::draw_terracotta_sundial(cr, w, h, st),
         HudMode::HydrophoneStrip => store_huds_creative::draw_hydrophone_strip(cr, w, h, st),
+        HudMode::OphanimHalo => store_huds_creative::draw_ophanim_halo(cr, w, h, st),
     }
 }
 
@@ -2401,6 +2405,15 @@ fn build_ui(app: &Application, mode: HudMode) {
             area.set_content_height(26);
             area.set_hexpand(true);
         }
+        HudMode::OphanimHalo => {
+            // Bottom-center floating celestial Ophanim wheel + six-wing telemetry altar (non-occluding Layer::Bottom).
+            window.set_layer(Layer::Bottom);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_margin(Edge::Bottom, 14);
+            window.set_exclusive_zone(0);
+            area.set_content_width(376);
+            area.set_content_height(92);
+        }
     }
 
     let provider = CssProvider::new();
@@ -2484,6 +2497,7 @@ fn build_ui(app: &Application, mode: HudMode) {
                 | HudMode::CopperAstrolabe
                 | HudMode::PhosphorMatrix
                 | HudMode::HydrophoneStrip
+                | HudMode::OphanimHalo
         );
         let interval_ms = if smooth_tick { 1000 } else { 2000 };
         glib::timeout_add_local(std::time::Duration::from_millis(interval_ms), move || {
@@ -2809,7 +2823,7 @@ fn run_watch(mode_str: &str) -> i32 {
 fn main() -> glib::ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("soberano-theme-hud-rs [--hud <cyberpunk|swiss|retro|crimson|stealth|zen|aurora|portal|baphomet|chronos|sonar|origami|tape|biolum|viewfinder|telemetry-tower|lframe-rail|bezel-pill|editorial-ticker|yamanote-station|ruled-marginalia|op1-scope|eink-folio|celadon-seal|alpine-compass|combine-citadel|aperture-overgrown|hev-biosuit|cs-tactical|ancient-battle|mannco-brass|cassette-deck|cad-schematic|vfd-spectrum|copper-astrolabe|acrylic-rings|phosphor-matrix|terracotta-sundial|hydrophone-strip>] [--watch <cyber|retro|eclipse|portal|baphomet|chronos|sonar|origami|tape|biolum>]");
+        println!("soberano-theme-hud-rs [--hud <cyberpunk|swiss|retro|crimson|stealth|zen|aurora|portal|baphomet|chronos|sonar|origami|tape|biolum|viewfinder|telemetry-tower|lframe-rail|bezel-pill|editorial-ticker|yamanote-station|ruled-marginalia|op1-scope|eink-folio|celadon-seal|alpine-compass|combine-citadel|aperture-overgrown|hev-biosuit|cs-tactical|ancient-battle|mannco-brass|cassette-deck|cad-schematic|vfd-spectrum|copper-astrolabe|acrylic-rings|phosphor-matrix|terracotta-sundial|hydrophone-strip|ophanim-halo>] [--watch <cyber|retro|eclipse|portal|baphomet|chronos|sonar|origami|tape|biolum>]");
         return glib::ExitCode::SUCCESS;
     }
 

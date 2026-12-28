@@ -186,7 +186,7 @@ pub fn map_font_preset(preset: &str) -> Option<&'static str> {
         "crimson-pro" => Some("'Crimson Pro', 'Noto Serif', serif"),
         "gentium" => Some("'Gentium Plus', 'Noto Serif', serif"),
         "hack" => Some("'Hack', 'JetBrainsMono Nerd Font', monospace"),
-        // Store exclusive typography (48/48 total distinct Arch extra families)
+        // Store exclusive typography (49/49 total distinct Arch extra families)
         "ipaex" | "ipaexgothic" => Some("'IPAexGothic', 'Noto Sans CJK JP', sans-serif"),
         "iawriter" | "iawriter-duo" => Some("'iMWritingDuo Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
         "geist-mono" | "geist" => Some("'GeistMono Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
@@ -207,6 +207,7 @@ pub fn map_font_preset(preset: &str) -> Option<&'static str> {
         "d2coding" => Some("'D2KodingLigature Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
         "monaspace" | "monaspace-argon" => Some("'Monaspace Argon', 'JetBrainsMono Nerd Font', monospace"),
         "gomono" | "go-mono" => Some("'GoMono Nerd Font', 'JetBrainsMono Nerd Font', monospace"),
+        "libertinus" | "libertinus-serif" => Some("'Libertinus Serif', 'Noto Serif', serif"),
         _ => None,
     }
 }
@@ -3801,7 +3802,7 @@ mod tests {
     }
 
     #[test]
-    fn all_23_builtins_and_25_store_presets_have_48_distinct_fonts() {
+    fn all_23_builtins_and_26_store_presets_have_49_distinct_fonts() {
         let mut fonts = HashSet::new();
         for id in 1..=THEME_COUNT {
             let st = ThemeUiStyle::for_theme(id);
@@ -3819,6 +3820,7 @@ mod tests {
             "overpass", "ibm-plex", "arimo", "3270", "charis",
             "carlito", "0xproto", "bigblue", "commit-mono", "hasklig",
             "hermit", "victor-mono", "d2coding", "monaspace", "gomono",
+            "libertinus",
         ];
         for preset in store_presets {
             let stack = map_font_preset(preset).expect("valid store font preset");
@@ -3828,7 +3830,7 @@ mod tests {
                 "store font preset '{preset}' ('{primary}') duplicates an existing theme font"
             );
         }
-        assert_eq!(fonts.len(), 48);
+        assert_eq!(fonts.len(), 49);
 
         // Ensure new material presets 24..=32 compile cleanly with zero hardcoded hex
         let base = ThemeUiStyle::for_theme(1);

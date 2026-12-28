@@ -119,7 +119,7 @@ BUILTIN_THEMES=(
     "23:biolum-reef"
 )
 
-# All 25 Store theme slugs (matching soberano-themes/registry.json)
+# All 26 Store theme slugs (matching soberano-themes/registry.json)
 STORE_THEMES=(
     "acrylic-studio-clean"
     "aero-cockpit"
@@ -142,6 +142,7 @@ STORE_THEMES=(
     "obsidian-pillars"
     "phosphor-matrix"
     "ruled-looseleaf"
+    "seraphim-ophanim"
     "solaris-frame"
     "teenage-field"
     "terracotta-clay"

@@ -4,7 +4,7 @@ use super::{
 use crate::layouts::DashPlacement;
 use crate::store_art::CanvasArt;
 
-pub static PROFILES: &[&ProfileSpec] = &[&CYANOTYPE, &VFD, &ASTROLABE, &PHOSPHOR, &TERRACOTTA, &ARCTIC];
+pub static PROFILES: &[&ProfileSpec] = &[&CYANOTYPE, &VFD, &ASTROLABE, &PHOSPHOR, &TERRACOTTA, &ARCTIC, &SERAPHIM];
 
 static CYANOTYPE: ProfileSpec = ProfileSpec {
     slug: "cyanotype-cad-pro",
@@ -406,5 +406,79 @@ static ARCTIC: ProfileSpec = ProfileSpec {
             ],
             8,
         ),
+    ],
+};
+
+static SERAPHIM: ProfileSpec = ProfileSpec {
+    slug: "seraphim-ophanim",
+    name: "Seraphim Ophanim",
+    subtitle: "CORO CELESTIAL • ANÉIS OLHOS-DE-FOGO & SEIS ASAS",
+    icon_file: "cm-theme-chronos-symbolic.svg",
+    placement: DashPlacement::TopCenter,
+    min_width: 576,
+    spacing: 10,
+    bare: false,
+    audio_reactive: false,
+    style: st(
+        "alpha(@window_bg_color, 0.92)",
+        "alpha(@accent_color, 0.72)",
+        2,
+        14,
+        "alpha(@card_bg_color, 0.48)",
+        "alpha(@accent_color, 0.36)",
+        10,
+        10,
+        "'Libertinus Serif', 'Noto Serif', serif",
+        "uppercase",
+    ),
+    extra_css: "
+        .dash-shell {
+            background-image: radial-gradient(circle at 50% 14%, alpha(@accent_color, 0.22), transparent 58%), linear-gradient(180deg, alpha(@accent_color, 0.08) 0%, transparent 40%, alpha(@accent_color, 0.08) 100%);
+            outline: 1px solid alpha(@accent_color, 0.34);
+            outline-offset: -6px;
+            box-shadow: 0 24px 56px rgba(0, 0, 0, 0.62), inset 0 1px 0 alpha(@accent_color, 0.36);
+        }
+        .seraph-sanctum {
+            border-radius: 12px;
+            border-top: 2px solid alpha(@accent_color, 0.82);
+            background-image: linear-gradient(180deg, alpha(@accent_color, 0.12), transparent 52%);
+        }
+        .seraph-wing-l {
+            border-radius: 4px 16px 4px 16px;
+            border-left: 2px solid alpha(@accent_color, 0.72);
+        }
+        .seraph-wing-r {
+            border-radius: 16px 4px 16px 4px;
+            border-right: 2px solid alpha(@accent_color, 0.72);
+        }
+        .seraph-sanctum .dash-sec-label,
+        .seraph-wing-l .dash-sec-label,
+        .seraph-wing-r .dash-sec-label {
+            color: @accent_color;
+            letter-spacing: 1.4px;
+        }
+        .seraph-sanctum .dash-mini-stat {
+            border-color: alpha(@accent_color, 0.36);
+            background-color: alpha(@window_bg_color, 0.40);
+        }
+    ",
+    root: &[
+        panel(
+            "seraph-sanctum",
+            &[
+                Band::Header,
+                canvas(CanvasArt::OphanimChoir, 536, 126),
+                Band::StatsRow,
+            ],
+            8,
+        ),
+        row(
+            &[
+                panel("seraph-wing-l", &[launchers(2, "SANTUÁRIO")], 8),
+                panel("seraph-wing-r", &[toggles(2, "VIGÍLIA")], 8),
+            ],
+            10,
+        ),
+        panel("seraph-sanctum", &[Band::AvWide, Band::PowerRow], 8),
     ],
 };

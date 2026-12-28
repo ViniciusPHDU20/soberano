@@ -66,9 +66,10 @@ THEMES=(
     phosphor-matrix
     terracotta-clay
     arctic-sonar
+    seraphim-ophanim
 )
 
-step "Galeria de Dashboards — 25 temas da Loja em VM Arch headless descartável"
+step "Galeria de Dashboards — 26 temas da Loja em VM Arch headless descartável"
 
 for req in qemu-system-x86_64 qemu-img sshpass; do
     if ! command -v "$req" >/dev/null 2>&1; then

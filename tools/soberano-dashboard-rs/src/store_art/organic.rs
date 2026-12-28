@@ -297,3 +297,140 @@ pub fn draw_terracotta_sundial(cr: &cairo::Context, w: i32, h: i32, st: &LiveTel
     segments(cr, tx, h - 22.0, w - tx - 12.0, 5.0, ram_frac(st), 10, ar, ag, ab, fr, fg, fb);
     text(cr, w - 76.0, h - 8.0, &st.uptime, fr, fg, fb, 0.52, 6.6, false);
 }
+
+/// Seraphim Ophanim Choir — triple interlocking eye-studded rings flanked by six feathered wing arcs.
+pub fn draw_ophanim_choir(cr: &cairo::Context, w: i32, h: i32, st: &LiveTelemetry) {
+    let (w, h) = (w as f64, h as f64);
+    let (ar, ag, ab) = st.accent_rgb;
+    let (fr, fg, fb) = st.fg_rgb;
+    let hi = (ar * 0.55 + fr * 0.45, ag * 0.55 + fg * 0.45, ab * 0.55 + fb * 0.45);
+    plate(cr, w, h, st, 0.14);
+
+    // Inner double-hairline cathedral border
+    stroke_rect(cr, 5.0, 5.0, w - 10.0, h - 10.0, ar, ag, ab, 0.24, 0.8);
+
+    let cx = w * 0.50;
+    let cy = h * 0.52;
+    let r = (h * 0.40).min(46.0);
+    let phase = st.cpu_pct * 0.04 + st.ram_used_g * 0.35;
+
+    // Six sweeping feathered Seraphim wing arcs (3 tiers left, 3 tiers right)
+    for side in [-1.0_f64, 1.0_f64] {
+        for tier in 0..3 {
+            let t = tier as f64;
+            let reach = r + 32.0 + t * 38.0;
+            let y_off = -18.0 + t * 18.0;
+            cr.new_path();
+            cr.move_to(cx + side * (r * 0.85), cy + (t - 1.0) * 8.0);
+            cr.curve_to(
+                cx + side * (r + reach * 0.42),
+                cy + y_off - 16.0,
+                cx + side * (reach - 16.0),
+                cy + y_off - 6.0,
+                cx + side * reach,
+                cy + y_off + 6.0,
+            );
+            cr.set_source_rgba(ar, ag, ab, 0.46 - t * 0.11);
+            cr.set_line_width(1.6 - t * 0.25);
+            let _ = cr.stroke();
+
+            // Feather barb ticks along each wing arc
+            for b in 1..=3 {
+                let f = b as f64 / 4.0;
+                let bx = cx + side * (r * 0.95 + (reach - r * 0.95) * f);
+                let by = cy + y_off * f - 4.0 * (1.0 - f);
+                line(
+                    cr,
+                    bx,
+                    by,
+                    bx + side * 8.0,
+                    by + 5.0,
+                    hi.0,
+                    hi.1,
+                    hi.2,
+                    0.26 - t * 0.05,
+                    0.8,
+                );
+            }
+        }
+    }
+
+    // Central radiant aureole glow
+    let glow = cairo::RadialGradient::new(cx, cy, 2.0, cx, cy, r * 1.45);
+    glow.add_color_stop_rgba(0.0, hi.0, hi.1, hi.2, 0.46);
+    glow.add_color_stop_rgba(0.55, ar, ag, ab, 0.18);
+    glow.add_color_stop_rgba(1.0, ar, ag, ab, 0.0);
+    let _ = cr.set_source(&glow);
+    cr.new_path();
+    cr.arc(cx, cy, r * 1.45, 0.0, TAU);
+    let _ = cr.fill();
+
+    // Outer circular wheel + live CPU orbital arc
+    cr.new_path();
+    stroke_circle(cr, cx, cy, r, ar, ag, ab, 0.84, 1.8);
+    cr.new_path();
+    stroke_circle(cr, cx, cy, r * 0.72, hi.0, hi.1, hi.2, 0.48, 1.0);
+
+    cr.new_path();
+    cr.set_source_rgba(hi.0, hi.1, hi.2, 0.94);
+    cr.set_line_width(2.6);
+    cr.arc(cx, cy, r + 5.0, -FRAC_PI_2, -FRAC_PI_2 + cpu_frac(st) * TAU);
+    let _ = cr.stroke();
+
+    // Twin interlocking tilted Ophanim rings
+    for &(tilt, dir) in &[(0.48_f64, 1.0_f64), (-0.48_f64, -1.0_f64)] {
+        let _ = cr.save();
+        cr.translate(cx, cy);
+        cr.rotate(tilt + phase * 0.08 * dir);
+        cr.scale(1.0, 0.40);
+        cr.new_path();
+        cr.arc(0.0, 0.0, r * 0.96, 0.0, TAU);
+        cr.set_source_rgba(hi.0, hi.1, hi.2, 0.74);
+        cr.set_line_width(1.4);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    }
+
+    // 8 watchful vesica-piscis eyes around the outer wheel
+    for i in 0..8 {
+        let ang = (i as f64 / 8.0) * TAU + phase * 0.05;
+        let ex = cx + ang.cos() * (r * 0.86);
+        let ey = cy + ang.sin() * (r * 0.86);
+        let _ = cr.save();
+        cr.translate(ex, ey);
+        cr.rotate(ang + FRAC_PI_2);
+        cr.new_path();
+        cr.move_to(-4.2, 0.0);
+        cr.curve_to(-1.8, -2.4, 1.8, -2.4, 4.2, 0.0);
+        cr.curve_to(1.8, 2.4, -1.8, 2.4, -4.2, 0.0);
+        cr.close_path();
+        cr.set_source_rgba(hi.0, hi.1, hi.2, 0.94);
+        let _ = cr.fill();
+        cr.new_path();
+        fill_circle(cr, 0.0, 0.0, 1.3, 0.06, 0.05, 0.04, 0.92);
+        let _ = cr.restore();
+    }
+
+    // Radiant 8-ray Seraph core
+    for k in 0..8 {
+        let a = k as f64 * (PI * 0.25);
+        let len = if k % 2 == 0 { 14.0 } else { 8.0 };
+        line(cr, cx, cy, cx + a.cos() * len, cy + a.sin() * len, hi.0, hi.1, hi.2, 0.94, 1.25);
+    }
+    cr.new_path();
+    fill_circle(cr, cx, cy, 4.5, ar, ag, ab, 0.96);
+    cr.new_path();
+    fill_circle(cr, cx, cy, 2.0, hi.0, hi.1, hi.2, 1.0);
+
+    // Left & right sanctuary inscriptions
+    text_family(cr, 14.0, 22.0, "SERAPHIM // OPHANIM", ar, ag, ab, 0.92, 8.8, true, "Libertinus Serif");
+    text(cr, 14.0, h - 26.0, &format!("CPU {:02.0}%  ORDO {:02}", st.cpu_pct, st.active_ws.max(1)), fr, fg, fb, 0.82, 7.6, true);
+    segments(cr, 14.0, h - 18.0, 124.0, 4.5, cpu_frac(st), 10, ar, ag, ab, fr, fg, fb);
+
+    let r_lbl = format!("IGNIS {:02.0}°C  MEM {:.1}G", temp_val(st), st.ram_used_g);
+    let rw = text_width(cr, &r_lbl, 7.6);
+    text(cr, w - rw - 14.0, 22.0, &r_lbl, fr, fg, fb, 0.84, 7.6, true);
+    segments(cr, w - 138.0, h - 18.0, 124.0, 4.5, ram_frac(st), 10, ar, ag, ab, fr, fg, fb);
+    let up_w = text_width(cr, &st.uptime, 7.2);
+    text(cr, w - up_w - 14.0, h - 26.0, &st.uptime, fr, fg, fb, 0.64, 7.2, false);
+}

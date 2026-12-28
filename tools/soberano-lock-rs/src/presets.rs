@@ -848,6 +848,7 @@ pub fn builtin_id_for_external(
             "op1-scope" => return 20,
             "terracotta-sundial" => return 23,
             "yamanote-station" => return 13,
+            "ophanim-halo" => return 19,
             _ => {}
         }
     }

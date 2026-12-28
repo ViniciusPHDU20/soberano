@@ -265,6 +265,7 @@ pub fn resolve_external_lock_profile(ext: &crate::store::ExternalTheme) -> &'sta
             "op1-scope" => Some(20),
             "terracotta-sundial" => Some(23),
             "yamanote-station" => Some(13),
+            "ophanim-halo" => Some(19),
             _ => None,
         };
         if let Some(id) = id {

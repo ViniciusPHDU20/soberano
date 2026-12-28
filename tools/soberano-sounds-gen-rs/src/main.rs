@@ -319,5 +319,16 @@ mod tests {
         }
         assert_eq!(signatures.len(), 23);
         assert_eq!(key_signatures.len(), 23);
+
+        // Verify celestial Store synthesis profile produces valid, non-silent distinct WAVs for all 11 events
+        for &ev in EVENTS {
+            let samples = synthesize("seraphim-ophanim", ev);
+            assert!(samples.len() >= 64, "seraphim-ophanim/{ev} too short");
+            assert!(samples.iter().all(|v| v.is_finite()), "seraphim-ophanim/{ev} NaN/Inf");
+            let peak = samples.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
+            assert!(peak > 1e-4, "seraphim-ophanim/{ev} silent");
+            let wav = encode_wav_bytes(&samples);
+            assert_eq!(&wav[0..4], b"RIFF");
+        }
     }
 }

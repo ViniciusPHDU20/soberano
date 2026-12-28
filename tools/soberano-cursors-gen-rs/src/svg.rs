@@ -479,6 +479,16 @@ fn pointer_geometry(spec: &CursorSpec, mirror_x: bool) -> (String, String) {
                 ),
             )
         }
+        PointerStyle::SeraphimOphanim => {
+            // Celestial winged golden spear with sacred Ophanim halo eye-ring core
+            let base = "M3.5 2.5 C9.4 5.2 14.8 8.4 18.6 11.4 L12.4 12.6 L15.4 20.0 L12.4 21.0 L9.6 13.8 L4.8 17.8 C4.0 12.4 3.6 7.4 3.5 2.5 Z";
+            (
+                format!(r#"<path d="{base}" fill="{sh_c}"/>"#),
+                format!(
+                    r#"<path d="{base}" fill="{fl}" stroke="{st}" stroke-width="1.45" stroke-linejoin="round"/><circle cx="8.8" cy="10.2" r="3.1" fill="none" stroke="{a2}" stroke-width="1.05"/><path d="M6.4 10.2 Q8.8 8.3 11.2 10.2 Q8.8 12.1 6.4 10.2 Z" fill="{ac}"/><circle cx="8.8" cy="10.2" r="0.95" fill="{fl}"/><path d="M12.4 12.6 L15.6 10.6 M9.6 13.8 L7.0 16.4" stroke="{st}" stroke-width="0.9" stroke-linecap="round"/>"#
+                ),
+            )
+        }
     };
 
     if mirror_x {

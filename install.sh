@@ -953,6 +953,7 @@ else
         ttf-d2coding-nerd
         otf-monaspace
         ttf-go-nerd
+        otf-libertinus
 
         # Desktop Apps (bound in variables.lua — gerenciador de arquivos é o soberano-files-rs nativo)
         firefox

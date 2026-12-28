@@ -1261,6 +1261,115 @@ pub fn synthesize(slug: &str, event: &str) -> Vec<f64> {
                 _ => reverb(&mix(&modal(440.0, &bio_p, 0.28, 0.018), &modal(293.66, &bio_p, 0.46, 0.022), 0.12, 0.90), 0.46, 1.5),
             }
         }
+        "seraphim-ophanim" => {
+            // Celestial cathedral bronze carillon + luminous golden harp + radiant fifth/octave choir shimmer
+            let bell_p = [
+                (1.0, 1.0, 3.2),
+                (1.5, 0.56, 4.1),
+                (2.0, 0.52, 4.8),
+                (2.998, 0.30, 6.4),
+                (4.01, 0.18, 8.6),
+            ];
+            match event {
+                "theme" => {
+                    let choir = shimmer_chord(293.66, &[1.0, 1.5, 2.0, 2.5, 3.0], 0.72, 0.055, 4.4, 0.52);
+                    let harp1 = karplus(587.33, 0.42, 0.48, 0.996, 149);
+                    let harp2 = karplus(880.00, 0.46, 0.44, 0.996, 151);
+                    let bell = modal(1174.66, &bell_p, 0.54, 0.006);
+                    let arp = mix(&mix(&harp1, &harp2, 0.065, 0.92), &bell, 0.135, 0.84);
+                    reverb(&mix(&choir, &arp, 0.04, 0.88), 0.52, 1.65)
+                }
+                "open" => reverb(
+                    &mix(
+                        &karplus(587.33, 0.18, 0.46, 0.994, 49),
+                        &modal(880.00, &bell_p, 0.20, 0.005),
+                        0.028,
+                        0.76,
+                    ),
+                    0.36,
+                    1.25,
+                ),
+                "close" => reverb(
+                    &mix(
+                        &modal(659.25, &bell_p, 0.16, 0.005),
+                        &karplus(440.00, 0.20, 0.44, 0.993, 53),
+                        0.030,
+                        0.78,
+                    ),
+                    0.34,
+                    1.20,
+                ),
+                "workspace" => reverb(
+                    &mix(
+                        &karplus(523.25, 0.11, 0.42, 0.994, 59),
+                        &karplus(783.99, 0.15, 0.42, 0.995, 61),
+                        0.032,
+                        0.86,
+                    ),
+                    0.30,
+                    1.10,
+                ),
+                "notify" => reverb(
+                    &mix(
+                        &shimmer_chord(587.33, &[1.0, 1.5, 2.0], 0.34, 0.020, 5.8, 0.44),
+                        &modal(1174.66, &bell_p, 0.28, 0.004),
+                        0.045,
+                        0.78,
+                    ),
+                    0.46,
+                    1.50,
+                ),
+                "error" => reverb(
+                    &lp1(
+                        &concat_gaps(
+                            &[
+                                modal(277.18, &bell_p, 0.13, 0.004),
+                                modal(220.00, &bell_p, 0.18, 0.004),
+                            ],
+                            0.034,
+                        ),
+                        2400.0,
+                    ),
+                    0.34,
+                    1.15,
+                ),
+                "volume" => reverb(
+                    &modal(1046.50, &[(1.0, 0.92, 20.0), (1.5, 0.44, 28.0), (2.0, 0.26, 36.0)], 0.052, 0.002),
+                    0.24,
+                    1.0,
+                ),
+                "key" => reverb(
+                    &modal(1318.51, &[(1.0, 0.88, 38.0), (1.5, 0.42, 52.0), (2.0, 0.28, 66.0)], 0.044, 0.002),
+                    0.18,
+                    1.0,
+                ),
+                "mute" => reverb(
+                    &lp1(&mix(&noise_burst(0.065, 2200.0, 260.0, 49), &karplus(392.0, 0.09, 0.30, 0.988, 67), 0.0, 0.45), 1800.0),
+                    0.28,
+                    1.05,
+                ),
+                "shot" => reverb(
+                    &mix(
+                        &modal(1174.66, &bell_p, 0.11, 0.003),
+                        &modal(1760.00, &bell_p, 0.19, 0.005),
+                        0.026,
+                        0.82,
+                    ),
+                    0.38,
+                    1.25,
+                ),
+                _ => reverb(
+                    &mix(
+                        &shimmer_chord(392.00, &[1.0, 1.5, 2.0], 0.48, 0.032, 4.8, 0.46),
+                        &modal(587.33, &bell_p, 0.44, 0.008),
+                        0.095,
+                        0.84,
+                    ),
+                    0.50,
+                    1.60,
+                ),
+            }
+        }
         // Default / 16: blueprint-cyanotype — Drafting pen stroke + crisp steel scale resonance
         _ => {
             let bp = [(1.0, 0.9, 20.0), (2.76, 0.45, 28.0), (4.14, 0.22, 36.0)];

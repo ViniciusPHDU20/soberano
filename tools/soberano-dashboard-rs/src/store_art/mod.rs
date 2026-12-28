@@ -38,6 +38,7 @@ pub enum CanvasArt {
     BroadsheetFolio,
     CopperAstrolabe,
     TerracottaSundial,
+    OphanimChoir,
 }
 
 pub fn paint(art: CanvasArt, cr: &cairo::Context, w: i32, h: i32, st: &LiveTelemetry) {
@@ -66,6 +67,7 @@ pub fn paint(art: CanvasArt, cr: &cairo::Context, w: i32, h: i32, st: &LiveTelem
         CanvasArt::BroadsheetFolio => organic::draw_broadsheet_folio(cr, w, h, st),
         CanvasArt::CopperAstrolabe => organic::draw_copper_astrolabe(cr, w, h, st),
         CanvasArt::TerracottaSundial => organic::draw_terracotta_sundial(cr, w, h, st),
+        CanvasArt::OphanimChoir => organic::draw_ophanim_choir(cr, w, h, st),
     }
 }
 

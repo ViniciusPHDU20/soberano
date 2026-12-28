@@ -1176,3 +1176,254 @@ pub fn draw_hydrophone_strip(cr: &cairo::Context, w: f64, h: f64, st: &HudState)
         true,
     );
 }
+
+// ============================================================================
+// 15. Seraphim Ophanim Celestial Halo Altar (Bottom-Center 376x92 Layer::Bottom)
+//     Interlocking eye-studded sacred rings + six feathered wing arcs + live
+//     telemetry flanks. 100% Matugen-adaptive, zero hardcoded hex colors.
+// ============================================================================
+pub fn draw_ophanim_halo(cr: &cairo::Context, w: f64, h: f64, st: &HudState) {
+    let (ar, ag, ab) = st.accent;
+    let (fr, fg_c, fb) = st.fg;
+    let hi = hi_col(st);
+    let light = is_light_bg(st.bg);
+
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let phase = st.tick_seq as f64 * 0.22;
+    let ram_frac = (st.ram_used_g / st.ram_total_g.max(1.0)).clamp(0.0, 1.0);
+    let cpu_frac = (st.cpu_pct / 100.0).clamp(0.0, 1.0);
+
+    // Outer chamfered cathedral sanctuary wing plate
+    let bx = 4.0;
+    let by = 8.0;
+    let bw = (w - 8.0).max(200.0);
+    let bh = (h - 16.0).max(60.0);
+    let (hr, hg, hb, ha) = adaptive_hud_bg(st, if light { 0.93 } else { 0.88 });
+    rounded_rect(cr, bx, by, bw, bh, 14.0);
+    cr.set_source_rgba(hr, hg, hb, ha);
+    let _ = cr.fill();
+
+    // Double gilded hairline sanctuary frame
+    rounded_rect(cr, bx, by, bw, bh, 14.0);
+    cr.set_source_rgba(ar, ag, ab, 0.72);
+    cr.set_line_width(1.3);
+    let _ = cr.stroke();
+    rounded_rect(cr, bx + 3.5, by + 3.5, bw - 7.0, bh - 7.0, 11.0);
+    cr.set_source_rgba(hi.0, hi.1, hi.2, 0.26);
+    cr.set_line_width(0.7);
+    let _ = cr.stroke();
+
+    // Subtle 6-wing layered feathered arcs sweeping left & right from central wheel
+    for side in [-1.0_f64, 1.0_f64] {
+        for tier in 0..3 {
+            let t = tier as f64;
+            let spread = 34.0 + t * 24.0;
+            let lift = -12.0 + t * 11.0 + (phase * 0.6 + t).sin() * 1.4;
+            let x0 = cx + side * 34.0;
+            let y0 = cy + (t - 1.0) * 6.5;
+            let x1 = cx + side * (34.0 + spread * 0.55);
+            let y1 = cy + lift - 10.0;
+            let x2 = cx + side * (34.0 + spread);
+            let y2 = cy + lift + 4.0;
+            cr.new_path();
+            cr.move_to(x0, y0);
+            cr.curve_to(x1, y1, x2 - side * 12.0, y2 - 5.0, x2, y2);
+            cr.set_source_rgba(ar, ag, ab, 0.34 - t * 0.08);
+            cr.set_line_width(1.4 - t * 0.25);
+            let _ = cr.stroke();
+        }
+    }
+
+    // Central luminous aureole backing behind Ophanim wheel
+    let wheel_r = (h * 0.41).min(38.0);
+    let halo_grad = cairo::RadialGradient::new(cx, cy, 2.0, cx, cy, wheel_r + 10.0);
+    halo_grad.add_color_stop_rgba(0.0, hi.0, hi.1, hi.2, 0.34);
+    halo_grad.add_color_stop_rgba(0.55, ar, ag, ab, 0.16);
+    halo_grad.add_color_stop_rgba(1.0, ar, ag, ab, 0.0);
+    let _ = cr.set_source(&halo_grad);
+    cr.new_path();
+    cr.arc(cx, cy, wheel_r + 10.0, 0.0, TAU);
+    let _ = cr.fill();
+
+    // Dark/light medallion disc so the interlocking rings pop crisply
+    cr.new_path();
+    cr.arc(cx, cy, wheel_r + 2.0, 0.0, TAU);
+    cr.set_source_rgba(hr, hg, hb, 0.94);
+    let _ = cr.fill();
+
+    // Outer Ophanim ring + inner concentric ring
+    cr.new_path();
+    cr.arc(cx, cy, wheel_r, 0.0, TAU);
+    cr.set_source_rgba(ar, ag, ab, 0.90);
+    cr.set_line_width(1.6);
+    let _ = cr.stroke();
+
+    cr.new_path();
+    cr.arc(cx, cy, wheel_r * 0.72, 0.0, TAU);
+    cr.set_source_rgba(hi.0, hi.1, hi.2, 0.56);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Two counter-tilted interlocking gyroscopic rings
+    for &(tilt, dir) in &[(0.52_f64, 1.0_f64), (-0.52_f64, -1.0_f64)] {
+        let _ = cr.save();
+        cr.translate(cx, cy);
+        cr.rotate(tilt + phase * 0.12 * dir);
+        cr.scale(1.0, 0.42);
+        cr.new_path();
+        cr.arc(0.0, 0.0, wheel_r * 0.94, 0.0, TAU);
+        cr.set_source_rgba(hi.0, hi.1, hi.2, 0.72);
+        cr.set_line_width(1.4);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    }
+
+    // 8 watchful vesica-piscis eyes studded around the outer Ophanim wheel
+    for i in 0..8 {
+        let ang = (i as f64 / 8.0) * TAU + phase * 0.08;
+        let ex = cx + ang.cos() * (wheel_r * 0.86);
+        let ey = cy + ang.sin() * (wheel_r * 0.86);
+        let _ = cr.save();
+        cr.translate(ex, ey);
+        cr.rotate(ang + PI * 0.5);
+        cr.new_path();
+        cr.move_to(-3.6, 0.0);
+        cr.curve_to(-1.5, -2.1, 1.5, -2.1, 3.6, 0.0);
+        cr.curve_to(1.5, 2.1, -1.5, 2.1, -3.6, 0.0);
+        cr.close_path();
+        cr.set_source_rgba(hi.0, hi.1, hi.2, 0.94);
+        let _ = cr.fill();
+        cr.new_path();
+        cr.arc(0.0, 0.0, 1.15, 0.0, TAU);
+        cr.set_source_rgba(st.bg.0, st.bg.1, st.bg.2, 0.95);
+        let _ = cr.fill();
+        let _ = cr.restore();
+    }
+
+    // Radiant 8-point central Seraph core star
+    cr.set_source_rgba(hi.0, hi.1, hi.2, 0.96);
+    for k in 0..8 {
+        let a = k as f64 * (PI * 0.25) - phase * 0.06;
+        let ray = if k % 2 == 0 { 11.5 + cpu_frac * 3.0 } else { 6.5 };
+        cr.new_path();
+        cr.move_to(cx, cy);
+        cr.line_to(cx + a.cos() * ray, cy + a.sin() * ray);
+        cr.set_line_width(if k % 2 == 0 { 1.35 } else { 0.85 });
+        let _ = cr.stroke();
+    }
+    cr.new_path();
+    cr.arc(cx, cy, 4.2, 0.0, TAU);
+    cr.set_source_rgba(ar, ag, ab, 0.96);
+    let _ = cr.fill();
+    cr.new_path();
+    cr.arc(cx, cy, 1.9, 0.0, TAU);
+    cr.set_source_rgba(hi.0, hi.1, hi.2, 1.0);
+    let _ = cr.fill();
+
+    // Left Telemetry Flank: Ordo + CPU gauge + RAM
+    let roman_ws = match st.active_ws.max(1) {
+        1 => "I",
+        2 => "II",
+        3 => "III",
+        4 => "IV",
+        5 => "V",
+        6 => "VI",
+        7 => "VII",
+        8 => "VIII",
+        9 => "IX",
+        _ => "X",
+    };
+    draw_text(
+        cr,
+        bx + 14.0,
+        by + 23.0,
+        &format!("OPHANIM · {roman_ws}"),
+        hi.0,
+        hi.1,
+        hi.2,
+        0.96,
+        9.4,
+        true,
+        false,
+    );
+    draw_text(
+        cr,
+        bx + 14.0,
+        by + 41.0,
+        &format!("CPU {:02.0}%  ·  MEM {:.1}G", st.cpu_pct, st.ram_used_g),
+        ar,
+        ag,
+        ab,
+        0.92,
+        7.8,
+        true,
+        true,
+    );
+    // Split dual micro-bars (CPU top, RAM bottom)
+    let bar_w = 112.0;
+    cr.set_source_rgba(fr, fg_c, fb, 0.16);
+    cr.rectangle(bx + 14.0, by + 50.0, bar_w, 3.0);
+    cr.rectangle(bx + 14.0, by + 57.0, bar_w, 3.0);
+    let _ = cr.fill();
+    cr.set_source_rgba(ar, ag, ab, 0.92);
+    cr.rectangle(bx + 14.0, by + 50.0, (bar_w * cpu_frac).max(4.0), 3.0);
+    let _ = cr.fill();
+    cr.set_source_rgba(hi.0, hi.1, hi.2, 0.80);
+    cr.rectangle(bx + 14.0, by + 57.0, (bar_w * ram_frac).max(4.0), 3.0);
+    let _ = cr.fill();
+
+    // Right Telemetry Flank: Time + Thermal + Focus/Uptime
+    let hm = glib::DateTime::now_local()
+        .ok()
+        .and_then(|dt| dt.format("%H:%M").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "00:00".to_string());
+    let t_s = st.temp_c.map(|t| format!("{t:.0}°C")).unwrap_or_else(|| "VIGIL".into());
+    draw_text_right(
+        cr,
+        bx + bw - 14.0,
+        by + 23.0,
+        &format!("HORA {hm}"),
+        hi.0,
+        hi.1,
+        hi.2,
+        0.96,
+        9.4,
+        true,
+        false,
+    );
+    draw_text_right(
+        cr,
+        bx + bw - 14.0,
+        by + 41.0,
+        &format!("IGNIS {t_s}  ·  UP {}", st.uptime),
+        ar,
+        ag,
+        ab,
+        0.92,
+        7.8,
+        true,
+        true,
+    );
+    let focus = if st.has_win && !st.win_class.is_empty() {
+        let short: String = st.win_class.chars().take(15).collect();
+        short.to_uppercase()
+    } else {
+        let rx_s = creative_fx::format_rate_compact(st.net_rx_kbps);
+        format!("SANCTUM · ↓{rx_s}")
+    };
+    draw_text_right(
+        cr,
+        bx + bw - 14.0,
+        by + 60.0,
+        &focus,
+        fr,
+        fg_c,
+        fb,
+        0.74,
+        7.4,
+        false,
+        true,
+    );
+}

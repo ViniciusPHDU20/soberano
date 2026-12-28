@@ -48,6 +48,7 @@ pub enum PointerStyle {
     PhosphorMatrix,
     TerracottaClay,
     ArcticSonar,
+    SeraphimOphanim,
 }
 
 #[derive(Clone, Copy)]
@@ -743,6 +744,20 @@ pub const THEMES: &[CursorSpec] = &[
         shadow_tint: "#02060e",
         danger: "#fb7185",
     },
+    CursorSpec {
+        key: "seraphim-ophanim",
+        theme_name: "Soberano-SeraphimOphanim",
+        description: "Celestial obsidian-and-burnished-gold winged spear with engraved Ophanim watchful eye-ring",
+        pointer_style: PointerStyle::SeraphimOphanim,
+        angular: false,
+        fill: "#120d07",
+        fill2: "#291e10",
+        stroke: "#f6d379",
+        accent: "#fff1c2",
+        accent2: "#d99a2b",
+        shadow_tint: "#040201",
+        danger: "#ef4444",
+    },
 ];
 
 pub struct ShapeDef {
@@ -1067,8 +1082,8 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn all_48_cursors_have_unique_keys_names_and_styles() {
-        assert_eq!(THEMES.len(), 48);
+    fn all_49_cursors_have_unique_keys_names_and_styles() {
+        assert_eq!(THEMES.len(), 49);
         let mut keys = HashSet::new();
         let mut names = HashSet::new();
         let mut discs = HashSet::new();

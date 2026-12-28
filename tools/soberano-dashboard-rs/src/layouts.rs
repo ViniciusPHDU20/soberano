@@ -2153,11 +2153,11 @@ mod tests {
     #[test]
     fn store_profiles_cover_every_external_theme() {
         let profiles = crate::profiles::all_profiles();
-        assert_eq!(profiles.len(), 24, "24 remaining Store themes get bespoke profiles");
+        assert_eq!(profiles.len(), 25, "25 remaining Store themes get bespoke profiles");
         let mut slugs: Vec<&str> = profiles.iter().map(|p| p.slug).collect();
         slugs.sort_unstable();
         slugs.dedup();
-        assert_eq!(slugs.len(), 24, "profile slugs must be unique");
+        assert_eq!(slugs.len(), 25, "profile slugs must be unique");
         for spec in profiles {
             let meta = resolve_theme_meta(15, Some(spec.slug));
             assert!(meta.profile.is_some(), "profile {} must resolve", spec.slug);
