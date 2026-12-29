@@ -764,10 +764,13 @@ DESKTOP_EOF
 
     if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
         bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --sync-only 2>/dev/null || true
-        # Refresh system greeter binary silently ONLY if soberano-greeter is ALREADY the active greeter
+        # Refresh system greeter binary/Lua config silently ONLY if soberano-greeter is ALREADY active
         if bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --check 2>/dev/null \
             && sudo -n true 2>/dev/null \
-            && ! cmp -s "$DOTFILES_DIR/scripts/soberano-lock-rs" /usr/local/bin/soberano-greeter 2>/dev/null; then
+            && { ! cmp -s "$DOTFILES_DIR/scripts/soberano-lock-rs" /usr/local/bin/soberano-greeter 2>/dev/null \
+                || [ ! -f /etc/greetd/soberano-greeter-hyprland.lua ] \
+                || ! grep -q 'disable_watchdog_warning' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null \
+                || ! grep -q 'hl\.dsp\.exit' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null; }; then
             bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --non-interactive >/dev/null 2>&1 || true
         fi
     fi

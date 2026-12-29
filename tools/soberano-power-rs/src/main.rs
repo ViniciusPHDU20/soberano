@@ -124,8 +124,12 @@ fn kill_active_process() {
         unsafe {
             let _ = kill(pid, SIGKILL);
         }
-    } else if hypr_socket_send(b"dispatch killactive").is_none() {
-        run_quiet("hyprctl", &["dispatch", "killactive"]);
+    } else {
+        let ok = hypr_socket_send(b"dispatch hl.dsp.window.close()")
+            .is_some_and(|r| r.trim() == "ok");
+        if !ok && hypr_socket_send(b"dispatch killactive").is_none() {
+            run_quiet("hyprctl", &["dispatch", "hl.dsp.window.close()"]);
+        }
     }
 }
 

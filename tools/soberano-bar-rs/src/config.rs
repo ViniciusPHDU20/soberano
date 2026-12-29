@@ -571,7 +571,7 @@ impl Default for BarConfig {
             dashboard_right: "bash -c '$HOME/dotfiles/scripts/soberano-dashboard-rs'".to_string(),
             dashboard_middle: "bash -c '$HOME/dotfiles/scripts/soberano-overview.sh'".to_string(),
             dashboard_lock: "bash -c '([ -x $HOME/dotfiles/scripts/soberano-lock-rs ] && (pidof soberano-lock-rs || $HOME/dotfiles/scripts/soberano-lock-rs)) || (command -v hyprlock && (pidof hyprlock || hyprlock)) || loginctl lock-session'".to_string(),
-            dashboard_logout: "bash -c 'hyprctl dispatch exit 2>/dev/null || loginctl terminate-session ${XDG_SESSION_ID:-}'".to_string(),
+            dashboard_logout: "bash -c 'hyprctl dispatch \"hl.dsp.exit()\" 2>/dev/null || hyprctl dispatch exit 2>/dev/null || loginctl terminate-session \"${XDG_SESSION_ID:-}\"'".to_string(),
             dashboard_reboot: "systemctl reboot".to_string(),
             dashboard_poweroff: "systemctl poweroff".to_string(),
             clock_format: "%H:%M  •  %a %d %b".to_string(),

@@ -19,6 +19,10 @@ use std::env;
 use std::ffi::CStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -27,6 +31,7 @@ use std::time::Duration;
 const APP_ID: &str = "org.soberano.polkit";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const AGENT_OBJECT_PATH: &str = "/org/soberano/PolkitAgent";
+const HELPER_SOCKET_PATH: &str = "/run/polkit/agent-helper.socket";
 const HELPER_PATH: &str = "/usr/lib/polkit-1/polkit-agent-helper-1";
 
 const AGENT_XML: &str = r#"
@@ -66,10 +71,56 @@ enum HelperEvent {
     Failure,
 }
 
+enum HelperSession {
+    Socket(UnixStream),
+    Child {
+        child: Child,
+        stdin: std::process::ChildStdin,
+    },
+}
+
+impl HelperSession {
+    fn write_line(&mut self, line: &str) -> io::Result<()> {
+        match self {
+            Self::Socket(stream) => {
+                writeln!(stream, "{line}")?;
+                stream.flush()
+            }
+            Self::Child { stdin, .. } => {
+                writeln!(stdin, "{line}")?;
+                stdin.flush()
+            }
+        }
+    }
+
+    fn terminate(&mut self) {
+        match self {
+            Self::Socket(stream) => {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+            Self::Child { child, .. } => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        match self {
+            Self::Socket(stream) => {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+            Self::Child { child, .. } => {
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
 struct ActiveAuth {
     win: Window,
     invocation: Option<gio::DBusMethodInvocation>,
-    helper_child: Option<Child>,
+    helper: Option<HelperSession>,
 }
 
 struct PendingDialog {
@@ -472,10 +523,93 @@ fn parse_begin_auth_params(params: &glib::Variant) -> Option<AuthRequest> {
     })
 }
 
+fn parse_helper_line(line: &str) -> Option<HelperEvent> {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix("PAM_PROMPT_ECHO_OFF") {
+        Some(HelperEvent::PromptEchoOff(rest.trim().to_string()))
+    } else if let Some(rest) = trimmed.strip_prefix("PAM_PROMPT_ECHO_ON") {
+        Some(HelperEvent::PromptEchoOn(rest.trim().to_string()))
+    } else if let Some(rest) = trimmed.strip_prefix("PAM_ERROR_MSG") {
+        Some(HelperEvent::ErrorMsg(rest.trim().to_string()))
+    } else if let Some(rest) = trimmed.strip_prefix("PAM_TEXT_INFO") {
+        Some(HelperEvent::TextInfo(rest.trim().to_string()))
+    } else if trimmed == "SUCCESS" {
+        Some(HelperEvent::Success)
+    } else if trimmed == "FAILURE" {
+        Some(HelperEvent::Failure)
+    } else {
+        None
+    }
+}
+
+fn spawn_reader_thread<R: Read + Send + 'static>(reader: R) -> mpsc::Receiver<HelperEvent> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(reader);
+        let mut saw_terminal = false;
+        for line in reader.lines().map_while(Result::ok) {
+            let Some(ev) = parse_helper_line(&line) else {
+                continue;
+            };
+            if matches!(ev, HelperEvent::Success | HelperEvent::Failure) {
+                saw_terminal = true;
+            }
+            if tx.send(ev).is_err() {
+                break;
+            }
+        }
+        if !saw_terminal {
+            let _ = tx.send(HelperEvent::Failure);
+        }
+    });
+    rx
+}
+
+fn spawn_helper_socket(
+    socket_path: &str,
+    username: &str,
+    cookie: &str,
+) -> Result<(HelperSession, mpsc::Receiver<HelperEvent>), String> {
+    let mut stream = UnixStream::connect(socket_path)
+        .map_err(|e| format!("Falha ao conectar em {socket_path}: {e}"))?;
+    let read_stream = stream
+        .try_clone()
+        .map_err(|e| format!("Falha ao clonar socket Polkit: {e}"))?;
+    writeln!(stream, "{username}")
+        .and_then(|_| writeln!(stream, "{cookie}"))
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("Falha ao enviar handshake ao socket Polkit: {e}"))?;
+    let rx = spawn_reader_thread(read_stream);
+    Ok((HelperSession::Socket(stream), rx))
+}
+
 fn spawn_helper(
     username: &str,
     cookie: &str,
-) -> Result<(Child, std::process::ChildStdin, mpsc::Receiver<HelperEvent>), String> {
+) -> Result<(HelperSession, mpsc::Receiver<HelperEvent>), String> {
+    // Polkit >= 127 uses systemd socket activation (/run/polkit/agent-helper.socket)
+    // and removes the legacy setuid root bit from polkit-agent-helper-1.
+    let socket_err = if Path::new(HELPER_SOCKET_PATH).exists() {
+        match spawn_helper_socket(HELPER_SOCKET_PATH, username, cookie) {
+            Ok(session) => return Ok(session),
+            Err(e) => Some(e),
+        }
+    } else {
+        None
+    };
+
+    // Fallback for Polkit <= 126 where polkit-agent-helper-1 is still setuid root (04755).
+    let helper_is_setuid = fs::metadata(HELPER_PATH)
+        .map(|m| (m.permissions().mode() & 0o4000) != 0)
+        .unwrap_or(false);
+    if !helper_is_setuid {
+        return Err(socket_err.unwrap_or_else(|| {
+            format!(
+                "Socket {HELPER_SOCKET_PATH} indisponível e {HELPER_PATH} sem setuid root (ative polkit-agent-helper.socket)."
+            )
+        }));
+    }
+
     let mut child = Command::new(HELPER_PATH)
         .arg(username)
         .stdin(Stdio::piped())
@@ -496,39 +630,8 @@ fn spawn_helper(
     writeln!(stdin, "{cookie}").map_err(|e| format!("Falha ao enviar cookie: {e}"))?;
     let _ = stdin.flush();
 
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        let mut saw_terminal = false;
-        for line in reader.lines().map_while(Result::ok) {
-            let trimmed = line.trim();
-            let ev = if let Some(rest) = trimmed.strip_prefix("PAM_PROMPT_ECHO_OFF") {
-                HelperEvent::PromptEchoOff(rest.trim().to_string())
-            } else if let Some(rest) = trimmed.strip_prefix("PAM_PROMPT_ECHO_ON") {
-                HelperEvent::PromptEchoOn(rest.trim().to_string())
-            } else if let Some(rest) = trimmed.strip_prefix("PAM_ERROR_MSG") {
-                HelperEvent::ErrorMsg(rest.trim().to_string())
-            } else if let Some(rest) = trimmed.strip_prefix("PAM_TEXT_INFO") {
-                HelperEvent::TextInfo(rest.trim().to_string())
-            } else if trimmed == "SUCCESS" {
-                saw_terminal = true;
-                HelperEvent::Success
-            } else if trimmed == "FAILURE" {
-                saw_terminal = true;
-                HelperEvent::Failure
-            } else {
-                continue;
-            };
-            if tx.send(ev).is_err() {
-                break;
-            }
-        }
-        if !saw_terminal {
-            let _ = tx.send(HelperEvent::Failure);
-        }
-    });
-
-    Ok((child, stdin, rx))
+    let rx = spawn_reader_thread(stdout);
+    Ok((HelperSession::Child { child, stdin }, rx))
 }
 
 fn apply_live_css() {
@@ -862,20 +965,22 @@ fn show_auth_dialog(
         ActiveAuth {
             win: win.clone(),
             invocation,
-            helper_child: None,
+            helper: None,
         },
     );
 
-    let helper_stdin: Rc<RefCell<Option<std::process::ChildStdin>>> = Rc::new(RefCell::new(None));
     let helper_rx: Rc<RefCell<Option<mpsc::Receiver<HelperEvent>>>> = Rc::new(RefCell::new(None));
-    let waiting_response = Rc::new(RefCell::new(false));
+    let waiting_response = Rc::new(Cell::new(false));
+    let submitted_attempt = Rc::new(Cell::new(false));
+    let last_pam_error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
 
     // Spawn helper immediately (unless preview mode)
     let start_helper: Rc<dyn Fn()> = {
         let active_map = Rc::clone(&active_map);
-        let helper_stdin = Rc::clone(&helper_stdin);
         let helper_rx = Rc::clone(&helper_rx);
         let error_lbl = error_lbl.clone();
+        let pass_entry = pass_entry.clone();
+        let btn_ok = btn_ok.clone();
         let chosen_user = chosen_user.clone();
         let cookie = cookie.clone();
         Rc::new(move || {
@@ -883,31 +988,33 @@ fn show_auth_dialog(
                 return;
             }
             match spawn_helper(&chosen_user, &cookie) {
-                Ok((child, stdin, rx)) => {
+                Ok((session, rx)) => {
                     if let Some(a) = active_map.borrow_mut().get_mut(&cookie) {
-                        if let Some(mut old) = a.helper_child.take() {
-                            let _ = old.kill();
-                            let _ = old.wait();
+                        if let Some(mut old) = a.helper.take() {
+                            old.terminate();
                         }
-                        a.helper_child = Some(child);
+                        a.helper = Some(session);
                     }
-                    *helper_stdin.borrow_mut() = Some(stdin);
                     *helper_rx.borrow_mut() = Some(rx);
                 }
                 Err(e) => {
                     error_lbl.set_text(&e);
                     error_lbl.set_visible(true);
+                    pass_entry.set_sensitive(false);
+                    btn_ok.set_sensitive(false);
                 }
             }
         })
     };
     start_helper();
 
-    // Poll helper stdout events on GLib main loop
+    // Poll helper stdout/socket events on GLib main loop
     if !preview_mode {
         let helper_rx = Rc::clone(&helper_rx);
         let active_map = Rc::clone(&active_map);
         let waiting_response = Rc::clone(&waiting_response);
+        let submitted_attempt = Rc::clone(&submitted_attempt);
+        let last_pam_error = Rc::clone(&last_pam_error);
         let start_helper = Rc::clone(&start_helper);
         let prompt_lbl = prompt_lbl.clone();
         let error_lbl = error_lbl.clone();
@@ -934,22 +1041,27 @@ fn show_auth_dialog(
                         if !p.is_empty() {
                             prompt_lbl.set_text(&p);
                         }
-                        *waiting_response.borrow_mut() = true;
+                        waiting_response.set(true);
                         pass_entry.set_sensitive(true);
                         btn_ok.set_sensitive(true);
                         pass_entry.grab_focus();
                     }
                     HelperEvent::ErrorMsg(m) => {
-                        error_lbl.set_text(&m);
-                        error_lbl.set_visible(true);
+                        if !m.is_empty() {
+                            *last_pam_error.borrow_mut() = Some(m.clone());
+                            error_lbl.set_text(&m);
+                            error_lbl.set_visible(true);
+                        }
                     }
                     HelperEvent::TextInfo(m) => {
-                        prompt_lbl.set_text(&m);
+                        if !m.is_empty() {
+                            prompt_lbl.set_text(&m);
+                        }
                     }
                     HelperEvent::Success => {
                         if let Some(mut act) = active_map.borrow_mut().remove(&cookie_poll) {
-                            if let Some(mut c) = act.helper_child.take() {
-                                let _ = c.wait();
+                            if let Some(mut h) = act.helper.take() {
+                                h.finish();
                             }
                             if let Some(inv) = act.invocation.take() {
                                 inv.return_value(None);
@@ -963,14 +1075,33 @@ fn show_auth_dialog(
                         return glib::ControlFlow::Break;
                     }
                     HelperEvent::Failure => {
-                        error_lbl.set_text("Senha incorreta. Tente novamente.");
-                        error_lbl.set_visible(true);
-                        pass_entry.set_text("");
-                        pass_entry.set_sensitive(true);
-                        btn_ok.set_sensitive(true);
-                        *waiting_response.borrow_mut() = false;
-                        start_helper();
-                        pass_entry.grab_focus();
+                        waiting_response.set(false);
+                        let pam_msg = last_pam_error.borrow_mut().take();
+                        if submitted_attempt.replace(false) {
+                            error_lbl.set_text(
+                                pam_msg
+                                    .as_deref()
+                                    .unwrap_or("Senha incorreta. Tente novamente."),
+                            );
+                            error_lbl.set_visible(true);
+                            pass_entry.set_text("");
+                            pass_entry.set_sensitive(true);
+                            btn_ok.set_sensitive(true);
+                            start_helper();
+                            pass_entry.grab_focus();
+                        } else {
+                            // Helper aborted before any password was submitted — surface the real
+                            // backend error once instead of clearing the input in a respawn loop.
+                            error_lbl.set_text(
+                                pam_msg
+                                    .as_deref()
+                                    .unwrap_or("Falha no helper Polkit do sistema. Verifique polkit-agent-helper.socket."),
+                            );
+                            error_lbl.set_visible(true);
+                            pass_entry.set_sensitive(false);
+                            btn_ok.set_sensitive(false);
+                            return glib::ControlFlow::Break;
+                        }
                     }
                 }
             }
@@ -986,9 +1117,8 @@ fn show_auth_dialog(
         let exit_cancel = exit_code.clone();
         Rc::new(move || {
             if let Some(mut act) = active_map.borrow_mut().remove(&cookie) {
-                if let Some(mut c) = act.helper_child.take() {
-                    let _ = c.kill();
-                    let _ = c.wait();
+                if let Some(mut h) = act.helper.take() {
+                    h.terminate();
                 }
                 if let Some(inv) = act.invocation.take() {
                     inv.return_dbus_error(
@@ -1009,7 +1139,11 @@ fn show_auth_dialog(
 
     // Submit closure
     let do_submit: Rc<dyn Fn()> = {
-        let helper_stdin = Rc::clone(&helper_stdin);
+        let active_map = Rc::clone(&active_map);
+        let waiting_response = Rc::clone(&waiting_response);
+        let submitted_attempt = Rc::clone(&submitted_attempt);
+        let last_pam_error = Rc::clone(&last_pam_error);
+        let cookie = cookie.clone();
         let pass_entry = pass_entry.clone();
         let error_lbl = error_lbl.clone();
         let btn_ok = btn_ok.clone();
@@ -1019,14 +1153,29 @@ fn show_auth_dialog(
                 do_cancel();
                 return;
             }
+            if !waiting_response.get() {
+                return;
+            }
             let pwd = pass_entry.text().to_string();
             pass_entry.set_text("");
             error_lbl.set_visible(false);
+            *last_pam_error.borrow_mut() = None;
+            waiting_response.set(false);
+            submitted_attempt.set(true);
             pass_entry.set_sensitive(false);
             btn_ok.set_sensitive(false);
-            if let Some(mut stdin) = helper_stdin.borrow_mut().take() {
-                let _ = writeln!(stdin, "{pwd}");
-                let _ = stdin.flush();
+
+            let write_res = active_map
+                .borrow_mut()
+                .get_mut(&cookie)
+                .and_then(|act| act.helper.as_mut())
+                .map(|h| h.write_line(&pwd));
+            if let Some(Err(e)) = write_res {
+                submitted_attempt.set(false);
+                error_lbl.set_text(&format!("Falha ao enviar senha ao Polkit: {e}"));
+                error_lbl.set_visible(true);
+                pass_entry.set_sensitive(true);
+                btn_ok.set_sensitive(true);
             }
         })
     };
@@ -1301,5 +1450,54 @@ mod tests {
         assert_eq!(decoded.cookie, req.cookie);
         assert_eq!(decoded.users, req.users);
         assert_eq!(decoded.details, req.details);
+    }
+
+    #[test]
+    fn parse_helper_line_handles_all_pam_events() {
+        assert!(matches!(
+            parse_helper_line("PAM_PROMPT_ECHO_OFF Password: "),
+            Some(HelperEvent::PromptEchoOff(ref s)) if s == "Password:"
+        ));
+        assert!(matches!(
+            parse_helper_line("PAM_PROMPT_ECHO_ON Code: "),
+            Some(HelperEvent::PromptEchoOn(ref s)) if s == "Code:"
+        ));
+        assert!(matches!(
+            parse_helper_line("PAM_ERROR_MSG Auth error"),
+            Some(HelperEvent::ErrorMsg(ref s)) if s == "Auth error"
+        ));
+        assert!(matches!(
+            parse_helper_line("PAM_TEXT_INFO Touch key"),
+            Some(HelperEvent::TextInfo(ref s)) if s == "Touch key"
+        ));
+        assert!(matches!(
+            parse_helper_line("SUCCESS"),
+            Some(HelperEvent::Success)
+        ));
+        assert!(matches!(
+            parse_helper_line("FAILURE"),
+            Some(HelperEvent::Failure)
+        ));
+        assert!(parse_helper_line("noise").is_none());
+    }
+
+    #[test]
+    fn socket_helper_handshake_and_clean_failure() {
+        if !Path::new(HELPER_SOCKET_PATH).exists() {
+            return;
+        }
+        let (mut session, rx) =
+            spawn_helper_socket(HELPER_SOCKET_PATH, "__soberano_probe_absent__", "dummy-cookie")
+                .expect("polkit socket connect");
+        let first = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("first PAM prompt");
+        assert!(matches!(first, HelperEvent::PromptEchoOff(_)));
+        session.write_line("invalid").expect("write response");
+        let second = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("terminal failure");
+        assert!(matches!(second, HelperEvent::Failure));
+        session.finish();
     }
 }

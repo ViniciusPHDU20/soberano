@@ -108,12 +108,24 @@ pub fn run_gui(
     let _instance_lock = match acquire_single_instance_lock() {
         Some(f) => f,
         None => {
-            let _ = std::process::Command::new("hyprctl")
-                .args(["dispatch", "focuswindow", "class:org.soberano.Steam"])
+            let lua_ok = std::process::Command::new("hyprctl")
+                .args([
+                    "eval",
+                    "for _, w in ipairs(hl.get_windows()) do if w.class == \"org.soberano.Steam\" then hl.dispatch(hl.dsp.focus({ window = w })) break end end",
+                ])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .status();
+                .status()
+                .is_ok_and(|s| s.success());
+            if !lua_ok {
+                let _ = std::process::Command::new("hyprctl")
+                    .args(["dispatch", "focuswindow", "class:org.soberano.Steam"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
             return glib::ExitCode::SUCCESS;
         }
     };

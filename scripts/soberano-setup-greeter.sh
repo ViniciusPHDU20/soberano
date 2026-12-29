@@ -112,7 +112,7 @@ detect_legacy_lockscreens() {
             found+=("$p")
         fi
     done
-    printf '%s\n' "${found[@]}"
+    [ ${#found[@]} -gt 0 ] && printf '%s\n' "${found[@]}"
 }
 
 sync_cache() {
@@ -366,30 +366,65 @@ fi
 sync_cache
 sudo chmod -R a+rX "$GREETER_CACHE" 2>/dev/null || true
 
-_tmp_hypr="$(sudo mktemp /etc/greetd/.soberano-greeter-hyprland.conf.XXXXXX)"
+_tmp_hypr="$(sudo mktemp /etc/greetd/.soberano-greeter-hyprland.lua.XXXXXX)"
 if sudo tee "$_tmp_hypr" >/dev/null << GREETER_HYPR_EOF
-# Sessão compositor isolada do Soberano Greeter (greetd)
-monitor=,preferred,auto,auto
-input {
-    kb_layout = ${KB_LAYOUT}
-    numlock_by_default = true
-}
-misc {
-    disable_hyprland_logo = true
-    disable_splash_rendering = true
-    force_default_wallpaper = 0
-}
-cursor {
-    no_hardware_cursors = 1
-}
-animations {
-    enabled = false
-}
-exec-once = sh -c '/usr/local/bin/soberano-greeter --cmd "\${SOBERANO_TARGET_CMD:-${HYPR_LAUNCH_BIN}}"; rc=\$?; [ "\$rc" -eq 0 ] && touch "\${XDG_RUNTIME_DIR:-/tmp}/soberano-greeter.ok"; hyprctl dispatch exit'
+-- Sessão compositor isolada do Soberano Greeter (greetd / Hyprland Lua)
+hl.monitor({
+    output   = "",
+    mode     = "preferred",
+    position = "auto",
+    scale    = "auto",
+})
+
+hl.config({
+    input = {
+        kb_layout = "${KB_LAYOUT}",
+        numlock_by_default = true,
+    },
+    misc = {
+        disable_hyprland_logo = true,
+        disable_splash_rendering = true,
+        disable_watchdog_warning = true,
+        disable_xdg_env_checks = true,
+        force_default_wallpaper = 0,
+        background_color = 0x000000,
+    },
+    cursor = {
+        no_hardware_cursors = 1,
+    },
+    animations = {
+        enabled = false,
+    },
+    ecosystem = {
+        no_update_news = true,
+        no_donation_nag = true,
+    },
+})
+
+hl.on("hyprland.start", function()
+    hl.exec_cmd([[sh -c '/usr/local/bin/soberano-greeter --cmd "\${SOBERANO_TARGET_CMD:-${HYPR_LAUNCH_BIN}}"; rc=\$?; [ "\$rc" -eq 0 ] && touch "\${XDG_RUNTIME_DIR:-/tmp}/soberano-greeter.ok"; hyprctl dispatch "hl.dsp.exit()" >/dev/null 2>&1 || hyprctl dispatch exit >/dev/null 2>&1 || true']])
+end)
 GREETER_HYPR_EOF
 then
     sudo chmod 0644 "$_tmp_hypr"
-    sudo mv -f "$_tmp_hypr" /etc/greetd/soberano-greeter-hyprland.conf
+    if command -v Hyprland >/dev/null 2>&1 && Hyprland --help 2>&1 | grep -q -- '--verify-config'; then
+        _verify_xrd="${XDG_RUNTIME_DIR:-}"
+        _verify_tmp=""
+        if [ -z "$_verify_xrd" ] || [ ! -d "$_verify_xrd" ]; then
+            _verify_tmp="$(mktemp -d /tmp/.soberano-hypr-verify.XXXXXX)"
+            chmod 700 "$_verify_tmp"
+            _verify_xrd="$_verify_tmp"
+        fi
+        if ! XDG_RUNTIME_DIR="$_verify_xrd" Hyprland --verify-config -c "$_tmp_hypr" >/dev/null 2>&1; then
+            echo "Erro: validação Hyprland --verify-config falhou em $_tmp_hypr; abortando." >&2
+            [ -n "$_verify_tmp" ] && rm -rf "$_verify_tmp"
+            sudo rm -f "$_tmp_hypr"
+            exit 1
+        fi
+        [ -n "$_verify_tmp" ] && rm -rf "$_verify_tmp"
+    fi
+    sudo mv -f "$_tmp_hypr" /etc/greetd/soberano-greeter-hyprland.lua
+    sudo rm -f /etc/greetd/soberano-greeter-hyprland.conf
 else
     sudo rm -f "$_tmp_hypr"
     exit 1
@@ -410,13 +445,14 @@ export XDG_DATA_HOME="/var/cache/soberano-greeter"
 if [ -e /dev/nvidia0 ]; then
     export LIBVA_DRIVER_NAME="nvidia"
     export __GLX_VENDOR_LIBRARY_NAME="nvidia"
+    export NVD_BACKEND="direct"
 fi
 
 OK_FLAG="${XDG_RUNTIME_DIR:-/tmp}/soberano-greeter.ok"
 rm -f "$OK_FLAG"
 
 if command -v Hyprland >/dev/null 2>&1 && [ -x /usr/local/bin/soberano-greeter ]; then
-    Hyprland -c /etc/greetd/soberano-greeter-hyprland.conf >/dev/null 2>&1 || true
+    Hyprland -c /etc/greetd/soberano-greeter-hyprland.lua >/dev/null 2>&1 || true
     if [ -f "$OK_FLAG" ]; then
         rm -f "$OK_FLAG"
         exit 0

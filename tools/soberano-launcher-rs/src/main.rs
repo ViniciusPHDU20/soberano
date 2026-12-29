@@ -2650,11 +2650,23 @@ fn build_ui(app: &Application, opts: Rc<CliOpts>, dmenu_result: Rc<RefCell<Optio
                 }
                 Some(RowAction::FocusWindow(addr)) => {
                     win.set_visible(false);
-                    let _ = Command::new("hyprctl")
-                        .args(["dispatch", "focuswindow", &format!("address:{addr}")])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn();
+                    if !addr.is_empty()
+                        && addr
+                            .chars()
+                            .all(|c| c.is_ascii_hexdigit() || c == 'x' || c == 'X')
+                    {
+                        let lua = format!(
+                            "for _, w in ipairs(hl.get_windows()) do if tostring(w.address) == \"{addr}\" then hl.dispatch(hl.dsp.focus({{ window = w }})) break end end"
+                        );
+                        let script = format!(
+                            "hyprctl eval '{lua}' >/dev/null 2>&1 || hyprctl dispatch focuswindow 'address:{addr}' >/dev/null 2>&1"
+                        );
+                        let _ = Command::new("sh")
+                            .args(["-c", &script])
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn();
+                    }
                     app.quit();
                 }
                 Some(RowAction::DmenuChoice { index, text }) => {

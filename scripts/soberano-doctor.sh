@@ -775,6 +775,11 @@ if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
             && ! cmp -s /usr/local/bin/soberano-greeter "$DOTFILES_DIR/scripts/soberano-lock-rs" 2>/dev/null; then
             rec_warn "Soberano Greeter" "Ativo em greetd, porém /usr/local/bin/soberano-greeter está defasado em relação a scripts/soberano-lock-rs"
             ROOT_ACTIONS+=("soberano-setup-greeter")
+        elif [ ! -f /etc/greetd/soberano-greeter-hyprland.lua ] \
+            || ! grep -q 'disable_watchdog_warning' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null \
+            || ! grep -q 'hl\.dsp\.exit' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null; then
+            rec_warn "Soberano Greeter" "Config do compositor em /etc/greetd precisa migrar para soberano-greeter-hyprland.lua (Hyprland Lua + saída limpa)"
+            ROOT_ACTIONS+=("soberano-setup-greeter")
         elif [ ! -d /var/cache/soberano-greeter ]; then
             rec_warn "Soberano Greeter" "Ativo em greetd, mas cache /var/cache/soberano-greeter ausente"
             ROOT_ACTIONS+=("soberano-setup-greeter")

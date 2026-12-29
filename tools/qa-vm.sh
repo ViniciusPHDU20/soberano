@@ -460,7 +460,7 @@ if [ "$DISTRO_TARGET" = "cachyos" ]; then
 fi
 
 # Post-install headless invariants
-if vm_bash 'systemctl is-enabled greetd.service | grep -qx enabled && [ -f /etc/greetd/config.toml ] && [ -f /etc/greetd/soberano-greeter-hyprland.conf ] && [ -x /usr/local/bin/soberano-greeter ] && [ -x /usr/local/libexec/soberano-greeter-run ] && [ -d /var/cache/soberano-greeter ]'; then
+if vm_bash 'systemctl is-enabled greetd.service | grep -qx enabled && [ -f /etc/greetd/config.toml ] && [ -f /etc/greetd/soberano-greeter-hyprland.lua ] && [ -x /usr/local/bin/soberano-greeter ] && [ -x /usr/local/libexec/soberano-greeter-run ] && [ -d /var/cache/soberano-greeter ]'; then
     pass "greetd + Soberano Greeter (WGSL 60 FPS + fallback tuigreet) habilitados com cache /var/cache/soberano-greeter"
 else
     fail "greetd + Soberano Greeter não configurados corretamente"

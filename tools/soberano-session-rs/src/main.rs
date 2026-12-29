@@ -325,6 +325,12 @@ fn build_css() -> String {
     )
 }
 
+fn logout_shell_cmd() -> &'static str {
+    "hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1 \
+     || hyprctl dispatch exit >/dev/null 2>&1 \
+     || { sid=\"${XDG_SESSION_ID:-$(loginctl show-user \"$USER\" -p Display --value 2>/dev/null)}\"; [ -n \"$sid\" ] && loginctl terminate-session \"$sid\"; }"
+}
+
 fn execute_action(action: SessionAction) {
     let home = env::var("HOME").unwrap_or_default();
     match action {
@@ -355,7 +361,12 @@ fn execute_action(action: SessionAction) {
             let _ = Command::new("systemctl").arg("poweroff").spawn();
         }
         SessionAction::Logout => {
-            let _ = Command::new("hyprctl").args(["dispatch", "exit"]).spawn();
+            let _ = Command::new("setsid")
+                .args(["-f", "sh", "-c", logout_shell_cmd()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
         }
     }
 }
@@ -791,5 +802,12 @@ mod tests {
         let css = build_css();
         assert!(css.contains(".session-shell"));
         assert!(css.contains("@accent_color"));
+    }
+
+    #[test]
+    fn logout_uses_hyprland_lua_and_loginctl_fallback() {
+        let cmd = logout_shell_cmd();
+        assert!(cmd.contains("hl.dsp.exit()"));
+        assert!(cmd.contains("loginctl terminate-session"));
     }
 }
