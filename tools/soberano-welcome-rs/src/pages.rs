@@ -1,4 +1,4 @@
-//! Structured 8-page presentation content for Soberano Welcome.
+//! Structured 9-page presentation content for Soberano Welcome.
 //! Each page pairs a custom FreeBSD Beastie presenter pose with clear,
 //! practical explanations and direct quick-launch actions.
 
@@ -53,6 +53,8 @@ pub enum ActionCmd {
     OpenPower,
     OpenHardware,
     OpenSysup,
+    OpenAppImages,
+    OpenBigPicture,
     RunDoctorTerminal,
     OpenWebsite,
 }
@@ -119,22 +121,22 @@ pub const PAGES: &[WelcomePage] = &[
                 InfoCard {
                     icon: "󱐋",
                     title: "Nativo em Rust + GTK4 / wgpu",
-                    body: "Barra, lançador, gerenciador de arquivos, áudio, tela de bloqueio, captura e painel foram escritos em Rust compilado para a sua CPU — sem Electron e sem scripts lentos.",
+                    body: "Barra, lançador, arquivos, áudio, login/bloqueio 60 FPS, captura, AppImages e painel foram escritos em Rust compilado — zero Electron e zero Python.",
                 },
                 InfoCard {
                     icon: "󰏘",
                     title: "Paleta Viva via Matugen",
-                    body: "Troque apenas o papel de parede e toda a interface — janelas, barra, menu, lockscreen, cursores e shaders GLSL — reage automaticamente com zero cor fixa.",
+                    body: "Troque apenas o papel de parede e toda a interface — janelas, barra, menu, Greeter/lockscreen, Big Picture, cursores e shaders GLSL — reage automaticamente com zero cor fixa.",
                 },
                 InfoCard {
                     icon: "󰒓",
                     title: "Modular e Transparente",
-                    body: "Toda a configuração vive organizada em ~/dotfiles e suas preferências pessoais ficam separadas em ~/.config/soberano/ para nunca se perderem em atualizações.",
+                    body: "A base do projeto vive em ~/dotfiles enquanto suas preferências (~/.config/soberano/), temas da Loja e AppImages integrados ficam isolados e seguros em atualizações.",
                 },
                 InfoCard {
-                    icon: "󰚩",
-                    title: "Feito para Uso Real e Gaming",
-                    body: "Compositor Hyprland em Lua modular com suporte a tearing imediato, mouse sem arrasto, GameMode, PipeWire nativo e autorreparo com Soberano Doctor.",
+                    icon: "󰊗",
+                    title: "Desktop & Modo Console 10-Foot",
+                    body: "Hyprland em Lua com tearing imediato, Soberano Big Picture (Super + Shift + B) para jogar de controle com sessão 0% desktop, PipeWire nativo e autorreparo no Doctor.",
                 },
             ],
         },
@@ -144,6 +146,12 @@ pub const PAGES: &[WelcomePage] = &[
                 label: "Abrir Soberano Studio",
                 command: ActionCmd::OpenStudio,
                 primary: true,
+            },
+            ActionButton {
+                icon: "󰊗",
+                label: "Abrir Big Picture",
+                command: ActionCmd::OpenBigPicture,
+                primary: false,
             },
             ActionButton {
                 icon: "󰉋",
@@ -191,13 +199,13 @@ pub const PAGES: &[WelcomePage] = &[
                     depth: 1,
                     path: "tools/",
                     badge: "RUST",
-                    desc: "Código-fonte das 29 crates Rust (31 binários nativos) + build.sh (recompila otimizado com -C target-cpu=native).",
+                    desc: "Código-fonte das 30 crates Rust (31 binários nativos + 1 shim) e build.sh (recompila otimizado com -C target-cpu=native).",
                 },
                 FolderNode {
                     depth: 1,
                     path: "scripts/",
                     badge: "BINÁRIOS",
-                    desc: "Executáveis prontos (soberano-*-rs) e scripts de operação (soberano-update.sh, soberano-doctor.sh).",
+                    desc: "Executáveis prontos (soberano-*-rs), sessão dedicada 0% desktop (soberano-bigpicture-session) e scripts de operação (soberano-update.sh, soberano-doctor.sh).",
                 },
                 FolderNode {
                     depth: 1,
@@ -209,7 +217,7 @@ pub const PAGES: &[WelcomePage] = &[
                     depth: 0,
                     path: "~/.config/soberano/",
                     badge: "SEU PERFIL",
-                    desc: "Suas escolhas pessoais (welcome.conf, files.toml, features.conf e temas baixados da Loja). Updates nunca apagam.",
+                    desc: "Suas escolhas pessoais (welcome.conf, files.toml, features.conf, appimages.toml, bigpicture/config.toml e temas da Loja). Updates nunca apagam.",
                 },
                 FolderNode {
                     depth: 0,
@@ -221,7 +229,7 @@ pub const PAGES: &[WelcomePage] = &[
                     depth: 0,
                     path: "~/.local/bin/",
                     badge: "PATH",
-                    desc: "Symlinks diretos (soberano-theme, soberano-files, soberano-welcome, soberano-doctor) acessíveis em qualquer terminal.",
+                    desc: "Symlinks diretos (soberano-theme, soberano-files, soberano-bigpicture, soberano-welcome, soberano-doctor) + integração user-space de AppImages.",
                 },
             ],
             tip: "Dica de ouro: para adicionar atalhos ou comandos próprios sem conflitar com atualizações futuras, edite ~/dotfiles/config/hypr/config/user_binds.lua ou user_autostart.lua.",
@@ -242,25 +250,25 @@ pub const PAGES: &[WelcomePage] = &[
         ],
     },
     // -------------------------------------------------------------------------
-    // PAGE 3 — STUDIO & ECOSSISTEMA DE TEMAS
+    // PAGE 3 — STUDIO, TEMAS & GREETER
     // -------------------------------------------------------------------------
     WelcomePage {
         id: 3,
         nav_icon: "󰏘",
         nav_title: "Studio & Temas",
         eyebrow: "03 / 09 · PERSONALIZAÇÃO TOTAL",
-        title: "Soberano Studio & Temas",
-        subtitle: "Um único centro visual (Super + Ctrl + B) capaz de abrir em tela cheia e transformar a silhueta inteira do desktop em um clique.",
+        title: "Soberano Studio, Temas & Greeter",
+        subtitle: "Um único centro visual (Super + Ctrl + B) capaz de abrir em tela cheia e transformar desktop, tela de bloqueio e tela de login em um clique.",
         beastie_asset: "03_studio.webp",
-        beastie_caption: "Paleta viva · Zero hex fixo",
-        speech: "Aqui é onde a mágica acontece! Cada tema não troca só a cor — ele muda a geometria da barra, o estilo do menu, a tela de bloqueio, os sons, os cursores e até o shader da tela!",
+        beastie_caption: "Paleta viva · 0 hex fixo",
+        speech: "Aqui é onde a mágica acontece! Cada tema muda a barra, o menu, os sons, o shader, a tela de bloqueio e o Greeter — e o Big Picture ainda traz sua própria gaveta Visual no controle!",
         body: PageBody::CardsGrid {
             columns: 2,
             cards: &[
                 InfoCard {
                     icon: "󰔎",
-                    title: "23 Temas Oficiais + Loja GitHub",
-                    body: "Temas com silhuetas reais (Blueprint, Chronos, Portal, Origami, Glassmorphism, Baphomet, Biolum...) mais pacotes gratuitos direto da Loja online.",
+                    title: "23 Temas Oficiais + Loja GitHub (49)",
+                    body: "Temas com silhuetas reais (Blueprint, Chronos, Portal, Origami, Glassmorphism, Baphomet, Biolum...) mais 26 pacotes verificados por SHA-256 direto na Loja.",
                 },
                 InfoCard {
                     icon: "󰍜",
@@ -269,16 +277,16 @@ pub const PAGES: &[WelcomePage] = &[
                 },
                 InfoCard {
                     icon: "󰌾",
-                    title: "23 Telas de Bloqueio Únicas",
-                    body: "Renderizadas em GPU (wgpu) pelo soberano-lock-rs: relógios orbitais, radares, obeliscos, abóbadas, faixas de vidro e cartões — todas com prévia fiel.",
+                    title: "23 Lockscreens & Greeter Unificado (Tab)",
+                    body: "Renderização GPU 60 FPS (wgpu) pelo soberano-lock-rs com seletor visual de modos na tela de login (Tab ou clique entre Desktop, Big Picture 0% Desktop e Sandbox).",
                 },
                 InfoCard {
-                    icon: "󰖯",
-                    title: "+ Ferramentas · 120 Layouts + 9 Materiais",
-                    body: "Cada uma das 12 Ferramentas Soberanas acompanha o Tema do Sistema por padrão ou recebe um dos seus 10 layouts próprios, 9 materiais e opacidade ao vivo.",
+                    icon: "❖",
+                    title: "+ Ferramentas (120 Layouts) & Big Picture",
+                    body: "12 Ferramentas desktop seguem o tema ou usam 10 layouts e 9 materiais próprios; já o Big Picture tem sua gaveta Visual separada (Select/F2: 4 layouts e 12 materiais Matugen).",
                 },
             ],
-            footer_note: "Todos os shaders GLSL ES 300 e superfícies GTK4 recalculam cores em tempo real quando você troca de wallpaper.",
+            footer_note: "Todos os shaders GLSL ES 300, superfícies GTK4 e o Big Picture recalculam cores em tempo real quando você troca de wallpaper.",
         },
         actions: &[
             ActionButton {
@@ -294,7 +302,7 @@ pub const PAGES: &[WelcomePage] = &[
                 primary: false,
             },
             ActionButton {
-                icon: "󰖯",
+                icon: "❖",
                 label: "Ver + Ferramentas · 12",
                 command: ActionCmd::OpenStudioTools,
                 primary: false,
@@ -306,36 +314,36 @@ pub const PAGES: &[WelcomePage] = &[
     // -------------------------------------------------------------------------
     WelcomePage {
         id: 4,
-        nav_icon: "󰖯",
+        nav_icon: "❖",
         nav_title: "Ferramentas",
         eyebrow: "04 / 09 · SUÍTE NATIVA EM RUST",
         title: "Ferramentas Soberanas",
-        subtitle: "Substituímos utilitários pesados por ferramentas próprias integradas ao ecossistema — instantâneas, leves e compatíveis com seu tema de ícones e fontes.",
+        subtitle: "Substituímos utilitários pesados por ferramentas próprias integradas ao ecossistema — instantâneas, leves e compatíveis com seu tema, ícones e AppImages.",
         beastie_asset: "04_tools.webp",
         beastie_caption: "Suíte modular construída do zero",
-        speech: "Todas essas ferramentas foram feitas sob medida em Rust + GTK4! O Soberano Files já substitui o Nemo no Super + E e respeita automaticamente seus ícones e fontes.",
+        speech: "Todas essas ferramentas foram feitas sob medida em Rust + GTK4! No Soberano Files (Super + E) você até integra arquivos .AppImage direto pelo clique direito!",
         body: PageBody::CardsGrid {
             columns: 2,
             cards: &[
                 InfoCard {
                     icon: "󰉋",
-                    title: "Soberano Files (Super + E)",
-                    body: "Abas, painel duplo (F3), pré-visualização instantânea (Espaço), busca rápida, lixeira segura, ícones coloridos Freedesktop/GIO e 10 layouts.",
+                    title: "Soberano Files (Super + E) + AppImages",
+                    body: "Abas, painel duplo (F3), prévia instantânea (Espaço), lixeira segura, 10 layouts e ação direta no clique direito para integrar qualquer .AppImage no sistema.",
                 },
                 InfoCard {
                     icon: "󰀻",
-                    title: "Soberano Menu (Super + D)",
-                    body: "Lançador ultrarrápido com busca fuzzy, calculadora, histórico recente, 20 arquiteturas visuais e 11 materiais configuráveis no Studio.",
+                    title: "Soberano Menu (Super + D) & Overview",
+                    body: "Lançador ultrarrápido com busca fuzzy, calculadora, 20 arquiteturas e 11 materiais — acompanhado por Overview de janelas (Super + A) e Alt + Tab ao vivo.",
                 },
                 InfoCard {
                     icon: "󰕾",
-                    title: "Soberano Audio (PipeWire)",
-                    body: "Daemon headless de baixo consumo + interface gráfica com mesa de faders verticais, roteamento por aplicativo e troca rápida de saída/microfone.",
+                    title: "Soberano Audio (PipeWire) & Monitores",
+                    body: "Daemon headless de baixo consumo + mesa de faders verticais por aplicativo (Super + Alt + O) e seletor nativo de monitores/Hz (Super + M).",
                 },
                 InfoCard {
                     icon: "󰄀",
-                    title: "Wallpapers, Shot, Monitores & Sessão",
-                    body: "Seletor de wallpapers estáticos/animados (Super + W), captura com editor vetorial (Print), seletor de Hz/monitores (Super + M) e menu de sessão (Super + X).",
+                    title: "Wallpapers, Shot, AppImages & Sessão",
+                    body: "Wallpapers estáticos/animados (Super + W), captura com editor vetorial e conta-gotas (Print), aba AppImages no Update e menu de sessão/S4 (Super + X).",
                 },
             ],
             footer_note: "Quer personalizar só uma ferramenta sem mudar o resto do desktop? Abra o Studio na aba '+ Ferramentas · 12'.",
@@ -348,6 +356,12 @@ pub const PAGES: &[WelcomePage] = &[
                 primary: true,
             },
             ActionButton {
+                icon: "󰏗",
+                label: "Gestor de AppImages",
+                command: ActionCmd::OpenAppImages,
+                primary: false,
+            },
+            ActionButton {
                 icon: "󰕾",
                 label: "Abrir Soberano Audio",
                 command: ActionCmd::OpenAudio,
@@ -355,7 +369,7 @@ pub const PAGES: &[WelcomePage] = &[
             },
             ActionButton {
                 icon: "󰸉",
-                label: "Galeria de Wallpapers",
+                label: "Wallpapers",
                 command: ActionCmd::OpenWallpapers,
                 primary: false,
             },
@@ -373,23 +387,23 @@ pub const PAGES: &[WelcomePage] = &[
         subtitle: "Você pode usar tudo pelo mouse na barra ou acelerar seu dia com estes atalhos principais — e consultar a lista completa a qualquer momento com Super + K.",
         beastie_asset: "05_shortcuts.webp",
         beastie_caption: "Tecla Super = seu comando mestre",
-        speech: "Dica rápida: um toque sozinho na tecla Super (Windows/Meta) já abre o Dashboard! E se esquecer algum comando, aperte Super + K para abrir a cola interativa.",
+        speech: "Dica rápida: um toque sozinho na tecla Super abre o Dashboard, Super + Shift + B entra no Big Picture e Super + K abre o guia de atalhos — até por cima dos jogos!",
         body: PageBody::ShortcutsGrid {
             items: &[
                 ShortcutItem { keys: "SUPER", name: "Dashboard Soberano", desc: "Toque isolado abre/fecha o painel de controle" },
-                ShortcutItem { keys: "SUPER + D", name: "Soberano Menu", desc: "Abre programas, arquivos e comandos" },
-                ShortcutItem { keys: "SUPER + E", name: "Soberano Files", desc: "Gerenciador de arquivos nativo" },
+                ShortcutItem { keys: "SUPER + D", name: "Soberano Menu", desc: "Abre programas, AppImages, arquivos e comandos" },
+                ShortcutItem { keys: "SUPER + E", name: "Soberano Files", desc: "Gerenciador de arquivos nativo + clique direito AppImage" },
                 ShortcutItem { keys: "SUPER + ENTER", name: "Terminal", desc: "Abre o terminal padrão na hora" },
                 ShortcutItem { keys: "SUPER + CTRL + B", name: "Soberano Studio", desc: "Temas, Loja, barras, menus e bloqueio" },
-                ShortcutItem { keys: "SUPER + W", name: "Wallpapers", desc: "Troca o fundo e recalcula toda a paleta" },
-                ShortcutItem { keys: "SUPER + A", name: "Overview de Janelas", desc: "Miniaturas ao vivo e arrasto entre workspaces" },
-                ShortcutItem { keys: "ALT + TAB", name: "Alternador Rápido", desc: "Alterna janelas com prévia ao vivo" },
-                ShortcutItem { keys: "PRINT", name: "Soberano Shot", desc: "Captura de tela com editor vetorial e pin" },
-                ShortcutItem { keys: "SUPER + X / L", name: "Sessão & Bloqueio", desc: "Menu de energia (X) ou bloquear tela em 60 FPS (L)" },
+                ShortcutItem { keys: "SUPER + SHIFT + B", name: "Soberano Big Picture", desc: "Modo Console 10-foot (F4 / Guide+LB: Alternador)" },
+                ShortcutItem { keys: "SUPER + W", name: "Wallpapers", desc: "Troca o fundo e recalcula toda a paleta Matugen" },
+                ShortcutItem { keys: "SUPER + A / ALT+TAB", name: "Overview & Alternador", desc: "Miniaturas ao vivo e troca rápida de janelas" },
+                ShortcutItem { keys: "PRINT", name: "Soberano Shot", desc: "Captura de tela com editor vetorial, pin e cores" },
+                ShortcutItem { keys: "SUPER + X / L", name: "Sessão & Bloqueio", desc: "Energia (X), bloqueio 60 FPS (L) e Tab no Greeter" },
                 ShortcutItem { keys: "SUPER + ALT + O", name: "Soberano Audio", desc: "Canais virtuais, apps e mixer PipeWire" },
-                ShortcutItem { keys: "SUPER + K", name: "Guia de Atalhos", desc: "Lista pesquisável com todos os comandos" },
+                ShortcutItem { keys: "SUPER + K", name: "Guia de Atalhos", desc: "Lista pesquisável (funciona também sobre jogos no Console)" },
             ],
-            footer_note: "Para fechar qualquer janela em foco use Super + Q; para trocar de área de trabalho use Super + 1 até 9 ou clique nos indicadores da barra.",
+            footer_note: "Feche janelas com Super + Q e troque áreas de trabalho com Super + 1..9. Na Sessão Console (Big Picture), Super + Tab / F4 / Guide + LB abre o Alternador do Console.",
         },
         actions: &[
             ActionButton {
@@ -401,50 +415,56 @@ pub const PAGES: &[WelcomePage] = &[
         ],
     },
     // -------------------------------------------------------------------------
-    // PAGE 6 — DESEMPENHO BARE-METAL & GAMING
+    // PAGE 6 — MODO CONSOLE, BARE-METAL & JOGOS
     // -------------------------------------------------------------------------
     WelcomePage {
         id: 6,
         nav_icon: "󰊗",
-        nav_title: "Bare-Metal & Jogos",
-        eyebrow: "06 / 09 · LATÊNCIA ZERO E HARDWARE",
-        title: "Desempenho Bare-Metal & Gaming",
-        subtitle: "Ajustado para entregar a resposta real do Linux em jogos competitivos e produtividade pesada sem sacrificar estabilidade em nenhuma máquina.",
+        nav_title: "Console & Jogos",
+        eyebrow: "06 / 09 · MODO CONSOLE 10-FOOT E LATÊNCIA ZERO",
+        title: "Modo Console, Bare-Metal & Jogos",
+        subtitle: "Do desktop bare-metal de latência mínima até uma experiência 100% videogame com controle, Steam headless e trilha EAC isolada.",
         beastie_asset: "06_gaming.webp",
-        beastie_caption: "Input lag mínimo · CPU nativa",
-        speech: "Quer jogar no talo? O Hyprland já vem pronto para jogos em tela cheia com tearing imediato, mouse cru sem aceleração indesejada e perfis de energia a um clique!",
+        beastie_caption: "Console 10-foot · Input lag mínimo",
+        speech: "Quer usar o PC igual videogame ou jogar competitivo no talo? O Big Picture roda 100% no controle (até em sessão 0% desktop!), baixa jogos Steam sem CEF e protege seu controle com Focus Guard!",
         body: PageBody::CardsGrid {
             columns: 2,
             cards: &[
                 InfoCard {
-                    icon: "󰍽",
-                    title: "Input Lag Zero & Mouse Direto",
-                    body: "Política de resposta imediata para janelas de jogo, curva de mouse plana sem arrasto e compositing leve para entregar cada frame sem fila extra.",
+                    icon: "󰊗",
+                    title: "Soberano Big Picture (Super + Shift + B)",
+                    body: "Console 10-foot com abertura Beastie 60 FPS, controle evdev nativo com Focus Guard Wayland (zero clique fantasma atrás do jogo), 4 layouts / 12 materiais (Select/F2) e Sessão Dedicada 0% Desktop.",
                 },
                 InfoCard {
-                    icon: "󱐋",
-                    title: "Perfis de Energia & Hardware",
-                    body: "Alterne entre Economia, Balanceado e Desempenho pelo soberano-power-rs e ajuste coolers, monitores e dispositivos pelo menu de hardware.",
+                    icon: "❖",
+                    title: "Alternador do Console (Guide+LB / F4 / Super+Tab)",
+                    body: "Gestor de jogos e espaços estilo PS5/SteamOS: retoma seu jogo ativo em 1 toque A, filtra espaços por LB/RB, encerra apps travados com X e traz Acesso Rápido (Áudio, Discord, Arquivos, Updates).",
                 },
                 InfoCard {
                     icon: "󰓓",
-                    title: "Soberano Steam (Opcional)",
-                    body: "Cliente Steam nativo em Rust ultraleve com temas do sistema, download direto via CDN e integração ao Proton — ativável quando quiser sem pesar no boot.",
+                    title: "Steam Headless, QR Code & Discos (F3)",
+                    body: "Integrado ao soberano-steam-rs (0% CEF): login Steam Guard por QR em Cairo, biblioteca Instalados + Nuvem, download CDN 16x e Gestor de Armazenamento (F3/L3) para mover jogos entre discos.",
                 },
                 InfoCard {
-                    icon: "󰘚",
-                    title: "Compilação para Sua CPU",
-                    body: "Usando build.sh ou o perfil de compilação local no atualizador, todas as ferramentas Rust são otimizadas com as instruções exatas do seu processador.",
+                    icon: "󱐋",
+                    title: "Bare-Metal, Energia & EAC Sandbox (Opt-in)",
+                    body: "Tearing imediato no Workspace 10, mouse cru sem arrasto, perfis de energia (soberano-power-rs) e trilha opcional EAC Sandbox (conta isolada 0700 para Epic/Fortnite + DX12 + auto-exit).",
                 },
             ],
-            footer_note: "Jogos abertos em tela cheia vão automaticamente para o Workspace 10 com sincronização dedicada e modo GameMode (Super + G).",
+            footer_note: "Na tela de login (Soberano Greeter), aperte Tab ou clique na faixa de modos para entrar direto na Sessão Console 0% Desktop — ou ative-a em 1 clique na Gaveta Sistema do Big Picture.",
         },
         actions: &[
+            ActionButton {
+                icon: "󰊗",
+                label: "Abrir Big Picture",
+                command: ActionCmd::OpenBigPicture,
+                primary: true,
+            },
             ActionButton {
                 icon: "󱐋",
                 label: "Perfis de Energia",
                 command: ActionCmd::OpenPower,
-                primary: true,
+                primary: false,
             },
             ActionButton {
                 icon: "󰍛",
@@ -455,43 +475,43 @@ pub const PAGES: &[WelcomePage] = &[
         ],
     },
     // -------------------------------------------------------------------------
-    // PAGE 7 — ATUALIZAÇÕES & SOBERANO DOCTOR
+    // PAGE 7 — UPDATES, APPIMAGES & SOBERANO DOCTOR
     // -------------------------------------------------------------------------
     WelcomePage {
         id: 7,
         nav_icon: "󰓦",
         nav_title: "Updates & Doctor",
-        eyebrow: "07 / 09 · MANUTENÇÃO SEGURA",
-        title: "Atualizações & Soberano Doctor",
-        subtitle: "Atualize o sistema e o desktop com segurança — com proteção automática às suas personalizações e ferramenta de diagnóstico com autorreparo.",
+        eyebrow: "07 / 09 · MANUTENÇÃO SEGURA & APPIMAGES",
+        title: "Updates, AppImages & Soberano Doctor",
+        subtitle: "Atualize Arch/CachyOS, AUR e o Soberano com segurança, integre e atualize AppImages em user-space e use o Doctor para autorreparo instantâneo.",
         beastie_asset: "07_doctor.webp",
-        beastie_caption: "Check-up completo em segundos",
-        speech: "Fique tranquilo na hora de atualizar! O soberano-update protege suas configs pessoais e, se algo sair do lugar no Arch/CachyOS, o Soberano Doctor encontra e corrige pra você.",
+        beastie_caption: "Updates, AppImages & Doctor",
+        speech: "Tudo centralizado! O soberano-update protege suas configs, traz o Gestor Nativo de AppImages na aba ao lado com rollback automático e o Soberano Doctor corrige qualquer desvio!",
         body: PageBody::CardsGrid {
             columns: 2,
             cards: &[
                 InfoCard {
                     icon: "󰚰",
-                    title: "Central de Updates (soberano-sysup)",
-                    body: "Atualiza pacotes Arch/CachyOS, AUR e o próprio Soberano com logs claros, backups automáticos e reinício seguro dos serviços de usuário.",
+                    title: "Central de Updates (soberano-sysup-rs)",
+                    body: "Atualiza pacotes Arch/CachyOS, AUR e o próprio Soberano com logs claros, backups automáticos, migrações seguras e reinício limpo dos serviços de usuário.",
                 },
                 InfoCard {
-                    icon: "󰒓",
-                    title: "3 Perfis de Atualização",
-                    body: "Escolha entre Pré-compilado (instantâneo), Híbrido Inteligente (recompila apenas o que mudou) ou Compilação Nativa Total sob medida para sua CPU.",
+                    icon: "󰏗",
+                    title: "Gestor Nativo de AppImages (Ctrl + 2)",
+                    body: "100% user-space dentro do Soberano Update e no clique direito do Soberano Files: extrai ícone e .desktop sem executar o binário, registra em appimages.toml e atualiza via GitHub com rollback .prev.",
                 },
                 InfoCard {
                     icon: "󰳌",
-                    title: "Soberano Doctor (--fix)",
-                    body: "Inspeciona áudio PipeWire, serviços systemd, permissões, associações MIME, links em ~/.local/bin e compatibilidade de binários, corrigindo desvios automaticamente.",
+                    title: "3 Perfis de Build & Soberano Doctor (--fix)",
+                    body: "Escolha entre Pré-compilado, Híbrido Inteligente ou Compilação Nativa Total; o Doctor verifica PipeWire, systemd, permissões, symlinks e binários com autorreparo.",
                 },
                 InfoCard {
                     icon: "󰌿",
                     title: "Suas Configs Sempre Seguras",
-                    body: "Arquivos user_*.lua, preferências em ~/.config/soberano/ e temas instalados da Loja nunca são sobrescritos durante upgrades.",
+                    body: "Arquivos user_*.lua, preferências em ~/.config/soberano/, AppImages integrados e temas baixados da Loja nunca são sobrescritos durante upgrades.",
                 },
             ],
-            footer_note: "No terminal, basta digitar `soberano-update` para atualizar ou `soberano-doctor --fix` para rodar um diagnóstico completo.",
+            footer_note: "No terminal: `soberano-update` atualiza o sistema, `soberano-sysup-rs --appimages` abre o gestor de AppImages e `soberano-doctor --fix` roda o autorreparo completo.",
         },
         actions: &[
             ActionButton {
@@ -499,6 +519,12 @@ pub const PAGES: &[WelcomePage] = &[
                 label: "Abrir Central de Updates",
                 command: ActionCmd::OpenSysup,
                 primary: true,
+            },
+            ActionButton {
+                icon: "󰏗",
+                label: "Gestor de AppImages",
+                command: ActionCmd::OpenAppImages,
+                primary: false,
             },
             ActionButton {
                 icon: "󰳌",
@@ -584,9 +610,9 @@ pub const PAGES: &[WelcomePage] = &[
                     body: "Abra o Soberano Studio (Super + Ctrl + B), teste os 23 temas completos, explore a Loja GitHub e personalize cada ferramenta ao vivo.",
                 },
                 InfoCard {
-                    icon: "󰉋",
-                    title: "2. Explore seus Arquivos e Pastas",
-                    body: "Use Super + E para abrir o Soberano Files com painel duplo (F3), prévia rápida (Espaço) e acesso direto ao seu ~/dotfiles.",
+                    icon: "󰊗",
+                    title: "2. Experimente o Modo Console & Files",
+                    body: "Teste o Big Picture (Super + Shift + B) no controle ou teclado, e use Super + E no Soberano Files para explorar ~/dotfiles e integrar AppImages em 1 clique.",
                 },
                 InfoCard {
                     icon: "󰖟",
@@ -607,6 +633,12 @@ pub const PAGES: &[WelcomePage] = &[
                 label: "Abrir Soberano Studio",
                 command: ActionCmd::OpenStudio,
                 primary: true,
+            },
+            ActionButton {
+                icon: "󰊗",
+                label: "Abrir Big Picture",
+                command: ActionCmd::OpenBigPicture,
+                primary: false,
             },
             ActionButton {
                 icon: "󰉋",

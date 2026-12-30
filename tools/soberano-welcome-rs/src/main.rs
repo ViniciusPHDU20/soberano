@@ -118,6 +118,8 @@ fn run_action(cmd: ActionCmd) {
         ActionCmd::OpenPower => run_script("soberano-power-rs", &[]),
         ActionCmd::OpenHardware => run_script("soberano-hardware-menu-rs", &[]),
         ActionCmd::OpenSysup => run_script("soberano-sysup-rs", &[]),
+        ActionCmd::OpenAppImages => run_script("soberano-sysup-rs", &["--appimages"]),
+        ActionCmd::OpenBigPicture => run_script("soberano-bigpicture-rs", &[]),
         ActionCmd::RunDoctorTerminal => {
             let doctor = scripts.join("soberano-doctor.sh");
             let cmdline = format!(
@@ -807,7 +809,7 @@ fn build_ui(app: &Application, start_page: usize) {
         });
     }
 
-    // Keyboard navigation (Left/Right/PageUp/PageDown/1..8/Esc)
+    // Keyboard navigation (Left/Right/PageUp/PageDown/1..9/Esc)
     let key_ctrl = EventControllerKey::new();
     {
         let cur = current_idx.clone();
