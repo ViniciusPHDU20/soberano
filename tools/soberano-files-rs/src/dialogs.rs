@@ -1322,6 +1322,7 @@ pub fn show_open_with_dialog(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecChoice {
     RunAppImage { remember_auto: bool },
+    IntegrateAppImage,
     RunDirect,
     RunInTerminal,
     OpenAsText,
@@ -1407,6 +1408,19 @@ pub fn show_run_executable_dialog(
                 cb1(ExecChoice::OpenWith);
             });
             modal.footer.append(&btn_ow);
+
+            let btn_int = Button::with_label("Integrar no Soberano");
+            btn_int.add_css_class("sf-tool-btn");
+            btn_int.set_tooltip_text(Some(
+                "Extrai ícone e .desktop com segurança e adiciona ao launcher pelo Soberano Update",
+            ));
+            let w_int = modal.window.clone();
+            let cb_int = Rc::clone(&cb);
+            btn_int.connect_clicked(move |_| {
+                w_int.close();
+                cb_int(ExecChoice::IntegrateAppImage);
+            });
+            modal.footer.append(&btn_int);
             modal.footer.append(&spacer());
             modal.footer.append(&btn_cancel);
 

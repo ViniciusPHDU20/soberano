@@ -1,9 +1,11 @@
+mod appimage;
+mod appimage_ui;
 mod auto;
 
 use gtk4::prelude::*;
 use gtk4::{
     gdk, gio, glib, graphene::Point, Application, Box as GtkBox, Button, CheckButton, CssProvider,
-    Entry, EventControllerKey, GestureClick, Label, Orientation, Window,
+    Entry, EventControllerKey, GestureClick, Label, Orientation, Stack, StackTransitionType, Window,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
@@ -643,6 +645,53 @@ fn build_css() -> String {
             outline-width: 0px;
             outline-color: transparent;
         }}
+        .sysup-tabs {{
+            background-color: alpha(@card_bg_color, 0.55);
+            border: 1px solid alpha(@window_fg_color, 0.12);
+            border-radius: {pill_radius}px;
+            padding: 3px;
+        }}
+        button.sysup-tab-btn {{
+            background-image: none;
+            background-color: transparent;
+            border: 1px solid transparent;
+            border-radius: {pill_radius}px;
+            padding: 5px 12px;
+            font-size: 11.5px;
+            font-weight: 800;
+            color: alpha(@window_fg_color, 0.72);
+            box-shadow: none;
+            outline-style: none;
+            outline-width: 0px;
+            outline-color: transparent;
+        }}
+        button.sysup-tab-btn:hover {{
+            color: @window_fg_color;
+            border-color: alpha(@accent_color, 0.40);
+        }}
+        button.sysup-tab-btn.selected {{
+            background-color: @accent_color;
+            color: @accent_fg_color;
+            border-color: @accent_color;
+        }}
+        .appimage-card {{
+            padding: 9px 11px;
+        }}
+        .appimage-meta {{
+            font-size: 10.5px;
+            color: alpha(@window_fg_color, 0.65);
+        }}
+        .appimage-drawer {{
+            border-top: 1px solid alpha(@window_fg_color, 0.12);
+            margin-top: 4px;
+            padding-top: 8px;
+        }}
+        .appimage-icon {{
+            border-radius: {control_radius}px;
+        }}
+        .appimage-scroll {{
+            background-color: transparent;
+        }}
         {texture}
         {entry_sb}
         ",
@@ -992,7 +1041,7 @@ fn run_cli() -> glib::ExitCode {
     }
 }
 
-fn build_ui(app: &Application, sock_path: PathBuf) {
+fn build_ui(app: &Application, sock_path: PathBuf, start_on_appimages: bool) {
     let init_conf = load_system_conf();
 
     let provider_slot: Rc<RefCell<Option<CssProvider>>> = Rc::new(RefCell::new(None));
@@ -1030,14 +1079,12 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
 
     let sysup_layout = soberano_theme_style::read_tool_layout("sysup");
 
-    let shell = GtkBox::new(
-        Orientation::Vertical,
-        if matches!(sysup_layout.as_str(), "compact" | "minimal") {
-            7
-        } else {
-            10
-        },
-    );
+    let shell_gap = if matches!(sysup_layout.as_str(), "compact" | "minimal") {
+        7
+    } else {
+        10
+    };
+    let shell = GtkBox::new(Orientation::Vertical, shell_gap);
     shell.add_css_class("sysup-shell");
     match sysup_layout.as_str() {
         "wide" | "split-flipped" => {
@@ -1106,6 +1153,9 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
         }
     }
 
+    let sys_page = GtkBox::new(Orientation::Vertical, shell_gap);
+    sys_page.set_hexpand(true);
+
     let wide_split = GtkBox::new(Orientation::Horizontal, 16);
     let left_col = GtkBox::new(Orientation::Vertical, 10);
     left_col.set_hexpand(true);
@@ -1115,18 +1165,18 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     modes_row.set_homogeneous(true);
     let is_wide = matches!(sysup_layout.as_str(), "wide" | "split-flipped");
     let is_cards_row = matches!(sysup_layout.as_str(), "banner-top" | "cards-row");
-    let main_target: &GtkBox = if is_wide { &left_col } else { &shell };
+    let main_target: &GtkBox = if is_wide { &left_col } else { &sys_page };
     let modes_target: &GtkBox = if is_wide {
         &right_col
     } else if is_cards_row {
         &modes_row
     } else {
-        &shell
+        &sys_page
     };
 
     // Header
     let hdr_box = GtkBox::new(Orientation::Vertical, 3);
-    let title = Label::new(Some("󰚰  Soberano Update — Sistema & Projeto"));
+    let title = Label::new(Some("󰚰  Soberano Update — Sistema, Projeto & AppImages"));
     title.add_css_class("sysup-title");
     title.set_halign(gtk4::Align::Start);
     let cpu_summary = init_conf.cpu_summary();
@@ -1136,6 +1186,26 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     hdr_box.append(&title);
     hdr_box.append(&sub);
     shell.append(&hdr_box);
+
+    // Top Tab Switcher (Sistema & Projeto | AppImages)
+    let tab_bar = GtkBox::new(Orientation::Horizontal, 4);
+    tab_bar.add_css_class("sysup-tabs");
+    tab_bar.set_homogeneous(true);
+
+    let btn_tab_sys = Button::with_label("󰚰  Sistema & Projeto");
+    btn_tab_sys.add_css_class("sysup-tab-btn");
+    let btn_tab_ai = Button::with_label("󰏖  AppImages");
+    btn_tab_ai.add_css_class("sysup-tab-btn");
+    tab_bar.append(&btn_tab_sys);
+    tab_bar.append(&btn_tab_ai);
+    shell.append(&tab_bar);
+
+    let pages_stack = Stack::new();
+    pages_stack.set_transition_type(StackTransitionType::Crossfade);
+    pages_stack.set_transition_duration(150);
+    pages_stack.set_vhomogeneous(false);
+    pages_stack.set_hhomogeneous(false);
+    pages_stack.set_hexpand(true);
 
     // Pending Updates Summary Row
     let stats_row = GtkBox::new(Orientation::Horizontal, 8);
@@ -1571,8 +1641,8 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     }
 
     if is_cards_row {
-        shell.append(&modes_row);
-        shell.append(&scope_row);
+        sys_page.append(&modes_row);
+        sys_page.append(&scope_row);
     } else {
         modes_target.append(&scope_row);
     }
@@ -1588,7 +1658,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
             wide_split.append(&left_col);
             wide_split.append(&right_col);
         }
-        shell.append(&wide_split);
+        sys_page.append(&wide_split);
     }
     sync_ui_selection();
 
@@ -1687,7 +1757,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
 
     let save_chk = CheckButton::with_label("Salvar este perfil como padrão ao iniciar");
     save_chk.add_css_class("sysup-sub");
-    shell.append(&save_chk);
+    sys_page.append(&save_chk);
 
     // Bottom Actions
     let actions = GtkBox::new(Orientation::Horizontal, 8);
@@ -1737,15 +1807,66 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
     actions.append(&spacer);
     actions.append(&btn_proj);
     actions.append(&btn_start);
-    shell.append(&actions);
+    sys_page.append(&actions);
+
+    let close_for_ai: Rc<dyn Fn()> = close_window.clone();
+    let (ai_page, refresh_appimages) =
+        appimage_ui::build_appimage_tab(&window, &btn_tab_ai, close_for_ai);
+
+    pages_stack.add_named(&sys_page, Some("system"));
+    pages_stack.add_named(&ai_page, Some("appimages"));
+    shell.append(&pages_stack);
+
+    let select_tab: Rc<dyn Fn(&str)> = {
+        let stack = pages_stack.clone();
+        let b_sys = btn_tab_sys.clone();
+        let b_ai = btn_tab_ai.clone();
+        let ref_ai = Rc::clone(&refresh_appimages);
+        Rc::new(move |name: &str| {
+            stack.set_visible_child_name(name);
+            if name == "appimages" {
+                b_sys.remove_css_class("selected");
+                b_ai.add_css_class("selected");
+                ref_ai();
+            } else {
+                b_ai.remove_css_class("selected");
+                b_sys.add_css_class("selected");
+            }
+        })
+    };
+
+    {
+        let sel = Rc::clone(&select_tab);
+        btn_tab_sys.connect_clicked(move |_| sel("system"));
+    }
+    {
+        let sel = Rc::clone(&select_tab);
+        btn_tab_ai.connect_clicked(move |_| sel("appimages"));
+    }
+    select_tab(if start_on_appimages {
+        "appimages"
+    } else {
+        "system"
+    });
 
     let key_ctrl = EventControllerKey::new();
     {
         let cw = Rc::clone(&close_window);
-        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+        let sel = Rc::clone(&select_tab);
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
             if key == gdk::Key::Escape {
                 cw();
                 return glib::Propagation::Stop;
+            }
+            if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                if key == gdk::Key::_1 {
+                    sel("system");
+                    return glib::Propagation::Stop;
+                }
+                if key == gdk::Key::_2 {
+                    sel("appimages");
+                    return glib::Propagation::Stop;
+                }
             }
             glib::Propagation::Proceed
         });
@@ -1823,6 +1944,13 @@ fn main() -> glib::ExitCode {
         println!("soberano-sysup-rs — Native Update, Scheduler & Autonomous Center for Soberano");
         println!("Usage: soberano-sysup-rs [OPTIONS]");
         println!("  --cli                      Interactive terminal menu");
+        println!("  --appimages                Open GUI directly on the AppImages manager tab");
+        println!("  --integrate-appimage PATH  Integrate an .AppImage into desktop launcher (--in-place, --dir DIR, --bin, --github OWNER/REPO)");
+        println!("  --appimages-list           List integrated and loose .AppImage files");
+        println!("  --appimages-check          Check GitHub Releases updates for integrated AppImages");
+        println!("  --appimages-update [SLUG]  Update one or all AppImages with atomic .prev rollback");
+        println!("  --appimages-rollback SLUG  Restore previous .prev backup for an AppImage");
+        println!("  --appimages-remove SLUG    Remove integrated AppImage (--keep-binary to preserve file)");
         println!("  --auto-status              Show autonomous system updater status");
         println!("  --install-auto-helper      Install root-owned helper, visudo rule & systemd timer (requires sudo)");
         println!("  --uninstall-auto-helper    Revoke & remove autonomous helper, sudoers & timer (requires sudo)");
@@ -1840,6 +1968,47 @@ fn main() -> glib::ExitCode {
     if args.iter().any(|a| a == "--auto-status") {
         auto::print_auto_status();
         return glib::ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--appimages-list") {
+        return exit_from_result(appimage::cli_list());
+    }
+    if args.iter().any(|a| a == "--appimages-check") {
+        return exit_from_result(appimage::cli_check());
+    }
+    if args.iter().any(|a| a == "--appimages-update") {
+        let slug = parse_opt_value(&args, "--appimages-update")
+            .filter(|s| !s.starts_with("--"));
+        return exit_from_result(appimage::cli_update(slug.as_deref()));
+    }
+    if let Some(slug) = parse_opt_value(&args, "--appimages-rollback") {
+        return exit_from_result(appimage::rollback_appimage(&slug).map(|e| {
+            println!("✓ Rollback concluído: {} ({})", e.name, e.exec_path.display());
+        }));
+    }
+    if let Some(slug) = parse_opt_value(&args, "--appimages-remove") {
+        let delete_bin = !args.iter().any(|a| a == "--keep-binary");
+        return exit_from_result(appimage::uninstall_appimage(&slug, delete_bin).map(|name| {
+            println!("✓ {name} removido do Soberano.");
+        }));
+    }
+    if let Some(ai_path) = parse_opt_value(&args, "--integrate-appimage") {
+        let opts = appimage::IntegrateOptions {
+            in_place: args.iter().any(|a| a == "--in-place"),
+            custom_install_dir: parse_opt_value(&args, "--dir").map(PathBuf::from),
+            create_bin_symlink: args.iter().any(|a| a == "--bin"),
+            github_repo_override: parse_opt_value(&args, "--github"),
+            asset_pattern_override: parse_opt_value(&args, "--pattern"),
+        };
+        return exit_from_result(
+            appimage::integrate_appimage(Path::new(&ai_path), opts).map(|e| {
+                println!(
+                    "✓ {} integrado ({}) -> {}",
+                    e.name,
+                    e.slug,
+                    e.desktop_path.display()
+                );
+            }),
+        );
     }
     if args.iter().any(|a| a == "--helper-pacman-syu") {
         return exit_from_result(auto::helper_pacman_syu());
@@ -1892,12 +2061,13 @@ fn main() -> glib::ExitCode {
     }
     let _ = fs::remove_file(&sock_path);
 
+    let start_on_appimages = args.iter().any(|a| a == "--appimages");
     let app = Application::builder().application_id(APP_ID).build();
     let sock_for_ui = sock_path.clone();
     app.connect_activate(move |app| {
-        build_ui(app, sock_for_ui.clone());
+        build_ui(app, sock_for_ui.clone(), start_on_appimages);
     });
-    let code = app.run();
+    let code = app.run_with_args::<&str>(&[]);
     let _ = fs::remove_file(&sock_path);
     code
 }

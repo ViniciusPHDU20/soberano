@@ -2955,6 +2955,81 @@ fn open_entry(ctx: &Rc<AppCtx>, pane_id: usize, entry: &FileEntry) {
     }
 }
 
+fn find_sysup_bin() -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let local_script = format!("{home}/dotfiles/scripts/soberano-sysup-rs");
+    if Path::new(&local_script).is_file() {
+        return local_script;
+    }
+    "soberano-sysup-rs".to_string()
+}
+
+fn integrate_appimage_via_sysup(ctx: &Rc<AppCtx>, pane_id: usize, path: PathBuf, in_place: bool) {
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("AppImage")
+        .to_string();
+    set_toast(ctx, &format!("Integrando {fname} no Soberano..."));
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    std::thread::spawn(move || {
+        let bin = find_sysup_bin();
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.arg("--integrate-appimage").arg(&path);
+        if in_place {
+            cmd.arg("--in-place");
+        }
+        let res = match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let line = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("AppImage integrado com sucesso.")
+                    .trim()
+                    .to_string();
+                Ok(line)
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                Err(if err.is_empty() {
+                    format!("Falha ao integrar {fname}.")
+                } else {
+                    err
+                })
+            }
+            Err(e) => Err(format!("soberano-sysup-rs indisponível: {e}")),
+        };
+        let _ = tx.send(res);
+    });
+    let c = Rc::clone(ctx);
+    glib::timeout_add_local(Duration::from_millis(80), move || {
+        if let Ok(res) = rx.try_recv() {
+            match res {
+                Ok(msg) => {
+                    set_toast(&c, &msg);
+                    reload_pane(&c, pane_id);
+                }
+                Err(err) => set_toast(&c, &err),
+            }
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+fn open_appimages_manager(ctx: &Rc<AppCtx>) {
+    let bin = find_sysup_bin();
+    if let Err(e) = std::process::Command::new(&bin)
+        .arg("--appimages")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        set_toast(ctx, &format!("Falha ao abrir Gestor de AppImages: {e}"));
+    }
+}
+
 fn open_exec_modal(ctx: &Rc<AppCtx>, pane_id: usize, entry: &FileEntry, kind: ExecKind) {
     let c = Rc::clone(ctx);
     let path = entry.path.clone();
@@ -2972,6 +3047,9 @@ fn open_exec_modal(ctx: &Rc<AppCtx>, pane_id: usize, entry: &FileEntry, kind: Ex
                 }
                 Err(e) => set_toast(&c, &e),
             }
+        }
+        ExecChoice::IntegrateAppImage => {
+            integrate_appimage_via_sysup(&c, pane_id, path.clone(), false);
         }
         ExecChoice::RunDirect => match launch_detached_binary(&path) {
             Ok(()) => set_toast(&c, &format!("Executando {name}")),
@@ -3340,6 +3418,23 @@ fn show_context_menu(ctx: &Rc<AppCtx>, pane_id: usize, anchor: &Widget, x: f64, 
             add_item(open_icon, open_lbl, Some("Enter"), false, &pop, Box::new(move || {
                 open_entry(&c, pane_id, &f1);
             }));
+
+            if matches!(exec_kind, ExecKind::AppImage { .. }) {
+                let c_i1 = Rc::clone(ctx);
+                let fp_i1 = first.path.clone();
+                add_item("system-software-install-symbolic", "Integrar AppImage no Soberano", None, false, &pop, Box::new(move || {
+                    integrate_appimage_via_sysup(&c_i1, pane_id, fp_i1.clone(), false);
+                }));
+                let c_i2 = Rc::clone(ctx);
+                let fp_i2 = first.path.clone();
+                add_item("emblem-symbolic-link", "Integrar AppImage (Manter Aqui)", None, false, &pop, Box::new(move || {
+                    integrate_appimage_via_sysup(&c_i2, pane_id, fp_i2.clone(), true);
+                }));
+                let c_mgr = Rc::clone(ctx);
+                add_item("applications-system-symbolic", "Gerenciar AppImages...", None, false, &pop, Box::new(move || {
+                    open_appimages_manager(&c_mgr);
+                }));
+            }
 
             if matches!(
                 exec_kind,
