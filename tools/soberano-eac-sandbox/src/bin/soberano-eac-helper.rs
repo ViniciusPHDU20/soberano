@@ -4,10 +4,13 @@ use soberano_eac_core::session_gen::*;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn main() -> ExitCode {
     match run() {
@@ -113,11 +116,23 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
 
     require_root()?;
 
-    // 1. Validate admin user exists
+    // Verify caller identity when invoked via pkexec or sudo (prevent spoofing admin_user)
+    if let Some(caller_user) = invoking_caller_username() {
+        if caller_user != "root" && caller_user != cfg.admin_user {
+            return Err(format!(
+                "Identidade do solicitante ('{caller_user}') não corresponde ao admin_user informado ('{}').",
+                cfg.admin_user
+            ));
+        }
+    }
+
+    // 1. Validate admin user exists and canonicalize admin HOME without following symlinks
     let admin_home = lookup_user_home(&cfg.admin_user)
         .ok_or_else(|| format!("Usuário administrador '{}' não existe no sistema.", cfg.admin_user))?;
+    let admin_home_canon = ensure_real_dir_no_symlink(Path::new(&admin_home), "HOME do administrador")?;
+    let admin_home = admin_home_canon.to_string_lossy().to_string();
 
-    // 2. Ensure sandbox parent exists and is on a real Linux native filesystem (never NTFS)
+    // 2. Ensure sandbox parent exists, is a real non-symlink dir, and is on a real Linux native filesystem
     let parent_path = Path::new(&cfg.sandbox_parent);
     if !parent_path.exists() {
         if cfg.sandbox_parent == "/var/lib/soberano-eac" {
@@ -130,28 +145,73 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
             ));
         }
     }
-    let fstype = detect_target_fstype(&cfg.sandbox_parent)?;
+    let parent_canon = ensure_real_dir_no_symlink(parent_path, "Diretório-pai da sandbox")?;
+    validate_sandbox_parent(&parent_canon.to_string_lossy(), &admin_home)?;
+    let fstype = detect_target_fstype(&parent_canon.to_string_lossy())?;
     if !matches!(
         fstype.as_str(),
         "ext4" | "btrfs" | "xfs" | "f2fs" | "ext3"
     ) {
         return Err(format!(
             "A sandbox exige sistema de arquivos Linux nativo (ext4/btrfs/xfs), mas '{}' está em '{fstype}'.",
-            cfg.sandbox_parent
+            parent_canon.display()
         ));
     }
 
-    // Validate AppImage source before mutating anything
-    let appimage_dst = cfg.appimage_dest();
+    // Validate sandbox_home is not a symlink or an active mountpoint before mutating anything
+    let sandbox_home = parent_canon.join(&cfg.sandbox_user);
+    let sandbox_home_str = sandbox_home.to_string_lossy().to_string();
+    validate_purge_target(&sandbox_home, &parent_canon, &cfg.sandbox_user, Some(&admin_home))?;
+    if let Ok(meta) = fs::symlink_metadata(&sandbox_home) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "HOME da sandbox '{}' existe mas não é um diretório real (recusando symlink/arquivo).",
+                sandbox_home.display()
+            ));
+        }
+        if is_mountpoint(&sandbox_home) {
+            return Err(format!(
+                "HOME da sandbox '{}' é um ponto de montagem ativo — escolha um subdiretório dedicado.",
+                sandbox_home.display()
+            ));
+        }
+    }
+
+    // Open & validate AppImage source ONCE (O_NOFOLLOW + ELF64 x86_64) before mutating anything
+    let appimage_dst = sandbox_home.join("EpicGamesLauncher.AppImage");
+    let mut verified_appimage_fd: Option<File> = None;
     if !cfg.appimage_source.is_empty() {
-        verify_elf_file(Path::new(&cfg.appimage_source))?;
+        verified_appimage_fd = Some(open_and_verify_appimage(Path::new(&cfg.appimage_source))?);
     } else if !appimage_dst.is_file() {
         return Err(format!(
             "Nenhum AppImage informado e '{}' ainda não existe. Selecione o EpicGamesLauncher.AppImage na aba Isolamento.",
             appimage_dst.display()
         ));
     } else {
-        verify_elf_file(&appimage_dst)?;
+        let _ = open_and_verify_appimage(&appimage_dst)?;
+    }
+
+    // Pre-validate all protected targets (canonical, real non-symlink dirs, non-system paths)
+    let mut validated_targets: Vec<(PathBuf, bool)> = Vec::new();
+    for target in &cfg.protected_targets {
+        validate_protected_target_path(&target.path)?;
+        let t_path = Path::new(&target.path);
+        if fs::symlink_metadata(t_path).is_err() {
+            println!("! Ignorando caminho ausente: {}", target.path);
+            continue;
+        }
+        let t_canon = ensure_real_dir_no_symlink(t_path, "Alvo protegido")?;
+        validate_protected_target_path(&t_canon.to_string_lossy())?;
+        if target.lock_ntfs_fstab {
+            let t_fs = detect_target_fstype(&t_canon.to_string_lossy())?;
+            if !matches!(t_fs.as_str(), "ntfs3" | "ntfs" | "ntfs-3g" | "fuseblk") {
+                return Err(format!(
+                    "Alvo '{}' marcado como NTFS, mas o filesystem montado é '{t_fs}'.",
+                    t_canon.display()
+                ));
+            }
+        }
+        validated_targets.push((t_canon, target.lock_ntfs_fstab));
     }
 
     // Load previous state if present so we preserve original pre-sandbox modes for rollback
@@ -168,11 +228,13 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
         if saved_modes.iter().any(|m| m.path == p_str) {
             return;
         }
-        if let Ok(meta) = fs::metadata(path) {
-            saved_modes.push(SavedPathMode {
-                path: p_str,
-                original_mode: meta.mode() & 0o7777,
-            });
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if !meta.file_type().is_symlink() {
+                saved_modes.push(SavedPathMode {
+                    path: p_str,
+                    original_mode: meta.mode() & 0o7777,
+                });
+            }
         }
     };
 
@@ -180,63 +242,89 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("Falha ao criar diretório de estado {STATE_DIR}: {e}"))?;
     set_mode(Path::new(STATE_DIR), 0o755)?;
 
-    // 3. Harden DAC permissions
-    println!(":: Blindando permissões DAC da sua conta principal e dos discos selecionados...");
-    let admin_home_path = Path::new(&admin_home);
-    record_mode(admin_home_path);
-    set_mode(admin_home_path, 0o700)?;
-    println!("✓ {admin_home} travado em 0700 (invisível para {})", cfg.sandbox_user);
-
-    record_mode(parent_path);
-    set_mode(parent_path, 0o711)?;
-    println!(
-        "✓ {} configurado em 0711 (travessia sem listagem)",
-        cfg.sandbox_parent
-    );
-
-    let mut modified_fstab = prev_state
-        .as_ref()
-        .map(|s| s.modified_fstab)
-        .unwrap_or(false);
-    let mut protected_paths = vec![admin_home.clone()];
-
-    for target in &cfg.protected_targets {
-        let t_path = Path::new(&target.path);
-        if !t_path.exists() {
-            println!("! Ignorando caminho ausente: {}", target.path);
-            continue;
-        }
-        protected_paths.push(target.path.clone());
-        if target.lock_ntfs_fstab {
-            if harden_ntfs_mount(&target.path)? {
-                modified_fstab = true;
-            }
-            let _ = set_mode(t_path, 0o700);
-            println!(
-                "✓ {} (NTFS) travado com fmask=0077,dmask=0077 (exclusivo de {})",
-                target.path, cfg.admin_user
-            );
-        } else {
-            record_mode(t_path);
-            set_mode(t_path, 0o700)?;
-            println!(
-                "✓ {} travado em 0700 (invisível para {})",
-                target.path, cfg.sandbox_user
-            );
+    // Record pre-mutation modes and persist initial rollback state BEFORE first system mutation
+    record_mode(&admin_home_canon);
+    record_mode(&parent_canon);
+    for (t_canon, lock_ntfs) in &validated_targets {
+        if !*lock_ntfs {
+            record_mode(t_canon);
         }
     }
-
-    // 4. Create or update isolated user (ZERO sudo/wheel/storage groups)
-    let sandbox_home = cfg.sandbox_home();
-    let sandbox_home_str = sandbox_home.to_string_lossy().to_string();
-    fs::create_dir_all(&sandbox_home)
-        .map_err(|e| format!("Falha ao criar HOME isolado '{sandbox_home_str}': {e}"))?;
-
     let user_existed = lookup_user_home(&cfg.sandbox_user).is_some();
     let created_user = prev_state
         .as_ref()
         .map(|s| s.created_user)
         .unwrap_or(!user_existed);
+    let mut modified_fstab = prev_state
+        .as_ref()
+        .map(|s| s.modified_fstab)
+        .unwrap_or(false);
+    let mut modified_fstab_mounts: Vec<String> = prev_state
+        .as_ref()
+        .map(|s| s.modified_fstab_mounts.clone())
+        .unwrap_or_default();
+    let mut installed_helper_bins = prev_state
+        .as_ref()
+        .map(|s| s.installed_helper_bins.clone())
+        .unwrap_or_default();
+    let mut protected_paths = vec![admin_home.clone()];
+    for (t_canon, _) in &validated_targets {
+        push_unique(&mut protected_paths, &t_canon.to_string_lossy());
+    }
+
+    let pre_state = SavedState {
+        schema_version: 2,
+        admin_user: cfg.admin_user.clone(),
+        sandbox_user: cfg.sandbox_user.clone(),
+        sandbox_parent: parent_canon.to_string_lossy().to_string(),
+        sandbox_home: sandbox_home_str.clone(),
+        created_user,
+        modified_fstab,
+        modified_fstab_mounts: modified_fstab_mounts.clone(),
+        installed_helper_bins: installed_helper_bins.clone(),
+        saved_modes: saved_modes.clone(),
+        protected_paths: protected_paths.clone(),
+        metadata: BTreeMap::new(),
+    };
+    let pre_toml = toml::to_string_pretty(&pre_state)
+        .map_err(|e| format!("Falha ao serializar estado inicial: {e}"))?;
+    write_atomic_root(Path::new(STATE_FILE), pre_toml.as_bytes(), 0o644)?;
+
+    // 3. Harden DAC permissions
+    println!(":: Blindando permissões DAC da sua conta principal e dos discos selecionados...");
+    set_mode(&admin_home_canon, 0o700)?;
+    println!("✓ {admin_home} travado em 0700 (invisível para {})", cfg.sandbox_user);
+
+    set_mode(&parent_canon, 0o711)?;
+    println!(
+        "✓ {} configurado em 0711 (travessia sem listagem)",
+        parent_canon.display()
+    );
+
+    for (t_canon, lock_ntfs) in &validated_targets {
+        let t_str = t_canon.to_string_lossy().to_string();
+        if *lock_ntfs {
+            if harden_ntfs_mount(&t_str)? {
+                modified_fstab = true;
+                push_unique(&mut modified_fstab_mounts, &t_str);
+            }
+            let _ = set_mode(t_canon, 0o700);
+            println!(
+                "✓ {t_str} (NTFS) travado com fmask=0077,dmask=0077 (exclusivo de {})",
+                cfg.admin_user
+            );
+        } else {
+            set_mode(t_canon, 0o700)?;
+            println!(
+                "✓ {t_str} travado em 0700 (invisível para {})",
+                cfg.sandbox_user
+            );
+        }
+    }
+
+    // 4. Create or update isolated user (ZERO sudo/wheel/storage groups)
+    fs::create_dir_all(&sandbox_home)
+        .map_err(|e| format!("Falha ao criar HOME isolado '{sandbox_home_str}': {e}"))?;
 
     if !user_existed {
         println!(
@@ -298,10 +386,10 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
 
     let (sb_uid, sb_gid) = lookup_uid_gid(&cfg.sandbox_user)?;
 
-    // 5. Install or preserve Epic Games Launcher AppImage
-    if !cfg.appimage_source.is_empty() {
+    // 5. Install or preserve Epic Games Launcher AppImage (single-FD copy, zero TOCTOU)
+    if let Some(ref mut src_fd) = verified_appimage_fd {
         println!(":: Instalando Epic Games Launcher AppImage em {}...", appimage_dst.display());
-        copy_file_atomic(Path::new(&cfg.appimage_source), &appimage_dst, 0o700, sb_uid, sb_gid)?;
+        copy_fd_atomic(src_fd, &appimage_dst, 0o700, sb_uid, sb_gid)?;
         println!("✓ AppImage instalado em {}", appimage_dst.display());
     } else {
         chown_path(&appimage_dst, sb_uid, sb_gid)?;
@@ -310,11 +398,6 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
     }
 
     // 6. Install optional Soberano companions into /usr/local/bin (or resolve system fallback)
-    let mut installed_helper_bins = prev_state
-        .as_ref()
-        .map(|s| s.installed_helper_bins.clone())
-        .unwrap_or_default();
-
     let polkit_cmd = resolve_and_install_polkit(&cfg, &mut installed_helper_bins)?;
     let (audio_daemon_cmd, audio_gui_cmd) =
         resolve_and_install_audio(&cfg, &mut installed_helper_bins)?;
@@ -420,13 +503,14 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
     metadata.insert("hypr_config".into(), hypr_filename.to_string());
 
     let state = SavedState {
-        schema_version: 1,
+        schema_version: 2,
         admin_user: cfg.admin_user.clone(),
         sandbox_user: cfg.sandbox_user.clone(),
-        sandbox_parent: cfg.sandbox_parent.clone(),
+        sandbox_parent: parent_canon.to_string_lossy().to_string(),
         sandbox_home: sandbox_home_str.clone(),
         created_user,
         modified_fstab,
+        modified_fstab_mounts,
         installed_helper_bins,
         saved_modes,
         protected_paths: protected_paths.clone(),
@@ -579,25 +663,96 @@ fn cmd_rollback(args: &[String]) -> Result<(), String> {
         .ok()
         .and_then(|s| toml::from_str::<SavedState>(&s).ok());
 
-    let sandbox_user = user_override
-        .or_else(|| state.as_ref().map(|s| s.sandbox_user.clone()))
-        .ok_or("Nenhum estado de sandbox encontrado em /var/lib/soberano-eac-sandbox/state.toml. Informe --user <usuario>.")?;
+    let caller_user = invoking_caller_username();
+    let admin_user = state
+        .as_ref()
+        .map(|s| s.admin_user.clone())
+        .or_else(|| caller_user.clone())
+        .unwrap_or_else(|| "root".to_string());
+
+    // When persisted state exists, refuse overriding --user to a different account
+    let sandbox_user = match (&state, user_override) {
+        (Some(st), Some(ov)) if ov != st.sandbox_user => {
+            return Err(format!(
+                "Recusando rollback para '{}': estado persistido pertence exclusivamente a '{}'.",
+                ov, st.sandbox_user
+            ));
+        }
+        (Some(st), _) => st.sandbox_user.clone(),
+        (None, Some(ov)) => ov,
+        (None, None) => {
+            return Err("Nenhum estado de sandbox encontrado em /var/lib/soberano-eac-sandbox/state.toml. Informe --user <usuario>.".into());
+        }
+    };
+
+    // Refuse removing root, admin, caller, reserved accounts, or any system UID (< 1000)
+    if sandbox_user == "root"
+        || sandbox_user == admin_user
+        || caller_user.as_deref() == Some(sandbox_user.as_str())
+        || validate_username(&sandbox_user, &admin_user).is_err()
+    {
+        return Err("Recusando remover usuário administrativo, reservado ou root.".into());
+    }
+    let pre_del_uid = lookup_uid_gid(&sandbox_user).ok().map(|(u, _)| u);
+    if let Some(uid) = pre_del_uid {
+        if uid < 1000 {
+            return Err(format!(
+                "Recusando remover conta de sistema '{sandbox_user}' (UID {uid} < 1000)."
+            ));
+        }
+    }
+
+    // Validate purge target strictly BEFORE deleting anything
+    let verified_purge_dir: Option<PathBuf> = if purge_data {
+        let Some(ref st) = state else {
+            return Err(
+                "Recusando --purge-data sem estado persistido em /var/lib/soberano-eac-sandbox/state.toml."
+                    .into(),
+            );
+        };
+        let admin_home = lookup_user_home(&st.admin_user);
+        let p_raw = Path::new(&st.sandbox_home);
+        let parent_raw = Path::new(&st.sandbox_parent);
+        validate_purge_target(p_raw, parent_raw, &st.sandbox_user, admin_home.as_deref())?;
+        if let Ok(meta) = fs::symlink_metadata(p_raw) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!(
+                    "Recusando --purge-data: '{}' é symlink ou não é diretório real.",
+                    p_raw.display()
+                ));
+            }
+            if is_mountpoint(p_raw) {
+                return Err(format!(
+                    "Recusando --purge-data: '{}' é um ponto de montagem ativo.",
+                    p_raw.display()
+                ));
+            }
+            let p_canon = fs::canonicalize(p_raw)
+                .map_err(|e| format!("Falha ao canonicalizar '{}': {e}", p_raw.display()))?;
+            let parent_canon = fs::canonicalize(parent_raw)
+                .map_err(|e| format!("Falha ao canonicalizar '{}': {e}", parent_raw.display()))?;
+            validate_purge_target(&p_canon, &parent_canon, &st.sandbox_user, admin_home.as_deref())?;
+            let expected_owner_ok = pre_del_uid.map(|u| meta.uid() == u).unwrap_or(false)
+                || p_canon.join("launch-epic.sh").is_file();
+            if !expected_owner_ok {
+                return Err(format!(
+                    "Recusando --purge-data: '{}' não pertence à conta sandbox nem contém assinatura da sandbox.",
+                    p_canon.display()
+                ));
+            }
+            Some(p_canon)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let sandbox_home = state
         .as_ref()
         .map(|s| s.sandbox_home.clone())
         .or_else(|| lookup_user_home(&sandbox_user))
         .unwrap_or_default();
-
-    // Refuse removing root or admin user under any circumstance
-    if sandbox_user == "root"
-        || state
-            .as_ref()
-            .map(|s| s.admin_user == sandbox_user)
-            .unwrap_or(false)
-    {
-        return Err("Recusando remover usuário administrativo ou root.".into());
-    }
 
     println!(":: Revertendo sandbox '{}'...", sandbox_user);
     if lookup_user_home(&sandbox_user).is_some() {
@@ -607,41 +762,63 @@ fn cmd_rollback(args: &[String]) -> Result<(), String> {
         println!("✓ Usuário isolado '{}' removido", sandbox_user);
     }
 
-    if purge_data && !sandbox_home.is_empty() {
-        let p = Path::new(&sandbox_home);
-        if p.is_dir() && p != Path::new("/") && !sandbox_home.starts_with("/home/") {
-            fs::remove_dir_all(p)
-                .map_err(|e| format!("Falha ao apagar dados em '{sandbox_home}': {e}"))?;
-            println!("✓ Dados da sandbox apagados em {sandbox_home}");
-        }
+    if let Some(ref purge_path) = verified_purge_dir {
+        fs::remove_dir_all(purge_path)
+            .map_err(|e| format!("Falha ao apagar dados em '{}': {e}", purge_path.display()))?;
+        println!("✓ Dados da sandbox apagados em {}", purge_path.display());
     } else if !sandbox_home.is_empty() {
         println!("✓ Arquivos dos jogos preservados em {sandbox_home}");
     }
 
+    let mut rollback_warnings: Vec<String> = Vec::new();
     if let Some(ref st) = state {
-        if st.modified_fstab && Path::new(FSTAB_BACKUP_PATH).is_file() {
-            let bak = fs::read(FSTAB_BACKUP_PATH)
-                .map_err(|e| format!("Falha ao ler backup do fstab: {e}"))?;
-            write_atomic_root(Path::new(FSTAB_PATH), &bak, 0o644)?;
-            let _ = Command::new("systemctl").arg("daemon-reload").status();
-            println!("✓ /etc/fstab restaurado de {FSTAB_BACKUP_PATH}");
+        if st.modified_fstab {
+            let mounts_to_revert: Vec<String> = if !st.modified_fstab_mounts.is_empty() {
+                st.modified_fstab_mounts.clone()
+            } else {
+                st.protected_paths.clone()
+            };
+            match revert_ntfs_fstab_entries(&mounts_to_revert) {
+                Ok(true) => println!("✓ Opções fmask/dmask removidas cirurgicamente do /etc/fstab (demais edições preservadas)"),
+                Ok(false) => println!("✓ /etc/fstab já estava sem opções fmask=0077/dmask=0077 da sandbox"),
+                Err(e) => rollback_warnings.push(format!("fstab: {e}")),
+            }
         }
         for saved in &st.saved_modes {
             let p = Path::new(&saved.path);
-            if p.exists() {
+            if let Ok(meta) = fs::symlink_metadata(p) {
+                if meta.file_type().is_symlink() {
+                    rollback_warnings.push(format!("ignorado symlink em {}", saved.path));
+                    continue;
+                }
                 if let Err(e) = set_mode(p, saved.original_mode) {
-                    println!("! Não foi possível restaurar modo de {}: {e}", saved.path);
+                    rollback_warnings.push(format!("chmod {}: {e}", saved.path));
                 } else {
                     println!("✓ Permissão restaurada em {} ({:04o})", saved.path, saved.original_mode);
                 }
             }
         }
         for bin in &st.installed_helper_bins {
-            if bin.starts_with("/usr/local/bin/soberano-") && Path::new(bin).is_file() {
-                let _ = fs::remove_file(bin);
-                println!("✓ Binário auxiliar removido: {bin}");
+            let bp = Path::new(bin);
+            if bin.starts_with("/usr/local/bin/soberano-") {
+                if let Ok(meta) = fs::symlink_metadata(bp) {
+                    if !meta.file_type().is_symlink() && meta.is_file() {
+                        if let Err(e) = fs::remove_file(bp) {
+                            rollback_warnings.push(format!("rm {bin}: {e}"));
+                        } else {
+                            println!("✓ Binário auxiliar removido: {bin}");
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if !rollback_warnings.is_empty() {
+        return Err(format!(
+            "Rollback parcial — revise os avisos: {}",
+            rollback_warnings.join(" | ")
+        ));
     }
 
     let _ = fs::remove_file(STATE_FILE);
@@ -692,14 +869,12 @@ fn run_isolation_audit(
     let mut all_passed = true;
 
     for target in targets {
-        let status = Command::new("runuser")
-            .args(["-u", sandbox_user, "--", "ls", "-A", &target])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
+        let out = Command::new("runuser")
+            .args(["-u", sandbox_user, "--", "env", "LC_ALL=C", "ls", "-A", &target])
+            .output()
             .map_err(|e| format!("Falha ao executar runuser para auditar '{target}': {e}"))?;
 
-        if status.success() {
+        if out.status.success() {
             all_passed = false;
             items.push(AuditItem {
                 target: target.clone(),
@@ -707,11 +882,26 @@ fn run_isolation_audit(
                 detail: "VAZAMENTO: usuário isolado conseguiu listar este caminho!".into(),
             });
         } else {
-            items.push(AuditItem {
-                target,
-                status: CheckStatus::Pass,
-                detail: "Bloqueado (Permission denied)".into(),
-            });
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let lower = stderr.to_ascii_lowercase();
+            if lower.contains("permission denied") || lower.contains("permissão negada") {
+                items.push(AuditItem {
+                    target,
+                    status: CheckStatus::Pass,
+                    detail: "Bloqueado (Permission denied confirmado no stderr)".into(),
+                });
+            } else {
+                all_passed = false;
+                items.push(AuditItem {
+                    target,
+                    status: CheckStatus::Warn,
+                    detail: format!(
+                        "Não verificado (exit {:?}, stderr inesperado: {})",
+                        out.status.code(),
+                        if stderr.is_empty() { "vazio" } else { &stderr }
+                    ),
+                });
+            }
         }
     }
 
@@ -837,15 +1027,46 @@ fn harden_ntfs_mount(mountpoint: &str) -> Result<bool, String> {
         let mut rebuilt = new_lines.join("\n");
         rebuilt.push('\n');
         write_atomic_root(Path::new(FSTAB_PATH), rebuilt.as_bytes(), 0o644)?;
-        let _ = Command::new("systemctl").arg("daemon-reload").status();
-        // Try remounting cleanly; if busy, chmod 700 applies immediate protection until reboot
-        if Command::new("umount").arg(mountpoint).status().map(|s| s.success()).unwrap_or(false) {
-            let _ = Command::new("mount").arg(mountpoint).status();
-        } else {
+        run_checked(Command::new("systemctl").arg("daemon-reload"), "systemctl daemon-reload")?;
+        // Prefer atomic remount so the volume is NEVER left unmounted on error.
+        let remount_ok = Command::new("mount")
+            .args(["-o", "remount", mountpoint])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !remount_ok {
             println!(
-                "! {mountpoint} estava em uso no umount — aplicando chmod 0700 imediato (fmask/dmask=0077 entra no próximo boot)."
+                "! Remount imediato de {mountpoint} não aceito pelo driver — aplicando chmod 0700 imediato (fmask/dmask=0077 entra no próximo boot sem desmontar seu disco)."
             );
         }
+    }
+    Ok(any_changed)
+}
+
+fn revert_ntfs_fstab_entries(mountpoints: &[String]) -> Result<bool, String> {
+    if !Path::new(FSTAB_PATH).is_file() {
+        return Ok(false);
+    }
+    let raw = fs::read_to_string(FSTAB_PATH)
+        .map_err(|e| format!("Falha ao ler {FSTAB_PATH}: {e}"))?;
+    let mut any_changed = false;
+    let mut new_lines = Vec::new();
+    for line in raw.lines() {
+        let mut cur = line.to_string();
+        for mp in mountpoints {
+            let (updated, changed) = revert_ntfs_fstab_line(&cur, mp);
+            if changed {
+                any_changed = true;
+                cur = updated;
+            }
+        }
+        new_lines.push(cur);
+    }
+    if any_changed {
+        let mut rebuilt = new_lines.join("\n");
+        rebuilt.push('\n');
+        write_atomic_root(Path::new(FSTAB_PATH), rebuilt.as_bytes(), 0o644)?;
+        run_checked(Command::new("systemctl").arg("daemon-reload"), "systemctl daemon-reload")?;
     }
     Ok(any_changed)
 }
@@ -989,19 +1210,77 @@ fn detect_target_fstype(path: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase())
 }
 
-fn verify_elf_file(path: &Path) -> Result<(), String> {
-    let mut f = File::open(path)
-        .map_err(|e| format!("Não foi possível abrir AppImage '{}': {e}", path.display()))?;
-    let mut magic = [0u8; 4];
-    f.read_exact(&mut magic)
-        .map_err(|e| format!("Arquivo '{}' é pequeno demais para ser um AppImage ELF: {e}", path.display()))?;
-    if !is_valid_elf_magic(&magic) {
+fn invoking_caller_username() -> Option<String> {
+    if let Ok(uid_s) = env::var("PKEXEC_UID") {
+        if let Ok(uid) = uid_s.trim().parse::<u32>() {
+            return lookup_username_by_uid(uid);
+        }
+    }
+    if let Ok(uid_s) = env::var("SUDO_UID") {
+        if let Ok(uid) = uid_s.trim().parse::<u32>() {
+            return lookup_username_by_uid(uid);
+        }
+    }
+    None
+}
+
+fn ensure_real_dir_no_symlink(path: &Path, label: &str) -> Result<PathBuf, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("{label} '{}' inacessível: {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
         return Err(format!(
-            "'{}' não tem cabeçalho ELF válido (não é um AppImage executável).",
+            "{label} '{}' é um link simbólico — recusado por segurança.",
             path.display()
         ));
     }
-    Ok(())
+    if !meta.is_dir() {
+        return Err(format!(
+            "{label} '{}' não é um diretório real.",
+            path.display()
+        ));
+    }
+    fs::canonicalize(path)
+        .map_err(|e| format!("Falha ao canonicalizar {label} '{}': {e}", path.display()))
+}
+
+fn is_mountpoint(path: &Path) -> bool {
+    Command::new("findmnt")
+        .args(["--mountpoint", &path.to_string_lossy()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn open_and_verify_appimage(path: &Path) -> Result<File, String> {
+    let mut f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| format!("Não foi possível abrir AppImage '{}' (sem seguir symlinks): {e}", path.display()))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| format!("Falha ao ler metadados de '{}': {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("'{}' não é um arquivo regular.", path.display()));
+    }
+    let mut hdr = [0u8; 20];
+    f.read_exact(&mut hdr).map_err(|e| {
+        format!(
+            "Arquivo '{}' é pequeno demais para ser um AppImage ELF64 x86_64: {e}",
+            path.display()
+        )
+    })?;
+    if !is_valid_x86_64_elf_header(&hdr) {
+        return Err(format!(
+            "'{}' não é um executável ELF64 x86_64 válido (AppImage incompatível).",
+            path.display()
+        ));
+    }
+    f.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("Falha ao reposicionar descritor de '{}': {e}", path.display()))?;
+    Ok(f)
 }
 
 fn set_user_password(username: &str, password: &str) -> Result<(), String> {
@@ -1073,25 +1352,48 @@ fn chown_path(path: &Path, uid: u32, gid: u32) -> Result<(), String> {
     Ok(())
 }
 
+fn unique_sibling_tmp(dst: &Path) -> Result<PathBuf, String> {
+    let parent = dst.parent().ok_or("Destino sem diretório-pai")?;
+    let name = dst
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Nome de arquivo destino inválido")?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    Ok(parent.join(format!(".{name}.tmp-eac-{}-{seq}", std::process::id())))
+}
+
 fn write_atomic_root(dst: &Path, data: &[u8], mode: u32) -> Result<(), String> {
     let parent = dst.parent().ok_or("Destino sem diretório-pai")?;
     fs::create_dir_all(parent)
         .map_err(|e| format!("Falha ao criar '{}': {e}", parent.display()))?;
-    let tmp = dst.with_extension("tmp-soberano-eac");
-    {
+    if let Ok(meta) = fs::symlink_metadata(dst) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("Destino '{}' é um symlink — recusado.", dst.display()));
+        }
+    }
+    let tmp = unique_sibling_tmp(dst)?;
+    let write_res = (|| -> Result<(), String> {
         let mut f = OpenOptions::new()
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .write(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&tmp)
             .map_err(|e| format!("Falha ao criar '{}': {e}", tmp.display()))?;
         f.write_all(data)
             .map_err(|e| format!("Falha ao gravar '{}': {e}", tmp.display()))?;
         f.sync_all().ok();
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
     set_mode(&tmp, mode)?;
-    fs::rename(&tmp, dst)
-        .map_err(|e| format!("Falha ao mover '{}' para '{}': {e}", tmp.display(), dst.display()))?;
+    if let Err(e) = fs::rename(&tmp, dst) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Falha ao mover '{}' para '{}': {e}", tmp.display(), dst.display()));
+    }
     Ok(())
 }
 
@@ -1108,8 +1410,9 @@ fn write_owned_file(
     Ok(())
 }
 
-fn copy_file_atomic(
-    src: &Path,
+/// Streams directly from an already-validated open file descriptor (zero TOCTOU).
+fn copy_fd_atomic(
+    src_fd: &mut File,
     dst: &Path,
     mode: u32,
     uid: u32,
@@ -1119,19 +1422,57 @@ fn copy_file_atomic(
         fs::create_dir_all(parent)
             .map_err(|e| format!("Falha ao criar '{}': {e}", parent.display()))?;
     }
-    let tmp = dst.with_extension("tmp-soberano-eac");
-    fs::copy(src, &tmp).map_err(|e| {
-        format!(
-            "Falha ao copiar '{}' para '{}': {e}",
-            src.display(),
-            tmp.display()
-        )
-    })?;
+    if let Ok(meta) = fs::symlink_metadata(dst) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("Destino '{}' é um symlink — recusado.", dst.display()));
+        }
+    }
+    let tmp = unique_sibling_tmp(dst)?;
+    let copy_res = (|| -> Result<(), String> {
+        let mut out = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)
+            .map_err(|e| format!("Falha ao criar '{}': {e}", tmp.display()))?;
+        io::copy(src_fd, &mut out)
+            .map_err(|e| format!("Falha ao gravar '{}': {e}", tmp.display()))?;
+        out.sync_all().ok();
+        Ok(())
+    })();
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     chown_path(&tmp, uid, gid)?;
     set_mode(&tmp, mode)?;
-    fs::rename(&tmp, dst)
-        .map_err(|e| format!("Falha ao finalizar '{}': {e}", dst.display()))?;
+    if let Err(e) = fs::rename(&tmp, dst) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Falha ao finalizar '{}': {e}", dst.display()));
+    }
     Ok(())
+}
+
+fn copy_file_atomic(
+    src: &Path,
+    dst: &Path,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+) -> Result<(), String> {
+    let mut src_fd = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(src)
+        .map_err(|e| format!("Falha ao abrir origem '{}' (sem symlinks): {e}", src.display()))?;
+    let meta = src_fd
+        .metadata()
+        .map_err(|e| format!("Falha ao ler metadados de '{}': {e}", src.display()))?;
+    if !meta.is_file() {
+        return Err(format!("Origem '{}' não é um arquivo regular.", src.display()));
+    }
+    copy_fd_atomic(&mut src_fd, dst, mode, uid, gid)
 }
 
 fn run_checked(cmd: &mut Command, label: &str) -> Result<(), String> {

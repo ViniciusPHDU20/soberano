@@ -45,7 +45,7 @@ Vinte e nove crates em Rust (**31 binários nativos** — 28 core + `soberano-st
 ./tools/qa-vm.sh --static-only                    # gates estáticos (sintaxe, GLSL, SCSS, x86-64, pacman -T)
 ./tools/qa-vm.sh --distro both                    # QA completo em VM limpa Arch puro + CachyOS real
 soberano-doctor --preflight                       # pré-voo rápido antes de upgrades (disco, /boot, db.lck, keyring, kernel)
-soberano-doctor --fix --report                    # auditoria forense em ~1s (25 binários + ABI ldd + daemons + dossiê local sanitizado)
+soberano-doctor --fix --report                    # auditoria forense em ~1s (31 binários + ABI ldd + daemons + dossiê local sanitizado)
 ```
 
 O `build.sh` detecta a microarquitetura da CPU, seleciona automaticamente o linker mais rápido disponível (`mold` → `lld` → `ld`), exporta `RUSTFLAGS="-C target-cpu=native..."`, compila em `target/release/` (`lto=true`, `codegen-units=1`, `panic=abort`, `strip=true`) e copia o resultado para `scripts/<crate>` — que é o caminho que os binds e o `install.sh` usam.

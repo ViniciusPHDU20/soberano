@@ -263,6 +263,8 @@ pub struct SavedState {
     pub sandbox_home: String,
     pub created_user: bool,
     pub modified_fstab: bool,
+    #[serde(default)]
+    pub modified_fstab_mounts: Vec<String>,
     pub installed_helper_bins: Vec<String>,
     pub saved_modes: Vec<SavedPathMode>,
     pub protected_paths: Vec<String>,
@@ -391,6 +393,88 @@ pub fn is_valid_elf_magic(bytes: &[u8]) -> bool {
     bytes.len() >= 4 && bytes[0..4] == [0x7f, b'E', b'L', b'F']
 }
 
+/// Checks ELF64 x86_64 header (`\x7fELF`, EI_CLASS=2, e_machine=62 LE) to confirm
+/// architecture compatibility before installing an AppImage into the sandbox.
+pub fn is_valid_x86_64_elf_header(bytes: &[u8]) -> bool {
+    if bytes.len() < 20 || !is_valid_elf_magic(bytes) {
+        return false;
+    }
+    let ei_class = bytes[4]; // 2 = ELFCLASS64
+    let ei_data = bytes[5]; // 1 = little-endian
+    let e_machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+    ei_class == 2 && ei_data == 1 && e_machine == 62
+}
+
+/// Rejects system roots and critical system trees from DAC `chmod 0700` targets.
+pub fn validate_protected_target_path(raw: &str) -> Result<PathBuf, String> {
+    let path = validate_clean_abs_path(raw, "Caminho protegido")?;
+    let forbidden_exact = [
+        "/", "/home", "/var", "/opt", "/srv", "/tmp", "/root", "/mnt", "/media",
+    ];
+    let forbidden_prefixes = [
+        "/boot", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/proc", "/sys", "/dev", "/run",
+    ];
+    let norm = path.to_string_lossy();
+    let trimmed = norm.trim_end_matches('/');
+    let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
+    if forbidden_exact.contains(&trimmed) {
+        return Err(format!("Não é seguro travar permissão do diretório sistêmico '{raw}'."));
+    }
+    for prefix in forbidden_prefixes {
+        if trimmed == prefix || trimmed.starts_with(&format!("{prefix}/")) {
+            return Err(format!("Não é seguro travar permissão dentro de '{prefix}': '{raw}'."));
+        }
+    }
+    Ok(path)
+}
+
+/// Pure confinement guard for `rollback --purge-data`: requires the target directory to be
+/// strictly `<sandbox_parent>/<sandbox_user>` and rejects system roots, `/home/*`, and admin HOME.
+pub fn validate_purge_target(
+    sandbox_home: &Path,
+    sandbox_parent: &Path,
+    sandbox_user: &str,
+    admin_home: Option<&str>,
+) -> Result<(), String> {
+    let home_str = sandbox_home.to_string_lossy();
+    let parent_str = sandbox_parent.to_string_lossy();
+    let clean_home = validate_clean_abs_path(&home_str, "HOME da sandbox")?;
+    let clean_parent = validate_clean_abs_path(&parent_str, "Diretório-pai da sandbox")?;
+
+    if sandbox_user.is_empty() || sandbox_user == "root" || sandbox_user.contains('/') {
+        return Err("Usuário de sandbox inválido para purge.".to_string());
+    }
+    let expected = clean_parent.join(sandbox_user);
+    if clean_home != expected {
+        return Err(format!(
+            "Recusando purge: '{}' não corresponde exatamente ao diretório gerenciado '{}'.",
+            clean_home.display(),
+            expected.display()
+        ));
+    }
+    let trimmed = home_str.trim_end_matches('/');
+    let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
+    let forbidden_prefixes = [
+        "/home", "/etc", "/usr", "/boot", "/bin", "/sbin", "/lib", "/lib64", "/proc", "/sys",
+        "/dev", "/run", "/root", "/tmp",
+    ];
+    if trimmed == "/" || trimmed == "/var" || trimmed == "/var/lib" {
+        return Err(format!("Recusando purge em diretório sistêmico '{}'.", home_str));
+    }
+    for prefix in forbidden_prefixes {
+        if trimmed == prefix || trimmed.starts_with(&format!("{prefix}/")) {
+            return Err(format!("Recusando purge dentro de '{prefix}': '{}'.", home_str));
+        }
+    }
+    if let Some(ah) = admin_home {
+        let ah_path = Path::new(ah);
+        if clean_home == ah_path || clean_home.starts_with(ah_path) || ah_path.starts_with(&clean_home) {
+            return Err("Recusando purge que intercepta o HOME do administrador.".to_string());
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_config(cfg: &SandboxConfig) -> Result<(), String> {
     if cfg.admin_user.is_empty() || cfg.admin_user == "root" {
         return Err("Usuário administrador inválido.".to_string());
@@ -412,10 +496,7 @@ pub fn validate_config(cfg: &SandboxConfig) -> Result<(), String> {
         validate_clean_abs_path(&cfg.appimage_source, "Caminho do AppImage")?;
     }
     for target in &cfg.protected_targets {
-        let p = validate_clean_abs_path(&target.path, "Caminho protegido")?;
-        if p == Path::new("/") || p == Path::new("/boot") || p == Path::new("/usr") {
-            return Err(format!("Não é seguro travar permissão de '{}'.", target.path));
-        }
+        validate_protected_target_path(&target.path)?;
     }
     Ok(())
 }
@@ -471,6 +552,51 @@ pub fn harden_ntfs_fstab_line(line: &str, mountpoint: &str) -> (String, bool) {
         fields[1].to_string(),
         fields[2].to_string(),
         opts.join(","),
+    ];
+    for extra in &fields[4..] {
+        rebuilt.push((*extra).to_string());
+    }
+    (rebuilt.join(" "), true)
+}
+
+/// Surgically removes ONLY the `fmask=0077` / `dmask=0077` options added by Soberano on a
+/// specific NTFS mountpoint line, preserving all other lines, comments and subsequent edits.
+pub fn revert_ntfs_fstab_line(line: &str, mountpoint: &str) -> (String, bool) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return (line.to_string(), false);
+    }
+    let fields: Vec<&str> = trimmed.split_whitespace().collect();
+    if fields.len() < 4 || fields[1] != mountpoint {
+        return (line.to_string(), false);
+    }
+    let fstype = fields[2].to_ascii_lowercase();
+    if fstype != "ntfs3" && fstype != "ntfs" && fstype != "ntfs-3g" {
+        return (line.to_string(), false);
+    }
+    let orig_opts: Vec<&str> = fields[3].split(',').collect();
+    let mut new_opts: Vec<&str> = Vec::with_capacity(orig_opts.len());
+    let mut changed = false;
+    for opt in orig_opts {
+        if opt == "fmask=0077" || opt == "dmask=0077" {
+            changed = true;
+            continue;
+        }
+        new_opts.push(opt);
+    }
+    if !changed {
+        return (line.to_string(), false);
+    }
+    let opts_joined = if new_opts.is_empty() {
+        "defaults".to_string()
+    } else {
+        new_opts.join(",")
+    };
+    let mut rebuilt = vec![
+        fields[0].to_string(),
+        fields[1].to_string(),
+        fields[2].to_string(),
+        opts_joined,
     ];
     for extra in &fields[4..] {
         rebuilt.push((*extra).to_string());
@@ -543,5 +669,72 @@ mod tests {
             ResolvedDialect::LegacyConf
         );
         assert_eq!(HyprlandDialect::Auto.resolve(None), ResolvedDialect::LegacyConf);
+    }
+
+    #[test]
+    fn protected_targets_reject_system_paths_and_home_root() {
+        for bad in [
+            "/", "/etc", "/etc/fstab", "/usr", "/usr/bin", "/var", "/boot", "/home", "/root",
+            "/dev", "/proc", "/sys", "/run",
+        ] {
+            assert!(
+                validate_protected_target_path(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+        assert!(validate_protected_target_path("/mnt/games").is_ok());
+        assert!(validate_protected_target_path("/mnt/ssd/SteamLibrary").is_ok());
+    }
+
+    #[test]
+    fn purge_target_rejects_system_dirs_other_homes_and_mismatch() {
+        assert!(validate_purge_target(Path::new("/"), Path::new("/"), "fortnite", Some("/home/admin")).is_err());
+        assert!(validate_purge_target(Path::new("/etc"), Path::new("/"), "etc", Some("/home/admin")).is_err());
+        assert!(validate_purge_target(Path::new("/var"), Path::new("/"), "var", Some("/home/admin")).is_err());
+        assert!(validate_purge_target(Path::new("/home/other"), Path::new("/home"), "other", Some("/home/admin")).is_err());
+        assert!(validate_purge_target(Path::new("/mnt/ssd/other"), Path::new("/mnt/ssd"), "fortnite", Some("/home/admin")).is_err());
+        assert!(validate_purge_target(Path::new("/mnt/ssd/fortnite"), Path::new("/mnt/ssd"), "fortnite", Some("/home/admin")).is_ok());
+        assert!(validate_purge_target(Path::new("/var/lib/soberano-eac/fortnite"), Path::new("/var/lib/soberano-eac"), "fortnite", Some("/home/admin")).is_ok());
+    }
+
+    #[test]
+    fn revert_ntfs_fstab_preserves_external_lines_and_comments() {
+        let original = "\
+# Comentario do usuario
+UUID=AAA / ext4 defaults 0 1
+UUID=79C3 /mnt/games ntfs3 defaults,uid=1000,gid=1000,nofail 0 0
+UUID=NEWDISK /mnt/extra ext4 defaults 0 2";
+        let hardened: Vec<String> = original
+            .lines()
+            .map(|l| harden_ntfs_fstab_line(l, "/mnt/games").0)
+            .collect();
+        assert!(hardened[2].contains("fmask=0077"));
+        assert!(hardened[2].contains("dmask=0077"));
+
+        let reverted: Vec<String> = hardened
+            .iter()
+            .map(|l| revert_ntfs_fstab_line(l, "/mnt/games").0)
+            .collect();
+        assert_eq!(reverted[0], "# Comentario do usuario");
+        assert_eq!(reverted[1], "UUID=AAA / ext4 defaults 0 1");
+        assert!(!reverted[2].contains("fmask=0077"));
+        assert!(!reverted[2].contains("dmask=0077"));
+        assert!(reverted[2].contains("uid=1000,gid=1000,nofail"));
+        assert_eq!(reverted[3], "UUID=NEWDISK /mnt/extra ext4 defaults 0 2");
+    }
+
+    #[test]
+    fn x86_64_elf_header_check_rejects_wrong_arch_and_scripts() {
+        let mut valid = [0u8; 20];
+        valid[0..4].copy_from_slice(b"\x7fELF");
+        valid[4] = 2; // 64-bit
+        valid[5] = 1; // LE
+        valid[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+        assert!(is_valid_x86_64_elf_header(&valid));
+
+        let mut arm64 = valid;
+        arm64[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+        assert!(!is_valid_x86_64_elf_header(&arm64));
+        assert!(!is_valid_x86_64_elf_header(b"\x7fELF\x01\x01"));
     }
 }

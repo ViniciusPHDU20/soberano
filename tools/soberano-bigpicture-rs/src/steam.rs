@@ -219,28 +219,40 @@ pub fn open_soberano_steam_client(app_id: Option<u32>) -> Result<(), String> {
     Err("soberano-steam-rs não está instalado.".into())
 }
 
+const VERIFY_TERMINAL_SCRIPT: &str =
+    r#""$1" --verify "$2"; echo; read -rp 'Pressione Enter para fechar...'"#;
+
+/// Builds terminal argv passing the executable path and app_id strictly as positional
+/// parameters (`$1`, `$2`), eliminating any shell interpolation risk (spaces, `'`, `$`, `;`).
+pub(crate) fn build_verify_terminal_args(term: &str, bin: &Path, app_id: u32) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    match term {
+        "kitty" | "foot" => {}
+        "wezterm" => {
+            args.push("start".into());
+            args.push("--".into());
+        }
+        _ => {
+            args.push("-e".into());
+        }
+    }
+    args.push("bash".into());
+    args.push("-c".into());
+    args.push(VERIFY_TERMINAL_SCRIPT.into());
+    args.push("_".into());
+    args.push(bin.as_os_str().to_os_string());
+    args.push(app_id.to_string().into());
+    args
+}
+
 pub fn verify_steam_game_in_terminal(app_id: u32) -> Result<(), String> {
     let Some(bin) = resolve_soberano_steam_bin() else {
         return Err("Verificação SHA-1 local requer soberano-steam-rs.".into());
     };
-    let script = format!(
-        "'{}' --verify {app_id}; echo; read -rp 'Pressione Enter para fechar...'",
-        bin.display()
-    );
     for term in ["kitty", "alacritty", "foot", "ghostty", "wezterm"] {
         if command_exists(term) {
             let mut c = Command::new(term);
-            match term {
-                "kitty" | "foot" => {
-                    c.args(["bash", "-c", &script]);
-                }
-                "wezterm" => {
-                    c.args(["start", "--", "bash", "-c", &script]);
-                }
-                _ => {
-                    c.args(["-e", "bash", "-c", &script]);
-                }
-            }
+            c.args(build_verify_terminal_args(term, &bin, app_id));
             c.stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -780,5 +792,28 @@ mod tests {
         assert_eq!(format_playtime(0), "Nunca jogado");
         assert_eq!(format_playtime(45), "45 min");
         assert_eq!(format_playtime(150), "2.5 h");
+    }
+
+    #[test]
+    fn verify_terminal_args_never_interpolate_untrusted_paths() {
+        let hostile = Path::new("/home/o'connor/$USER;rm -rf/café/soberano-steam-rs");
+        let kitty = build_verify_terminal_args("kitty", hostile, 2183900);
+        // Script is constant and contains zero path interpolation; path sits strictly in $1
+        assert_eq!(kitty[0], "bash");
+        assert_eq!(kitty[1], "-c");
+        assert_eq!(kitty[2], VERIFY_TERMINAL_SCRIPT);
+        assert_eq!(kitty[3], "_");
+        assert_eq!(kitty[4], hostile.as_os_str());
+        assert_eq!(kitty[5], "2183900");
+
+        let wez = build_verify_terminal_args("wezterm", hostile, 730);
+        assert_eq!(wez[0], "start");
+        assert_eq!(wez[1], "--");
+        assert_eq!(wez[6], hostile.as_os_str());
+        assert_eq!(wez[7], "730");
+
+        let alac = build_verify_terminal_args("alacritty", hostile, 570);
+        assert_eq!(alac[0], "-e");
+        assert_eq!(alac[5], hostile.as_os_str());
     }
 }

@@ -221,6 +221,7 @@ pub struct ConsoleRestoreState {
 pub struct HeavyAppInfo {
     pub name: String,
     pub rss_mib: u32,
+    pub pids: Vec<u32>,
 }
 
 pub struct ConsoleModeGuard {
@@ -419,33 +420,88 @@ pub fn list_heavy_background_apps() -> Vec<HeavyAppInfo> {
     else {
         return Vec::new();
     };
-    let mut found: Vec<HeavyAppInfo> = Vec::new();
-    let mut seen_names = std::collections::HashSet::new();
+    let mut grouped: Vec<HeavyAppInfo> = Vec::new();
+    let mut index_by_comm: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() < 3 {
             continue;
         }
-        let Ok(_pid) = parts[0].parse::<u32>() else { continue };
+        let Ok(pid) = parts[0].parse::<u32>() else { continue };
         let Ok(rss_kb) = parts[1].parse::<u32>() else { continue };
         let comm = parts[2].to_ascii_lowercase();
-        if candidates.iter().any(|c| comm.starts_with(c)) && seen_names.insert(comm.clone()) {
-            found.push(HeavyAppInfo {
+        if !candidates.iter().any(|c| comm.starts_with(c)) {
+            continue;
+        }
+        if let Some(&idx) = index_by_comm.get(&comm) {
+            grouped[idx].rss_mib = grouped[idx].rss_mib.saturating_add(rss_kb / 1024);
+            grouped[idx].pids.push(pid);
+        } else {
+            index_by_comm.insert(comm, grouped.len());
+            grouped.push(HeavyAppInfo {
                 name: parts[2].to_string(),
                 rss_mib: rss_kb / 1024,
+                pids: vec![pid],
             });
         }
     }
-    found
+    grouped.sort_by(|a, b| b.rss_mib.cmp(&a.rss_mib));
+    grouped
 }
 
-pub fn terminate_background_app(name: &str) {
-    let _ = Command::new("pkill")
-        .args(["-TERM", "-f", name])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+fn read_proc_uid(pid: u32) -> Option<u32> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            return rest.split_whitespace().next()?.parse::<u32>().ok();
+        }
+    }
+    None
+}
+
+fn read_proc_comm(pid: u32) -> Option<String> {
+    fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+pub(crate) fn pid_matches_expected_app(
+    proc_uid: Option<u32>,
+    proc_comm: Option<&str>,
+    expected_uid: u32,
+    expected_name: &str,
+) -> bool {
+    if proc_uid != Some(expected_uid) {
+        return false;
+    }
+    match proc_comm {
+        Some(comm) => comm.eq_ignore_ascii_case(expected_name),
+        None => false,
+    }
+}
+
+/// Terminates only the validated PIDs discovered for a background app, re-checking
+/// `/proc/<pid>/status` UID and `/proc/<pid>/comm` right before `kill(pid, SIGTERM)`
+/// instead of using broad `pkill -f` pattern matching.
+pub fn terminate_background_app(app: &HeavyAppInfo) -> usize {
+    let my_uid = unsafe { libc::geteuid() };
+    let my_pid = std::process::id();
+    let mut signaled = 0usize;
+    for &pid in &app.pids {
+        if pid <= 1 || pid == my_pid {
+            continue;
+        }
+        let comm = read_proc_comm(pid);
+        if !pid_matches_expected_app(read_proc_uid(pid), comm.as_deref(), my_uid, &app.name) {
+            continue;
+        }
+        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        if rc == 0 {
+            signaled += 1;
+        }
+    }
+    signaled
 }
 
 fn is_user_unit_active(unit: &str) -> bool {
@@ -551,5 +607,14 @@ mod tests {
             assert!(!s.summary().is_empty());
             assert!(!s.button_label().is_empty());
         }
+    }
+
+    #[test]
+    fn pid_validation_blocks_wrong_uid_or_recycled_comm() {
+        assert!(pid_matches_expected_app(Some(1000), Some("obs"), 1000, "obs"));
+        assert!(pid_matches_expected_app(Some(1000), Some("OBS"), 1000, "obs"));
+        assert!(!pid_matches_expected_app(Some(0), Some("obs"), 1000, "obs"));
+        assert!(!pid_matches_expected_app(Some(1000), Some("nvim"), 1000, "obs"));
+        assert!(!pid_matches_expected_app(None, Some("obs"), 1000, "obs"));
     }
 }

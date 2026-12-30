@@ -105,16 +105,98 @@ pub enum GamepadEvent {
     StatusChanged(Option<ControllerInfo>),
 }
 
-struct OpenDevice {
-    file: File,
-    name: String,
-    abs_x: InputAbsInfo,
-    abs_y: InputAbsInfo,
+#[derive(Default)]
+struct DirTracker {
+    dpad_up: bool,
+    dpad_down: bool,
+    dpad_left: bool,
+    dpad_right: bool,
     stick_dir_x: i8,
     stick_dir_y: i8,
     hat_x: i8,
     hat_y: i8,
     repeat_dir: Option<(PadAction, Instant, bool)>,
+}
+
+impl DirTracker {
+    fn set_dpad_key(&mut self, code: u16, pressed: bool) -> Option<PadAction> {
+        let act = match code {
+            BTN_DPAD_UP => {
+                self.dpad_up = pressed;
+                PadAction::Up
+            }
+            BTN_DPAD_DOWN => {
+                self.dpad_down = pressed;
+                PadAction::Down
+            }
+            BTN_DPAD_LEFT => {
+                self.dpad_left = pressed;
+                PadAction::Left
+            }
+            BTN_DPAD_RIGHT => {
+                self.dpad_right = pressed;
+                PadAction::Right
+            }
+            _ => return None,
+        };
+        if pressed {
+            self.repeat_dir = Some((act, Instant::now(), false));
+            Some(act)
+        } else {
+            self.reconcile_repeat_after_release(act);
+            None
+        }
+    }
+
+    fn fallback_active_dir(&self) -> Option<PadAction> {
+        if self.dpad_up {
+            Some(PadAction::Up)
+        } else if self.dpad_down {
+            Some(PadAction::Down)
+        } else if self.dpad_left {
+            Some(PadAction::Left)
+        } else if self.dpad_right {
+            Some(PadAction::Right)
+        } else if self.hat_y < 0 {
+            Some(PadAction::Up)
+        } else if self.hat_y > 0 {
+            Some(PadAction::Down)
+        } else if self.hat_x < 0 {
+            Some(PadAction::Left)
+        } else if self.hat_x > 0 {
+            Some(PadAction::Right)
+        } else if self.stick_dir_y < 0 {
+            Some(PadAction::Up)
+        } else if self.stick_dir_y > 0 {
+            Some(PadAction::Down)
+        } else if self.stick_dir_x < 0 {
+            Some(PadAction::Left)
+        } else if self.stick_dir_x > 0 {
+            Some(PadAction::Right)
+        } else {
+            None
+        }
+    }
+
+    fn reconcile_repeat_after_release(&mut self, released: PadAction) {
+        let should_switch = match self.repeat_dir {
+            Some((cur, _, _)) => cur == released,
+            None => false,
+        };
+        if should_switch {
+            self.repeat_dir = self
+                .fallback_active_dir()
+                .map(|next| (next, Instant::now(), false));
+        }
+    }
+}
+
+struct OpenDevice {
+    file: File,
+    name: String,
+    abs_x: InputAbsInfo,
+    abs_y: InputAbsInfo,
+    dirs: DirTracker,
 }
 
 pub struct GamepadHandle {
@@ -178,7 +260,7 @@ pub fn spawn_gamepad_listener(tx: mpsc::Sender<GamepadEvent>) -> GamepadHandle {
                 }
 
                 // Smooth stick / D-pad hold auto-repeat
-                if let Some((act, since, started)) = dev.repeat_dir {
+                if let Some((act, since, started)) = dev.dirs.repeat_dir {
                     let threshold = if started {
                         Duration::from_millis(115)
                     } else {
@@ -186,7 +268,7 @@ pub fn spawn_gamepad_listener(tx: mpsc::Sender<GamepadEvent>) -> GamepadHandle {
                     };
                     if since.elapsed() >= threshold {
                         let _ = tx.send(GamepadEvent::Action(act));
-                        dev.repeat_dir = Some((act, Instant::now(), true));
+                        dev.dirs.repeat_dir = Some((act, Instant::now(), true));
                     }
                 }
             }
@@ -270,11 +352,7 @@ fn try_open_gamepad(path: &PathBuf) -> Option<OpenDevice> {
         name,
         abs_x,
         abs_y,
-        stick_dir_x: 0,
-        stick_dir_y: 0,
-        hat_x: 0,
-        hat_y: 0,
-        repeat_dir: None,
+        dirs: DirTracker::default(),
     })
 }
 
@@ -306,7 +384,18 @@ pub fn normalize_axis(value: i32, min: i32, max: i32, deadzone: f32) -> i8 {
 fn handle_event(dev: &mut OpenDevice, ev: RawInputEvent, tx: &mpsc::Sender<GamepadEvent>) {
     match ev.ev_type {
         EV_KEY => {
-            if ev.value == 1 {
+            if matches!(
+                ev.code,
+                BTN_DPAD_UP | BTN_DPAD_DOWN | BTN_DPAD_LEFT | BTN_DPAD_RIGHT
+            ) {
+                if ev.value == 1 {
+                    if let Some(a) = dev.dirs.set_dpad_key(ev.code, true) {
+                        let _ = tx.send(GamepadEvent::Action(a));
+                    }
+                } else if ev.value == 0 {
+                    dev.dirs.set_dpad_key(ev.code, false);
+                }
+            } else if ev.value == 1 {
                 let act = match ev.code {
                     BTN_SOUTH => Some(PadAction::Confirm),
                     BTN_EAST => Some(PadAction::Back),
@@ -316,57 +405,44 @@ fn handle_event(dev: &mut OpenDevice, ev: RawInputEvent, tx: &mpsc::Sender<Gamep
                     BTN_TR => Some(PadAction::NextTab),
                     BTN_MODE | BTN_SELECT => Some(PadAction::QuickAccess),
                     BTN_START => Some(PadAction::Appearance),
-                    BTN_DPAD_UP => Some(PadAction::Up),
-                    BTN_DPAD_DOWN => Some(PadAction::Down),
-                    BTN_DPAD_LEFT => Some(PadAction::Left),
-                    BTN_DPAD_RIGHT => Some(PadAction::Right),
                     _ => None,
                 };
                 if let Some(a) = act {
                     let _ = tx.send(GamepadEvent::Action(a));
-                    if matches!(
-                        a,
-                        PadAction::Up | PadAction::Down | PadAction::Left | PadAction::Right
-                    ) {
-                        dev.repeat_dir = Some((a, Instant::now(), false));
-                    }
                 }
-            } else if ev.value == 0
-                && matches!(
-                    ev.code,
-                    BTN_DPAD_UP | BTN_DPAD_DOWN | BTN_DPAD_LEFT | BTN_DPAD_RIGHT
-                )
-            {
-                dev.repeat_dir = None;
             }
         }
         EV_ABS => match ev.code {
             ABS_HAT0X => {
                 let dir = ev.value.signum() as i8;
-                if dir != dev.hat_x {
-                    dev.hat_x = dir;
-                    emit_dir(dev, dir, PadAction::Left, PadAction::Right, tx);
+                if dir != dev.dirs.hat_x {
+                    let prev = dev.dirs.hat_x;
+                    dev.dirs.hat_x = dir;
+                    emit_dir(&mut dev.dirs, prev, dir, PadAction::Left, PadAction::Right, tx);
                 }
             }
             ABS_HAT0Y => {
                 let dir = ev.value.signum() as i8;
-                if dir != dev.hat_y {
-                    dev.hat_y = dir;
-                    emit_dir(dev, dir, PadAction::Up, PadAction::Down, tx);
+                if dir != dev.dirs.hat_y {
+                    let prev = dev.dirs.hat_y;
+                    dev.dirs.hat_y = dir;
+                    emit_dir(&mut dev.dirs, prev, dir, PadAction::Up, PadAction::Down, tx);
                 }
             }
             ABS_X => {
                 let dir = normalize_axis(ev.value, dev.abs_x.minimum, dev.abs_x.maximum, 0.34);
-                if dir != dev.stick_dir_x {
-                    dev.stick_dir_x = dir;
-                    emit_dir(dev, dir, PadAction::Left, PadAction::Right, tx);
+                if dir != dev.dirs.stick_dir_x {
+                    let prev = dev.dirs.stick_dir_x;
+                    dev.dirs.stick_dir_x = dir;
+                    emit_dir(&mut dev.dirs, prev, dir, PadAction::Left, PadAction::Right, tx);
                 }
             }
             ABS_Y => {
                 let dir = normalize_axis(ev.value, dev.abs_y.minimum, dev.abs_y.maximum, 0.34);
-                if dir != dev.stick_dir_y {
-                    dev.stick_dir_y = dir;
-                    emit_dir(dev, dir, PadAction::Up, PadAction::Down, tx);
+                if dir != dev.dirs.stick_dir_y {
+                    let prev = dev.dirs.stick_dir_y;
+                    dev.dirs.stick_dir_y = dir;
+                    emit_dir(&mut dev.dirs, prev, dir, PadAction::Up, PadAction::Down, tx);
                 }
             }
             _ => {}
@@ -376,7 +452,8 @@ fn handle_event(dev: &mut OpenDevice, ev: RawInputEvent, tx: &mpsc::Sender<Gamep
 }
 
 fn emit_dir(
-    dev: &mut OpenDevice,
+    dirs: &mut DirTracker,
+    prev: i8,
     dir: i8,
     neg: PadAction,
     pos: PadAction,
@@ -384,12 +461,13 @@ fn emit_dir(
 ) {
     if dir < 0 {
         let _ = tx.send(GamepadEvent::Action(neg));
-        dev.repeat_dir = Some((neg, Instant::now(), false));
+        dirs.repeat_dir = Some((neg, Instant::now(), false));
     } else if dir > 0 {
         let _ = tx.send(GamepadEvent::Action(pos));
-        dev.repeat_dir = Some((pos, Instant::now(), false));
-    } else if dev.stick_dir_x == 0 && dev.stick_dir_y == 0 && dev.hat_x == 0 && dev.hat_y == 0 {
-        dev.repeat_dir = None;
+        dirs.repeat_dir = Some((pos, Instant::now(), false));
+    } else if prev != 0 {
+        let released = if prev < 0 { neg } else { pos };
+        dirs.reconcile_repeat_after_release(released);
     }
 }
 
@@ -437,5 +515,24 @@ mod tests {
         bits[(BTN_SOUTH as usize) / 8] |= 1 << ((BTN_SOUTH as usize) % 8);
         assert!(bit_is_set(&bits, BTN_SOUTH as usize));
         assert!(!bit_is_set(&bits, BTN_EAST as usize));
+    }
+
+    #[test]
+    fn dpad_release_preserves_other_held_direction() {
+        let mut dirs = DirTracker::default();
+        assert_eq!(dirs.set_dpad_key(BTN_DPAD_RIGHT, true), Some(PadAction::Right));
+        assert_eq!(dirs.repeat_dir.map(|r| r.0), Some(PadAction::Right));
+
+        // Press Down while Right is still held
+        assert_eq!(dirs.set_dpad_key(BTN_DPAD_DOWN, true), Some(PadAction::Down));
+        assert_eq!(dirs.repeat_dir.map(|r| r.0), Some(PadAction::Down));
+
+        // Release Down -> repeat MUST fall back to Right instead of cancelling
+        assert_eq!(dirs.set_dpad_key(BTN_DPAD_DOWN, false), None);
+        assert_eq!(dirs.repeat_dir.map(|r| r.0), Some(PadAction::Right));
+
+        // Release Right -> now nothing is held
+        assert_eq!(dirs.set_dpad_key(BTN_DPAD_RIGHT, false), None);
+        assert_eq!(dirs.repeat_dir, None);
     }
 }

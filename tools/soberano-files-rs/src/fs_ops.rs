@@ -122,7 +122,11 @@ pub fn rename_entry(src: &Path, raw_new_name: &str) -> Result<PathBuf, String> {
 }
 
 pub fn set_executable(path: &Path, executable: bool) -> Result<(), String> {
-    let meta = fs::metadata(path).map_err(|e| format!("Falha ao ler permissões: {e}"))?;
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Falha ao ler permissões: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("Não é permitido alterar permissões diretamente em um link simbólico.".into());
+    }
     let mut mode = meta.permissions().mode();
     if executable {
         mode |= 0o111;
@@ -134,6 +138,11 @@ pub fn set_executable(path: &Path, executable: bool) -> Result<(), String> {
 }
 
 pub fn set_mode(path: &Path, new_mode: u32) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Falha ao ler permissões: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("Não é permitido alterar permissões diretamente em um link simbólico.".into());
+    }
     let masked = new_mode & 0o7777;
     fs::set_permissions(path, fs::Permissions::from_mode(masked))
         .map_err(|e| format!("Falha ao aplicar permissões ({:04o}): {e}", masked))
@@ -364,25 +373,35 @@ fn copy_file_streaming(
     let mut writer = File::create(dst)?;
     let mut buf = vec![0u8; 256 * 1024];
 
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            drop(writer);
-            let _ = fs::remove_file(dst);
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "Operação cancelada"));
+    let copy_res = (|| -> io::Result<()> {
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Operação cancelada",
+                ));
+            }
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n])?;
+            *done_bytes = done_bytes.saturating_add(n as u64);
+            on_progress(OpProgress {
+                done_bytes: *done_bytes,
+                total_bytes,
+                done_items,
+                total_items,
+                current_item: name.clone(),
+            });
         }
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        writer.write_all(&buf[..n])?;
-        *done_bytes = done_bytes.saturating_add(n as u64);
-        on_progress(OpProgress {
-            done_bytes: *done_bytes,
-            total_bytes,
-            done_items,
-            total_items,
-            current_item: name.clone(),
-        });
+        writer.flush()?;
+        Ok(())
+    })();
+    drop(writer);
+    if let Err(err) = copy_res {
+        let _ = fs::remove_file(dst);
+        return Err(err);
     }
     let _ = fs::set_permissions(dst, meta.permissions());
     Ok(())
@@ -1001,6 +1020,34 @@ mod tests {
             assert_eq!(md5.len(), 32);
         }
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn chmod_refuses_symlinks_without_modifying_target() {
+        let base = std::env::temp_dir().join(format!(
+            "soberano-files-symchmod-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let target = base.join("real.txt");
+        fs::write(&target, "dados").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let link = base.join("link.txt");
+        symlink(&target, &link).unwrap();
+        assert!(set_mode(&link, 0o777).is_err());
+        assert!(set_executable(&link, true).is_err());
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "target permissions must remain untouched"
+        );
+
+        let broken = base.join("broken.txt");
+        symlink(base.join("nonexistent"), &broken).unwrap();
+        assert!(set_mode(&broken, 0o644).is_err());
         let _ = fs::remove_dir_all(&base);
     }
 }

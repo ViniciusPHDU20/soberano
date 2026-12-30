@@ -275,9 +275,20 @@ pub fn compress_advanced(
     {
         archive_name.push_str(&suffix);
     }
-    let dest = base.join(&archive_name);
-    let sources = source_args(sources, &base);
+    let raw_dest = base.join(&archive_name);
     let split = opts.split_mb.filter(|mb| *mb > 0);
+    let dest = {
+        let collides = fs::symlink_metadata(&raw_dest).is_ok()
+            || (split.is_some()
+                && fs::symlink_metadata(PathBuf::from(format!("{}.001", raw_dest.display())))
+                    .is_ok());
+        if collides {
+            unique_dest_path(&base, &archive_name)
+        } else {
+            raw_dest
+        }
+    };
+    let sources = source_args(sources, &base);
     let password = opts.password.as_deref().filter(|pw| !pw.is_empty());
 
     if let Some(pw) = password {
@@ -1014,8 +1025,19 @@ fn restore_one_trash_item(file_path: &Path, info_dir: &Path) -> Result<(), Strin
     match fs::rename(file_path, &dest) {
         Ok(()) => {}
         Err(err) if err.raw_os_error() == Some(libc::EXDEV) => {
-            copy_entry_no_follow(file_path, &dest)
-                .map_err(|e| format!("Falha ao copiar item restaurado: {e}"))?;
+            if let Err(copy_err) = copy_entry_no_follow(file_path, &dest) {
+                let cleanup_note = if fs::symlink_metadata(&dest).is_ok() {
+                    match delete_permanent(&[dest.clone()]) {
+                        Ok(_) => String::new(),
+                        Err(ce) => format!(" (aviso ao limpar destino parcial: {ce})"),
+                    }
+                } else {
+                    String::new()
+                };
+                return Err(format!(
+                    "Falha ao copiar item restaurado (origem preservada na lixeira): {copy_err}{cleanup_note}"
+                ));
+            }
             delete_permanent(&[file_path.to_path_buf()])
                 .map_err(|e| format!("Falha ao remover item da lixeira: {e}"))?;
         }
@@ -1646,6 +1668,38 @@ mod tests {
             }
         }
 
+        cleanup(&base);
+    }
+
+    #[test]
+    fn compress_advanced_never_overwrites_existing_archive() {
+        if !command_exists("bsdtar") {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!(
+            "soberano-arc-noclobber-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let src = base.join("doc.txt");
+        fs::write(&src, "novo-conteudo").unwrap();
+        let existing = base.join("pacote.tar.zst");
+        fs::write(&existing, b"ARQUIVO_ANTERIOR_INTACTO").unwrap();
+
+        let opts = CompressOptions {
+            archive_name: "pacote".to_string(),
+            format: ArchiveFormat::TarZst,
+            level: CompressionLevel::Maximum,
+            password: None,
+            encrypt_headers: false,
+            split_mb: None,
+        };
+        let created = compress_advanced(&[src], &base, &opts).unwrap();
+        assert_eq!(created.len(), 1);
+        assert_ne!(created[0], existing, "compactação não pode sobrescrever arquivo existente");
+        assert_eq!(fs::read(&existing).unwrap(), b"ARQUIVO_ANTERIOR_INTACTO");
+        assert!(created[0].is_file());
         cleanup(&base);
     }
 }

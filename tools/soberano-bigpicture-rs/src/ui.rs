@@ -2629,17 +2629,27 @@ fn refresh_heavy_apps_ui(st: &Rc<AppState>) {
 
     for app in apps.into_iter().take(4) {
         let row = GtkBox::new(Orientation::Horizontal, 8);
-        let l = Label::new(Some(&format!("{} ({} MiB)", app.name, app.rss_mib)));
+        let l = Label::new(Some(&format!(
+            "{} ({} MiB · {} proc)",
+            app.name,
+            app.rss_mib,
+            app.pids.len()
+        )));
         l.add_css_class("bp-metric-val");
         l.set_halign(Align::Start);
         l.set_hexpand(true);
         let btn = Button::with_label("Fechar");
         btn.add_css_class("bp-danger-row");
         let st_c = Rc::clone(st);
-        let name = app.name.clone();
+        let app_c = app.clone();
         btn.connect_clicked(move |_| {
-            terminate_background_app(&name);
-            show_toast(&st_c, &format!("{name} encerrado para liberar RAM."));
+            let count = terminate_background_app(&app_c);
+            let msg = if count > 0 {
+                format!("{} encerrado ({count} PID validado).", app_c.name)
+            } else {
+                format!("{} já não estava ativo.", app_c.name)
+            };
+            show_toast(&st_c, &msg);
             let st_r = Rc::clone(&st_c);
             glib::timeout_add_local_once(Duration::from_millis(500), move || {
                 refresh_heavy_apps_ui(&st_r);

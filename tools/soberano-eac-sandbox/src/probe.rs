@@ -501,11 +501,11 @@ fn build_eac_preflight(
             CheckStatus::Fail
         },
         detail: if tpm_major == "2" && pcr_sha256 {
-            "TPM 2.0 presente com banco PCR SHA-256 ativo.".into()
+            "Sinal local (sysfs): TPM 2.0 e banco PCR SHA-256 detectados (attestation final depende do kernel EAC).".into()
         } else if tpm_major == "2" {
-            "TPM 2.0 presente, mas banco PCR SHA-256 não detectado.".into()
+            "Sinal local (sysfs): TPM 2.0 presente, mas banco PCR SHA-256 não detectado.".into()
         } else {
-            "TPM 2.0 ausente — ative fTPM (AMD) ou PTT (Intel) na BIOS.".into()
+            "TPM 2.0 ausente no sysfs — ative fTPM (AMD) ou PTT (Intel) na BIOS.".into()
         },
     });
 
@@ -524,17 +524,19 @@ fn build_eac_preflight(
     checks.push(PreflightCheck {
         id: "iommu".into(),
         title: "IOMMU (VT-d / AMD-Vi)".into(),
-        status: if has_iommu_groups || has_acpi_iommu {
+        status: if has_iommu_groups {
             CheckStatus::Pass
+        } else if has_acpi_iommu {
+            CheckStatus::Warn
         } else {
             CheckStatus::Fail
         },
         detail: if has_iommu_groups {
-            "IOMMU ativo no kernel (grupos DMA presentes).".into()
+            "Sinal local: grupos DMA em /sys/kernel/iommu_groups ativos (validação completa via eac-status).".into()
         } else if has_acpi_iommu {
-            "Tabela ACPI DMAR/IVRS presente (ativado no boot do kernel EAC).".into()
+            "Heurística ACPI: tabela DMAR/IVRS presente, mas IOMMU ainda inativo neste boot (ativa no kernel EAC).".into()
         } else {
-            "IOMMU desativado na BIOS — habilite Intel VT-d ou AMD-Vi.".into()
+            "IOMMU não detectado na BIOS/ACPI — habilite Intel VT-d ou AMD-Vi.".into()
         },
     });
 
@@ -558,7 +560,7 @@ fn build_eac_preflight(
             CheckStatus::Fail
         },
         detail: if has_eac_setup && eac_ca && eac_pkg_installed {
-            "eac-setup, CA CachyOS e kernel linux-cachyos-eac instalados.".into()
+            "Pacotes locais presentes (eac-setup, CA CachyOS e linux-cachyos-eac); suporte final depende do jogo.".into()
         } else if has_eac_setup {
             "eac-setup disponível — clique em 'Configurar Kernel EAC' para instalar.".into()
         } else {

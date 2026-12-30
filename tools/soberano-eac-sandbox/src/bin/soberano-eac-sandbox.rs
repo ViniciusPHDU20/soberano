@@ -9,9 +9,9 @@ use soberano_eac_core::probe::{default_config_from_probe, probe_host, resolve_he
 use soberano_eac_core::theme;
 use std::cell::RefCell;
 use std::env;
-use std::fs;
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
@@ -1183,6 +1183,67 @@ fn collect_config_from_ui(ui: &UiRefs) -> Result<(SandboxConfig, Option<String>)
     Ok((cfg, password))
 }
 
+struct TempConfigGuard(PathBuf);
+
+impl Drop for TempConfigGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn create_secure_temp_config(toml_str: &str) -> Result<TempConfigGuard, String> {
+    let euid = unsafe { libc::geteuid() };
+    let base_dir = env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/soberano-eac-rt-{euid}")));
+
+    match fs::symlink_metadata(&base_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != euid {
+                return Err(format!(
+                    "Diretório temporário privado '{}' inválido ou pertence a outro usuário.",
+                    base_dir.display()
+                ));
+            }
+        }
+        Err(_) => {
+            let mut b = DirBuilder::new();
+            b.recursive(true).mode(0o700);
+            b.create(&base_dir)
+                .map_err(|e| format!("Falha ao criar '{}': {e}", base_dir.display()))?;
+            let _ = fs::set_permissions(&base_dir, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let pid = std::process::id();
+    for attempt in 0u32..16 {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = base_dir.join(format!("soberano-eac-cfg-{pid}-{nonce}-{attempt}.toml"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(toml_str.as_bytes()).and_then(|_| f.sync_all()) {
+                    let _ = fs::remove_file(&path);
+                    return Err(format!("Falha ao gravar config temporária: {e}"));
+                }
+                return Ok(TempConfigGuard(path));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Falha ao criar config temporária segura: {e}")),
+        }
+    }
+    Err("Não foi possível reservar arquivo temporário exclusivo para a configuração.".into())
+}
+
 fn apply_sandbox_config(ui: &Rc<UiRefs>, cfg: SandboxConfig, password: Option<String>) {
     if *ui.busy.borrow() {
         return;
@@ -1194,21 +1255,18 @@ fn apply_sandbox_config(ui: &Rc<UiRefs>, cfg: SandboxConfig, password: Option<St
             return;
         }
     };
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_cfg = PathBuf::from(format!("/tmp/soberano-eac-cfg-{nonce}.toml"));
-    if let Err(e) = fs::write(&tmp_cfg, &toml_str) {
-        append_log(&ui.log_view, &format!("✗ Falha ao criar config temporária: {e}\n"));
-        return;
-    }
-    let _ = fs::set_permissions(&tmp_cfg, fs::Permissions::from_mode(0o600));
+    let tmp_guard = match create_secure_temp_config(&toml_str) {
+        Ok(g) => g,
+        Err(e) => {
+            append_log(&ui.log_view, &format!("✗ {e}\n"));
+            return;
+        }
+    };
 
     let mut args = vec![
         "apply".to_string(),
         "--config".to_string(),
-        tmp_cfg.to_string_lossy().to_string(),
+        tmp_guard.0.to_string_lossy().to_string(),
     ];
     if password.is_some() {
         args.push("--password-stdin".to_string());
@@ -1221,13 +1279,14 @@ fn apply_sandbox_config(ui: &Rc<UiRefs>, cfg: SandboxConfig, password: Option<St
     let tx = ui.tx.clone();
     let helper = resolve_helper_path();
     thread::spawn(move || {
+        let _guard = tmp_guard;
         let _ = tx.send(WorkerMsg::Log(format!(
             "\n:: pkexec {} {}\n",
             helper.display(),
             args.join(" ")
         )));
         let res = run_pkexec_streaming(&helper, &args, password.as_deref(), &tx);
-        let _ = fs::remove_file(&tmp_cfg);
+        drop(_guard);
         match res {
             Ok(()) => {
                 let _ = tx.send(WorkerMsg::Finished {

@@ -112,10 +112,55 @@ pub fn bind_socket(path: &Path) -> std::io::Result<UnixListener> {
 }
 
 async fn write_line(writer: &mut OwnedWriteHalf, value: &Value) -> std::io::Result<()> {
-    let mut line = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+    let mut line = serde_json::to_vec(value).map_err(|e| {
+        log::error!("failed to serialize IPC JSON payload: {e}");
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("serialize IPC JSON: {e}"))
+    })?;
     line.push(b'\n');
     writer.write_all(&line).await?;
     writer.flush().await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LineRead {
+    Eof,
+    Line(String),
+    TooLong,
+}
+
+/// Incrementally read a newline-delimited UTF-8 line enforcing `max` bytes BEFORE allocating beyond the cap.
+pub async fn read_line_bounded<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    max: usize,
+) -> std::io::Result<LineRead> {
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(LineRead::Eof);
+            }
+            return Ok(LineRead::Line(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let chunk_len = pos + 1;
+            if buf.len().saturating_add(chunk_len) > max {
+                reader.consume(chunk_len);
+                return Ok(LineRead::TooLong);
+            }
+            buf.extend_from_slice(&available[..chunk_len]);
+            reader.consume(chunk_len);
+            return Ok(LineRead::Line(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        let avail_len = available.len();
+        if buf.len().saturating_add(avail_len) > max {
+            let take = max.saturating_sub(buf.len());
+            reader.consume(take.min(avail_len));
+            return Ok(LineRead::TooLong);
+        }
+        buf.extend_from_slice(available);
+        reader.consume(avail_len);
+    }
 }
 
 async fn handle_connection(
@@ -137,24 +182,23 @@ async fn handle_connection(
     }
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
-    let mut line = String::new();
     loop {
-        line.clear();
-        let n = match reader.read_line(&mut line).await {
-            Ok(n) => n,
+        let line = match read_line_bounded(&mut reader, MAX_LINE_BYTES).await {
+            Ok(LineRead::Eof) => return,
+            Ok(LineRead::TooLong) => {
+                log::warn!("closing IPC connection: incoming line exceeded MAX_LINE_BYTES ({MAX_LINE_BYTES})");
+                let resp = RpcResponse::err(Value::Null, RpcError::invalid_request("line too long"));
+                if let Ok(val) = serde_json::to_value(&resp) {
+                    let _ = write_line(&mut write_half, &val).await;
+                }
+                return;
+            }
+            Ok(LineRead::Line(l)) => l,
             Err(e) => {
                 log::debug!("ipc read: {e}");
                 return;
             }
         };
-        if n == 0 {
-            return;
-        }
-        if line.len() > MAX_LINE_BYTES {
-            let resp = RpcResponse::err(Value::Null, RpcError::invalid_request("line too long"));
-            let _ = write_line(&mut write_half, &serde_json::to_value(&resp).unwrap_or(Value::Null)).await;
-            return;
-        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -275,10 +319,7 @@ pub async fn serve(
 // ----- client helpers (CLI, GUI, tests) -----
 
 pub fn socket_path_from_env() -> std::path::PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
-    dir.join("soberano-audiod.sock")
+    crate::store::runtime_dir_from_env().join("soberano-audiod.sock")
 }
 
 fn offline_error(socket: &Path, err: &dyn std::fmt::Display) -> String {
@@ -308,14 +349,18 @@ pub async fn rpc_call(socket: &Path, method: &str, params: Value) -> Result<Valu
         .await
         .map_err(|e| format!("flush request: {e}"))?;
     let mut reader = BufReader::new(read_half);
-    let mut resp_line = String::new();
-    let n = tokio::time::timeout(Duration::from_secs(30), reader.read_line(&mut resp_line))
-        .await
-        .map_err(|_| "daemon timeout waiting for response".to_string())?
-        .map_err(|e| format!("read response: {e}"))?;
-    if n == 0 {
-        return Err("daemon closed the connection without a response".to_string());
-    }
+    let resp_line = match tokio::time::timeout(
+        Duration::from_secs(30),
+        read_line_bounded(&mut reader, MAX_LINE_BYTES),
+    )
+    .await
+    .map_err(|_| "daemon timeout waiting for response".to_string())?
+    .map_err(|e| format!("read response: {e}"))?
+    {
+        LineRead::Eof => return Err("daemon closed the connection without a response".to_string()),
+        LineRead::TooLong => return Err(format!("daemon response exceeded {MAX_LINE_BYTES} bytes")),
+        LineRead::Line(l) => l,
+    };
     let resp: RpcResponse =
         serde_json::from_str(resp_line.trim()).map_err(|e| format!("decode response: {e}"))?;
     if let Some(err) = resp.error {
@@ -332,15 +377,14 @@ pub struct EventStream {
 impl EventStream {
     /// Returns the next notification; `Ok(None)` on EOF.
     pub async fn next_event(&mut self) -> Result<Option<Value>, String> {
-        let mut line = String::new();
-        let n = self
-            .reader
-            .read_line(&mut line)
+        let line = match read_line_bounded(&mut self.reader, MAX_LINE_BYTES)
             .await
-            .map_err(|e| format!("read event: {e}"))?;
-        if n == 0 {
-            return Ok(None);
-        }
+            .map_err(|e| format!("read event: {e}"))?
+        {
+            LineRead::Eof => return Ok(None),
+            LineRead::TooLong => return Err(format!("event line exceeded {MAX_LINE_BYTES} bytes")),
+            LineRead::Line(l) => l,
+        };
         let v: Value =
             serde_json::from_str(line.trim()).map_err(|e| format!("decode event: {e}"))?;
         Ok(Some(v))
@@ -370,14 +414,20 @@ pub async fn subscribe(socket: &Path) -> Result<EventStream, String> {
         .await
         .map_err(|e| format!("flush subscribe: {e}"))?;
     let mut reader = BufReader::new(read_half);
-    let mut resp_line = String::new();
-    let n = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut resp_line))
-        .await
-        .map_err(|_| "daemon timeout waiting for subscribe ack".to_string())?
-        .map_err(|e| format!("read subscribe ack: {e}"))?;
-    if n == 0 {
-        return Err("daemon closed the connection before subscribe ack".to_string());
-    }
+    let resp_line = match tokio::time::timeout(
+        Duration::from_secs(5),
+        read_line_bounded(&mut reader, MAX_LINE_BYTES),
+    )
+    .await
+    .map_err(|_| "daemon timeout waiting for subscribe ack".to_string())?
+    .map_err(|e| format!("read subscribe ack: {e}"))?
+    {
+        LineRead::Eof => return Err("daemon closed the connection before subscribe ack".to_string()),
+        LineRead::TooLong => {
+            return Err(format!("subscribe ack exceeded {MAX_LINE_BYTES} bytes"))
+        }
+        LineRead::Line(l) => l,
+    };
     let resp: RpcResponse =
         serde_json::from_str(resp_line.trim()).map_err(|e| format!("decode subscribe ack: {e}"))?;
     if let Some(err) = resp.error {
@@ -424,4 +474,36 @@ pub async fn read_line_capped<R: tokio::io::AsyncRead + Unpin>(
         }
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_line_bounded_handles_exact_over_and_no_newline() {
+        // Exact limit including newline
+        let mut r = BufReader::new(&b"abcde\n"[..]);
+        assert_eq!(
+            read_line_bounded(&mut r, 6).await.unwrap(),
+            LineRead::Line("abcde\n".to_string())
+        );
+        assert_eq!(read_line_bounded(&mut r, 6).await.unwrap(), LineRead::Eof);
+
+        // Over limit with newline
+        let mut r = BufReader::new(&b"abcdef\n"[..]);
+        assert_eq!(read_line_bounded(&mut r, 6).await.unwrap(), LineRead::TooLong);
+
+        // Over limit without newline (never allocates unbounded memory)
+        let huge = vec![b'x'; 256];
+        let mut r = BufReader::new(&huge[..]);
+        assert_eq!(read_line_bounded(&mut r, 16).await.unwrap(), LineRead::TooLong);
+
+        // Line without trailing newline within limit
+        let mut r = BufReader::new(&b"hello"[..]);
+        assert_eq!(
+            read_line_bounded(&mut r, 16).await.unwrap(),
+            LineRead::Line("hello".to_string())
+        );
+    }
 }

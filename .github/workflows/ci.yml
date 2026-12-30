@@ -13,17 +13,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Lua syntax checker
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq lua5.4
+      - name: Install Lua & ShellCheck linters
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lua5.4 shellcheck
 
       - name: Validate Bash syntax (bash -n)
         run: |
           set -euo pipefail
-          for f in install.sh bench/run.sh tools/build.sh scripts/*.sh migrations/*.sh config/hypr/scripts/*.sh; do
+          for f in install.sh bench/run.sh tools/build.sh scripts/*.sh scripts/soberano-bigpicture-session migrations/*.sh config/hypr/scripts/*.sh; do
             [ -f "$f" ] || continue
             bash -n "$f"
           done
           echo "All Bash scripts passed syntax validation."
+
+      - name: Run ShellCheck (error severity)
+        run: |
+          set -euo pipefail
+          files=()
+          for f in install.sh bench/run.sh tools/build.sh scripts/*.sh scripts/soberano-bigpicture-session migrations/*.sh config/hypr/scripts/*.sh; do
+            [ -f "$f" ] || continue
+            files+=("$f")
+          done
+          shellcheck -S error -e SC1091 "${files[@]}"
+          echo "ShellCheck (-S error) passed across ${#files[@]} scripts."
 
       - name: Validate Hyprland Lua syntax (luac -p)
         run: |
@@ -55,12 +66,15 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel pkgconf rust gtk4 gtk4-layer-shell
 
-      - name: Cargo check & test all 17 Rust crates
+      - name: Cargo check & test all Rust crates
         run: |
           set -euo pipefail
+          count=0
           for dir in tools/*; do
             [ -f "$dir/Cargo.toml" ] || continue
+            count=$((count + 1))
             echo "::group::cargo check + test $dir"
             (cd "$dir" && cargo check --locked && cargo test --locked)
             echo "::endgroup::"
           done
+          echo "Validated $count Rust crates in tools/."

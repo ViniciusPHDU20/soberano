@@ -42,6 +42,7 @@ use crate::security_dialogs::{
 use crate::style::build_css;
 use crate::vault::{
     change_vault_password, create_vault, discard_vault_session, is_vault_file,
+    verify_vault_integrity,
     lock_and_save_vault, unlock_vault, VaultSession,
 };
 use crate::volumes::{
@@ -4010,9 +4011,23 @@ fn run_vault_create_op(
                     human_size(stats.encrypted_bytes)
                 );
                 if shred_originals && !sources.is_empty() {
-                    match secure_delete(&sources, 1, &cancel) {
-                        Ok(n) => note.push_str(&format!(" • {n} original(is) triturado(s)")),
-                        Err(e) => note.push_str(&format!(" • aviso shred: {e}")),
+                    match verify_vault_integrity(&vault_path, &pw) {
+                        Ok(_) => match secure_delete(&sources, 1, &cancel) {
+                            Ok(n) => note.push_str(&format!(
+                                " • cofre revalidado • {n} original(is) triturado(s)"
+                            )),
+                            Err(e) => note.push_str(&format!(" • aviso shred: {e}")),
+                        },
+                        Err(e) => {
+                            let _ = tx.send(OpWorkerMsg::Finished {
+                                summary: format!(
+                                    "Cofre {vname} gravado, mas a revalidação pós-gravação falhou ({e}) — arquivos originais foram preservados."
+                                ),
+                                undo: None,
+                                is_error: true,
+                            });
+                            return;
+                        }
                     }
                 }
                 OpWorkerMsg::Finished {

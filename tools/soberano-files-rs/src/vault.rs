@@ -47,7 +47,7 @@ const KIND_DIR: u8 = 1;
 const KIND_FILE: u8 = 2;
 const KIND_SYMLINK: u8 = 3;
 
-const MAX_MEM_KIB: u32 = 4 * 1024 * 1024;
+const MAX_MEM_KIB: u32 = 1024 * 1024;
 const MAX_T_COST: u32 = 64;
 const MAX_P_COST: u32 = 16;
 
@@ -144,6 +144,12 @@ pub fn create_vault(
 ) -> Result<VaultStats, String> {
     validate_password(password)?;
     validate_kdf_params(mem_kib, DEFAULT_T_COST, DEFAULT_P_COST)?;
+    if fs::symlink_metadata(vault_path).is_ok() {
+        return Err(format!(
+            "Já existe um cofre ou arquivo em '{}'. Escolha outro nome para evitar sobrescrita.",
+            vault_path.display()
+        ));
+    }
     let (archive, mut stats) = pack_sources(initial_sources)?;
     let encrypted = encrypt_payload(
         &archive,
@@ -152,9 +158,24 @@ pub fn create_vault(
         DEFAULT_T_COST,
         DEFAULT_P_COST,
     )?;
-    write_atomic(vault_path, &encrypted)?;
+    write_atomic_exclusive(vault_path, &encrypted)?;
     stats.encrypted_bytes = encrypted.len() as u64;
     Ok(stats)
+}
+
+/// Independently re-reads the on-disk `.svault` file, validates header + length,
+/// authenticates XChaCha20-Poly1305 AEAD over ciphertext + AAD header, and verifies
+/// the internal `SVAR0001` archive header before callers may destroy originals.
+pub fn verify_vault_integrity(vault_path: &Path, password: &str) -> Result<VaultHeaderInfo, String> {
+    let info = inspect_vault_header(vault_path)?;
+    let bytes = fs::read(vault_path)
+        .map_err(|e| format!("Falha ao reler cofre gravado '{}': {e}", vault_path.display()))?;
+    let (payload, _header) = decrypt_vault_bytes(&bytes, password)
+        .map_err(|e| format!("Verificação pós-gravação do cofre falhou: {e}"))?;
+    if payload.len() < ARCHIVE_MAGIC.len() || &payload[..ARCHIVE_MAGIC.len()] != ARCHIVE_MAGIC {
+        return Err("Verificação pós-gravação falhou: cabeçalho interno SVAR0001 ausente.".to_string());
+    }
+    Ok(info)
 }
 
 pub fn unlock_vault(vault_path: &Path, password: &str) -> Result<VaultSession, String> {
@@ -442,7 +463,13 @@ fn current_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+fn sync_parent_dir(parent: &Path) {
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+fn write_atomic_inner(path: &Path, data: &[u8], exclusive: bool) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -484,13 +511,55 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
             let _ = fs::remove_file(&tmp);
             return Err(err);
         }
+        if exclusive {
+            // Atomic no-clobber publication via hard_link(2); fails with AlreadyExists on collision.
+            match fs::hard_link(&tmp, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&tmp);
+                    sync_parent_dir(parent);
+                    return Ok(());
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(format!(
+                        "Já existe um cofre ou arquivo em '{}'. Criação abortada para evitar sobrescrita.",
+                        path.display()
+                    ));
+                }
+                Err(_) => {
+                    // Fallback for filesystems without hard-link support (e.g. FAT32/exFAT)
+                    if fs::symlink_metadata(path).is_ok() {
+                        let _ = fs::remove_file(&tmp);
+                        return Err(format!(
+                            "Já existe um cofre ou arquivo em '{}'. Criação abortada para evitar sobrescrita.",
+                            path.display()
+                        ));
+                    }
+                    if let Err(e) = fs::rename(&tmp, path) {
+                        let _ = fs::remove_file(&tmp);
+                        return Err(format!("Falha ao gravar cofre atomicamente: {e}"));
+                    }
+                    sync_parent_dir(parent);
+                    return Ok(());
+                }
+            }
+        }
         if let Err(e) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
             return Err(format!("Falha ao gravar cofre atomicamente: {e}"));
         }
+        sync_parent_dir(parent);
         return Ok(());
     }
     Err("Não foi possível reservar um nome temporário único para o cofre.".to_string())
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    write_atomic_inner(path, data, false)
+}
+
+fn write_atomic_exclusive(path: &Path, data: &[u8]) -> Result<(), String> {
+    write_atomic_inner(path, data, true)
 }
 
 fn create_session_dir() -> Result<PathBuf, String> {
@@ -1336,6 +1405,39 @@ mod tests {
         assert!(!unp2.join("profundo/lote_1/ação_arquivo_001.txt").exists());
         discard_vault_session(&session2).unwrap();
         assert!(!session2.work_dir.exists(), "descarte deve limpar pasta em RAM");
+    }
+
+    #[test]
+    fn create_vault_refuses_overwrite_verifies_integrity_and_caps_argon2_mem() {
+        let root = test_root("vault-safety");
+        let src = root.0.join("secret.txt");
+        fs::write(&src, "dados-importantes").unwrap();
+        let vault_path = root.0.join("meu.svault");
+
+        create_vault(&vault_path, &[src.clone()], "SenhaForte#1", 8192).unwrap();
+        let original_bytes = fs::read(&vault_path).unwrap();
+
+        // Attempting to create over an existing vault MUST fail without touching it
+        let dup = create_vault(&vault_path, &[src.clone()], "OutraSenha#2", 8192);
+        assert!(dup.is_err());
+        assert_eq!(fs::read(&vault_path).unwrap(), original_bytes);
+
+        // Post-write independent verification succeeds with right password and fails with wrong/truncated
+        assert!(verify_vault_integrity(&vault_path, "SenhaForte#1").is_ok());
+        assert!(verify_vault_integrity(&vault_path, "Errada#0000").is_err());
+
+        let trunc = root.0.join("trunc.svault");
+        fs::write(&trunc, &original_bytes[..original_bytes.len() - 5]).unwrap();
+        assert!(verify_vault_integrity(&trunc, "SenhaForte#1").is_err());
+
+        // Extreme Argon2 mem_kib (> 1 GiB) in untrusted header MUST be rejected before allocation
+        let mut forged = original_bytes.clone();
+        let extreme_mem: u32 = 2 * 1024 * 1024;
+        forged[5..9].copy_from_slice(&extreme_mem.to_le_bytes());
+        let forged_path = root.0.join("extreme.svault");
+        fs::write(&forged_path, &forged).unwrap();
+        assert!(inspect_vault_header(&forged_path).is_err());
+        assert!(unlock_vault(&forged_path, "SenhaForte#1").is_err());
     }
 }
 

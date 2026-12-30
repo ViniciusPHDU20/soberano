@@ -6,11 +6,12 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -24,6 +25,16 @@ pub struct Paths {
     pub socket_file: PathBuf,
 }
 
+pub fn runtime_dir_from_env() -> PathBuf {
+    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    let uid = unsafe { libc::geteuid() };
+    PathBuf::from(format!("/tmp/soberano-audiod-{uid}"))
+}
+
 impl Paths {
     pub fn from_env() -> Self {
         let home = env::var_os("HOME")
@@ -35,9 +46,7 @@ impl Paths {
         let state_home = env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/state"));
-        let runtime_dir = env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let runtime_dir = runtime_dir_from_env();
         Self::with_roots(
             config_home.join("soberano/audio"),
             state_home.join("soberano/audio"),
@@ -206,8 +215,32 @@ pub fn ensure_scenes(scenes_dir: &Path) -> Result<BTreeMap<String, Scene>> {
 
 pub fn load_state(path: &Path) -> StateFile {
     match fs::read_to_string(path) {
-        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-        Err(_) => StateFile::default(),
+        Ok(raw) => match serde_json::from_str::<StateFile>(&raw) {
+            Ok(state) => state,
+            Err(e) => {
+                log::warn!(
+                    "corrupt state JSON in {}: {e}; preserving backup and resetting to defaults",
+                    path.display()
+                );
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let backup = path.with_extension(format!("json.corrupt.{ts}"));
+                if let Err(be) = fs::copy(path, &backup) {
+                    log::warn!("failed to preserve corrupt state backup {}: {be}", backup.display());
+                }
+                StateFile::default()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => StateFile::default(),
+        Err(e) => {
+            log::warn!(
+                "failed to read state file {}: {e}; continuing with defaults",
+                path.display()
+            );
+            StateFile::default()
+        }
     }
 }
 
@@ -216,21 +249,63 @@ pub fn save_state(path: &Path, state: &StateFile) -> Result<()> {
     atomic_write(path, &raw)
 }
 
-/// Create the runtime socket path's parent with restrictive permissions when possible.
+/// Create the runtime socket path's parent with strict 0700 permissions and owner verification.
 pub fn prepare_socket_dir(socket: &Path) -> Result<()> {
-    if let Some(parent) = socket.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create runtime dir {}", parent.display()))?;
-        // Only tighten the directory if it is ours (XDG_RUNTIME_DIR is already 0700).
-        if let Ok(meta) = fs::metadata(parent) {
-            if meta.permissions().mode() & 0o777 != 0o700 && parent == Path::new("/tmp") {
-                // never chmod /tmp; fall back to a private subdir instead
+    let Some(parent) = socket.parent() else {
+        return Err(anyhow!("socket path {} has no parent", socket.display()));
+    };
+    if parent == Path::new("/tmp") || parent == Path::new("/") {
+        return Err(anyhow!(
+            "refusing to place audio socket directly in shared directory {}",
+            parent.display()
+        ));
+    }
+    let euid = unsafe { libc::geteuid() };
+    match fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
                 return Err(anyhow!(
-                    "refusing to use {} as runtime dir without XDG_RUNTIME_DIR",
+                    "runtime socket dir {} must be a real directory (not symlink)",
                     parent.display()
                 ));
             }
+            if meta.uid() != euid {
+                return Err(anyhow!(
+                    "runtime socket dir {} is owned by uid {}, expected {}",
+                    parent.display(),
+                    meta.uid(),
+                    euid
+                ));
+            }
+            if meta.permissions().mode() & 0o777 != 0o700 {
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+                    .with_context(|| format!("tighten permissions on {}", parent.display()))?;
+            }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder
+                .create(parent)
+                .with_context(|| format!("create runtime dir {}", parent.display()))?;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("set 0700 on {}", parent.display()))?;
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("stat runtime dir {}", parent.display()));
+        }
+    }
+    let verified = fs::symlink_metadata(parent)
+        .with_context(|| format!("verify runtime dir {}", parent.display()))?;
+    if verified.file_type().is_symlink()
+        || !verified.is_dir()
+        || verified.uid() != euid
+        || (verified.permissions().mode() & 0o777) != 0o700
+    {
+        return Err(anyhow!(
+            "runtime socket dir {} failed final owner/mode 0700 verification",
+            parent.display()
+        ));
     }
     Ok(())
 }
@@ -309,6 +384,42 @@ mod tests {
         let loaded = load_state(&state_path);
         assert_eq!(loaded.active_scene.as_deref(), Some("jogos"));
         assert_eq!(loaded.last_hardware_sink.as_deref(), Some("alsa_output.x"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn load_state_preserves_corrupt_file_and_handles_missing() {
+        let dir = temp_dir("corrupt");
+        let missing = dir.join("nope.json");
+        assert!(load_state(&missing).active_scene.is_none());
+
+        let bad = dir.join("state.json");
+        fs::write(&bad, b"{ invalid json").unwrap();
+        let loaded = load_state(&bad);
+        assert!(loaded.active_scene.is_none());
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn prepare_socket_dir_creates_private_0700_and_rejects_shared_tmp_or_symlink() {
+        assert!(prepare_socket_dir(Path::new("/tmp/soberano-audiod.sock")).is_err());
+
+        let dir = temp_dir("sockdir");
+        let priv_dir = dir.join("uid-private");
+        let sock = priv_dir.join("soberano-audiod.sock");
+        prepare_socket_dir(&sock).unwrap();
+        let meta = fs::symlink_metadata(&priv_dir).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+
+        let link = dir.join("symlink-dir");
+        std::os::unix::fs::symlink(&priv_dir, &link).unwrap();
+        assert!(prepare_socket_dir(&link.join("soberano-audiod.sock")).is_err());
         fs::remove_dir_all(&dir).ok();
     }
 }
