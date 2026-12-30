@@ -53,6 +53,10 @@ async fn setup_full(
     let _ = fs::remove_dir_all(&temp);
     let runtime_dir = temp.join("run");
     fs::create_dir_all(&runtime_dir).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let paths = Paths::with_roots(temp.join("config"), temp.join("state"), runtime_dir);
     let socket = paths.socket_file.clone();
     fs::create_dir_all(&paths.scenes_dir).unwrap();

@@ -395,9 +395,12 @@ async fn run_daemon(args: DaemonArgs, socket_override: Option<PathBuf>) -> Resul
         .format_timestamp_secs()
         .init();
     let base = Paths::from_env();
-    let runtime_dir = args
-        .runtime_dir
-        .unwrap_or_else(|| base.socket_file.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp")));
+    let runtime_dir = args.runtime_dir.unwrap_or_else(|| {
+        base.socket_file
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(crate::store::runtime_dir_from_env)
+    });
     let mut paths = Paths::with_roots(
         args.config_dir.unwrap_or(base.config_dir),
         args.state_dir.unwrap_or(base.state_dir),

@@ -23,7 +23,10 @@ if [ -L "$TARGET" ]; then
     exit 0
 fi
 if [ -d "$TARGET" ]; then
-    rm -rf -- "$TARGET" 2>/dev/null || true
+    if ! rm -rf -- "$TARGET"; then
+        printf 'aviso: falha ao remover cache antigo em %s\n' "$TARGET" >&2
+        exit 1
+    fi
 fi
 printf 'cache do quickshell limpo\n'
 exit 0

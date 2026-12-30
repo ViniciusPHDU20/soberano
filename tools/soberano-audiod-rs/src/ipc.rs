@@ -88,16 +88,15 @@ impl RpcResponse {
     }
 }
 
-/// Bind the Unix socket with 0600 permissions, replacing a stale socket file.
+/// Bind the Unix socket with 0600 permissions inside a verified 0700 runtime dir,
+/// replacing only a stale socket file (never an arbitrary file or symlink).
 pub fn bind_socket(path: &Path) -> std::io::Result<UnixListener> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    if path.exists() {
-        // Only remove if it is actually a socket; never delete an arbitrary file.
-        let meta = std::fs::symlink_metadata(path)?;
+    crate::store::prepare_socket_dir(path)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        // Only remove if it is actually a socket; never delete an arbitrary file or symlink.
         use std::os::unix::fs::FileTypeExt;
-        if meta.file_type().is_socket() {
+        if !meta.file_type().is_symlink() && meta.file_type().is_socket() {
             std::fs::remove_file(path)?;
         } else {
             return Err(std::io::Error::new(

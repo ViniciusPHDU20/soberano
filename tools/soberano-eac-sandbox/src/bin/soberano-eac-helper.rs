@@ -214,10 +214,8 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
         validated_targets.push((t_canon, target.lock_ntfs_fstab));
     }
 
-    // Load previous state if present so we preserve original pre-sandbox modes for rollback
-    let prev_state = fs::read_to_string(STATE_FILE)
-        .ok()
-        .and_then(|s| toml::from_str::<SavedState>(&s).ok());
+    // Load previous state if present (strictly verifying root ownership & non-symlink)
+    let prev_state = load_trusted_state()?;
 
     let mut saved_modes: Vec<SavedPathMode> = prev_state
         .as_ref()
@@ -238,9 +236,7 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
         }
     };
 
-    fs::create_dir_all(STATE_DIR)
-        .map_err(|e| format!("Falha ao criar diretório de estado {STATE_DIR}: {e}"))?;
-    set_mode(Path::new(STATE_DIR), 0o755)?;
+    ensure_trusted_state_dir()?;
 
     // Record pre-mutation modes and persist initial rollback state BEFORE first system mutation
     record_mode(&admin_home_canon);
@@ -267,12 +263,16 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
         .as_ref()
         .map(|s| s.installed_helper_bins.clone())
         .unwrap_or_default();
+    let mut installed_bin_hashes = prev_state
+        .as_ref()
+        .map(|s| s.installed_bin_hashes.clone())
+        .unwrap_or_default();
     let mut protected_paths = vec![admin_home.clone()];
     for (t_canon, _) in &validated_targets {
         push_unique(&mut protected_paths, &t_canon.to_string_lossy());
     }
 
-    let pre_state = SavedState {
+    let mut running_state = SavedState {
         schema_version: 2,
         admin_user: cfg.admin_user.clone(),
         sandbox_user: cfg.sandbox_user.clone(),
@@ -282,13 +282,12 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
         modified_fstab,
         modified_fstab_mounts: modified_fstab_mounts.clone(),
         installed_helper_bins: installed_helper_bins.clone(),
+        installed_bin_hashes: installed_bin_hashes.clone(),
         saved_modes: saved_modes.clone(),
         protected_paths: protected_paths.clone(),
         metadata: BTreeMap::new(),
     };
-    let pre_toml = toml::to_string_pretty(&pre_state)
-        .map_err(|e| format!("Falha ao serializar estado inicial: {e}"))?;
-    write_atomic_root(Path::new(STATE_FILE), pre_toml.as_bytes(), 0o644)?;
+    persist_state(&running_state)?;
 
     // 3. Harden DAC permissions
     println!(":: Blindando permissões DAC da sua conta principal e dos discos selecionados...");
@@ -307,6 +306,10 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
             if harden_ntfs_mount(&t_str)? {
                 modified_fstab = true;
                 push_unique(&mut modified_fstab_mounts, &t_str);
+                // Checkpoint state immediately after mutating /etc/fstab so rollback always sees it
+                running_state.modified_fstab = true;
+                running_state.modified_fstab_mounts = modified_fstab_mounts.clone();
+                persist_state(&running_state)?;
             }
             let _ = set_mode(t_canon, 0o700);
             println!(
@@ -397,11 +400,13 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
         println!("✓ AppImage existente preservado em {}", appimage_dst.display());
     }
 
-    // 6. Install optional Soberano companions into /usr/local/bin (or resolve system fallback)
-    let polkit_cmd = resolve_and_install_polkit(&cfg, &mut installed_helper_bins)?;
+    // 6. Install optional Soberano companions into /usr/local/bin (tracking only newly created bins + SHA-256)
+    let polkit_cmd =
+        resolve_and_install_polkit(&cfg, &mut installed_helper_bins, &mut installed_bin_hashes)?;
     let (audio_daemon_cmd, audio_gui_cmd) =
-        resolve_and_install_audio(&cfg, &mut installed_helper_bins)?;
-    let hud_keys_cmd = resolve_and_install_hud_bin(&cfg, &mut installed_helper_bins)?;
+        resolve_and_install_audio(&cfg, &mut installed_helper_bins, &mut installed_bin_hashes)?;
+    let hud_keys_cmd =
+        resolve_and_install_hud_bin(&cfg, &mut installed_helper_bins, &mut installed_bin_hashes)?;
 
     // 7. Generate isolated session scripts & Hyprland config
     for sub in [
@@ -512,13 +517,12 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
         modified_fstab,
         modified_fstab_mounts,
         installed_helper_bins,
+        installed_bin_hashes,
         saved_modes,
         protected_paths: protected_paths.clone(),
         metadata,
     };
-    let state_toml = toml::to_string_pretty(&state)
-        .map_err(|e| format!("Falha ao serializar estado: {e}"))?;
-    write_atomic_root(Path::new(STATE_FILE), state_toml.as_bytes(), 0o644)?;
+    persist_state(&state)?;
     println!("✓ Estado de rollback salvo em {STATE_FILE}");
 
     // 9. Run real privilege-dropped isolation audit immediately
@@ -555,9 +559,7 @@ fn cmd_audit(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let state = fs::read_to_string(STATE_FILE)
-        .ok()
-        .and_then(|s| toml::from_str::<SavedState>(&s).ok());
+    let state = load_trusted_state()?;
 
     let sandbox_user = user
         .or_else(|| state.as_ref().map(|s| s.sandbox_user.clone()))
@@ -659,9 +661,7 @@ fn cmd_rollback(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let state = fs::read_to_string(STATE_FILE)
-        .ok()
-        .and_then(|s| toml::from_str::<SavedState>(&s).ok());
+    let state = load_trusted_state()?;
 
     let caller_user = invoking_caller_username();
     let admin_user = state
@@ -803,6 +803,19 @@ fn cmd_rollback(args: &[String]) -> Result<(), String> {
             if bin.starts_with("/usr/local/bin/soberano-") {
                 if let Ok(meta) = fs::symlink_metadata(bp) {
                     if !meta.file_type().is_symlink() && meta.is_file() {
+                        if let Some(expected_hash) = st.installed_bin_hashes.get(bin) {
+                            match fs::read(bp) {
+                                Ok(bytes) if sha256_hex(&bytes) != *expected_hash => {
+                                    println!("! Preservando {bin}: conteúdo foi alterado após a instalação da sandbox.");
+                                    continue;
+                                }
+                                Err(e) => {
+                                    rollback_warnings.push(format!("hash {bin}: {e}"));
+                                    continue;
+                                }
+                                Ok(_) => {}
+                            }
+                        }
                         if let Err(e) = fs::remove_file(bp) {
                             rollback_warnings.push(format!("rm {bin}: {e}"));
                         } else {
@@ -1071,9 +1084,29 @@ fn revert_ntfs_fstab_entries(mountpoints: &[String]) -> Result<bool, String> {
     Ok(any_changed)
 }
 
+fn install_tracked_helper_bin(
+    src: &Path,
+    dst: &Path,
+    installed_bins: &mut Vec<String>,
+    installed_hashes: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let dst_str = dst.to_string_lossy().to_string();
+    let already_tracked = installed_bins.iter().any(|x| x == &dst_str);
+    let pre_existed = fs::symlink_metadata(dst).is_ok();
+    copy_file_atomic(src, dst, 0o755, 0, 0)?;
+    if !pre_existed || already_tracked {
+        push_unique(installed_bins, &dst_str);
+        if let Ok(bytes) = fs::read(dst) {
+            installed_hashes.insert(dst_str, sha256_hex(&bytes));
+        }
+    }
+    Ok(())
+}
+
 fn resolve_and_install_polkit(
     cfg: &SandboxConfig,
     installed_bins: &mut Vec<String>,
+    installed_hashes: &mut BTreeMap<String, String>,
 ) -> Result<Option<String>, String> {
     if !cfg.enable_polkit_agent {
         return Ok(None);
@@ -1083,10 +1116,8 @@ fn resolve_and_install_polkit(
     if src_d.is_file() && src_ui.is_file() {
         let dst_d = Path::new("/usr/local/bin/soberano-polkitd");
         let dst_ui = Path::new("/usr/local/bin/soberano-polkit-rs");
-        copy_file_atomic(&src_d, dst_d, 0o755, 0, 0)?;
-        copy_file_atomic(&src_ui, dst_ui, 0o755, 0, 0)?;
-        push_unique(installed_bins, "/usr/local/bin/soberano-polkitd");
-        push_unique(installed_bins, "/usr/local/bin/soberano-polkit-rs");
+        install_tracked_helper_bin(&src_d, dst_d, installed_bins, installed_hashes)?;
+        install_tracked_helper_bin(&src_ui, dst_ui, installed_bins, installed_hashes)?;
         println!("✓ Agente Polkit Soberano instalado em /usr/local/bin/");
         return Ok(Some("/usr/local/bin/soberano-polkitd".into()));
     }
@@ -1109,6 +1140,7 @@ fn resolve_and_install_polkit(
 fn resolve_and_install_audio(
     cfg: &SandboxConfig,
     installed_bins: &mut Vec<String>,
+    installed_hashes: &mut BTreeMap<String, String>,
 ) -> Result<(Option<String>, Option<String>), String> {
     if !cfg.enable_audio_manager {
         return Ok((None, None));
@@ -1118,10 +1150,8 @@ fn resolve_and_install_audio(
     if src_d.is_file() && src_ui.is_file() {
         let dst_d = Path::new("/usr/local/bin/soberano-audiod");
         let dst_ui = Path::new("/usr/local/bin/soberano-audiod-rs");
-        copy_file_atomic(&src_d, dst_d, 0o755, 0, 0)?;
-        copy_file_atomic(&src_ui, dst_ui, 0o755, 0, 0)?;
-        push_unique(installed_bins, "/usr/local/bin/soberano-audiod");
-        push_unique(installed_bins, "/usr/local/bin/soberano-audiod-rs");
+        install_tracked_helper_bin(&src_d, dst_d, installed_bins, installed_hashes)?;
+        install_tracked_helper_bin(&src_ui, dst_ui, installed_bins, installed_hashes)?;
         println!("✓ Gestor de Áudio Soberano instalado em /usr/local/bin/ (Super+O)");
         return Ok((
             Some("/usr/local/bin/soberano-audiod daemon".into()),
@@ -1151,6 +1181,7 @@ fn resolve_and_install_audio(
 fn resolve_and_install_hud_bin(
     cfg: &SandboxConfig,
     installed_bins: &mut Vec<String>,
+    installed_hashes: &mut BTreeMap<String, String>,
 ) -> Result<Option<String>, String> {
     let dst = Path::new("/usr/local/bin/soberano-eac-sandbox");
     let mut candidates = vec![PathBuf::from(&cfg.soberano_scripts_dir).join("soberano-eac-sandbox")];
@@ -1161,8 +1192,7 @@ fn resolve_and_install_hud_bin(
     }
     for src in candidates {
         if src.is_file() && src != dst {
-            copy_file_atomic(&src, dst, 0o755, 0, 0)?;
-            push_unique(installed_bins, "/usr/local/bin/soberano-eac-sandbox");
+            install_tracked_helper_bin(&src, dst, installed_bins, installed_hashes)?;
             println!("✓ HUD de Atalhos da sandbox instalado em /usr/local/bin/soberano-eac-sandbox (Super+K)");
             return Ok(Some("/usr/local/bin/soberano-eac-sandbox --hud-keys".into()));
         }
@@ -1208,6 +1238,81 @@ fn detect_target_fstype(path: &str) -> Result<String, String> {
         return Err(format!("findmnt falhou para '{path}'."));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase())
+}
+
+fn ensure_trusted_state_dir() -> Result<(), String> {
+    let dir = Path::new(STATE_DIR);
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!(
+                    "Diretório de estado '{STATE_DIR}' é symlink ou não é diretório real."
+                ));
+            }
+            if meta.uid() != 0 {
+                return Err(format!(
+                    "Diretório de estado '{STATE_DIR}' não pertence a root (uid={}).",
+                    meta.uid()
+                ));
+            }
+            if (meta.mode() & 0o022) != 0 {
+                set_mode(dir, 0o755)?;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)
+                .map_err(|e| format!("Falha ao criar diretório de estado {STATE_DIR}: {e}"))?;
+            chown_path(dir, 0, 0)?;
+            set_mode(dir, 0o755)?;
+        }
+        Err(e) => return Err(format!("Falha ao verificar '{STATE_DIR}': {e}")),
+    }
+    Ok(())
+}
+
+/// Loads `STATE_FILE` only after verifying both `STATE_DIR` and `STATE_FILE` are
+/// real non-symlink root-owned paths with no group/other write bits.
+fn load_trusted_state() -> Result<Option<SavedState>, String> {
+    let dir = Path::new(STATE_DIR);
+    let file = Path::new(STATE_FILE);
+    match fs::symlink_metadata(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Falha ao inspecionar '{STATE_FILE}': {e}")),
+        Ok(fmeta) => {
+            let dmeta = fs::symlink_metadata(dir)
+                .map_err(|e| format!("Falha ao inspecionar '{STATE_DIR}': {e}"))?;
+            if dmeta.file_type().is_symlink()
+                || !dmeta.is_dir()
+                || dmeta.uid() != 0
+                || (dmeta.mode() & 0o022) != 0
+            {
+                return Err(format!(
+                    "Diretório de estado '{STATE_DIR}' falhou na verificação de integridade (esperado diretório root sem escrita de grupo/outros)."
+                ));
+            }
+            if fmeta.file_type().is_symlink()
+                || !fmeta.is_file()
+                || fmeta.uid() != 0
+                || (fmeta.mode() & 0o022) != 0
+            {
+                return Err(format!(
+                    "Arquivo de estado '{STATE_FILE}' falhou na verificação de integridade (esperado arquivo regular root sem escrita de grupo/outros)."
+                ));
+            }
+        }
+    }
+    let raw = fs::read_to_string(file)
+        .map_err(|e| format!("Falha ao ler '{STATE_FILE}': {e}"))?;
+    let parsed: SavedState = toml::from_str(&raw)
+        .map_err(|e| format!("Estado persistido '{STATE_FILE}' corrompido ou inválido: {e}"))?;
+    Ok(Some(parsed))
+}
+
+fn persist_state(state: &SavedState) -> Result<(), String> {
+    ensure_trusted_state_dir()?;
+    let state_toml = toml::to_string_pretty(state)
+        .map_err(|e| format!("Falha ao serializar estado: {e}"))?;
+    write_atomic_root(Path::new(STATE_FILE), state_toml.as_bytes(), 0o644)
 }
 
 fn invoking_caller_username() -> Option<String> {

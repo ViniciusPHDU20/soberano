@@ -261,6 +261,7 @@ pub fn prepare_socket_dir(socket: &Path) -> Result<()> {
         ));
     }
     let euid = unsafe { libc::geteuid() };
+    let dedicated_fallback = PathBuf::from(format!("/tmp/soberano-audiod-{euid}"));
     match fs::symlink_metadata(parent) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -278,8 +279,16 @@ pub fn prepare_socket_dir(socket: &Path) -> Result<()> {
                 ));
             }
             if meta.permissions().mode() & 0o777 != 0o700 {
-                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-                    .with_context(|| format!("tighten permissions on {}", parent.display()))?;
+                if parent == dedicated_fallback {
+                    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+                        .with_context(|| format!("tighten permissions on {}", parent.display()))?;
+                } else {
+                    return Err(anyhow!(
+                        "refusing to chmod pre-existing non-private directory {} (mode {:04o}; expected 0700 or dedicated runtime dir)",
+                        parent.display(),
+                        meta.permissions().mode() & 0o777
+                    ));
+                }
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -420,6 +429,16 @@ mod tests {
         let link = dir.join("symlink-dir");
         std::os::unix::fs::symlink(&priv_dir, &link).unwrap();
         assert!(prepare_socket_dir(&link.join("soberano-audiod.sock")).is_err());
+
+        // Pre-existing non-private user directory MUST NOT have its mode mutated
+        let preexisting = dir.join("user-0755");
+        fs::create_dir_all(&preexisting).unwrap();
+        fs::set_permissions(&preexisting, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(prepare_socket_dir(&preexisting.join("soberano-audiod.sock")).is_err());
+        assert_eq!(
+            fs::symlink_metadata(&preexisting).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
         fs::remove_dir_all(&dir).ok();
     }
 }
