@@ -4,6 +4,7 @@ mod gamepad;
 mod intro;
 mod steam;
 mod style;
+mod switcher;
 mod system;
 mod ui;
 mod widgets;
@@ -34,6 +35,7 @@ Uso:\n\
   soberano-bigpicture-rs --tab <aba>            Aba inicial: todos | instalados | nuvem | recentes | favoritos | proton | nativos\n\
   soberano-bigpicture-rs --qr-login             Abre direto no modal 10-foot de login Steam Guard QR Code\n\
   soberano-bigpicture-rs --storage              Abre direto no Gestor de Armazenamento Steam (discos, mover jogos, cache)\n\
+  soberano-bigpicture-rs --switcher             Abre o Alternador do Console (apps/jogos ativos e espaços, estilo PS5/SteamOS)\n\
   soberano-bigpicture-rs --quick-access         Abre com a gaveta Sistema visível\n\
   soberano-bigpicture-rs --customize            Abre com a gaveta Visual & Materiais visível\n\
   soberano-bigpicture-rs --scan                 Exibe diagnóstico das bibliotecas Steam e artes locais\n\
@@ -124,6 +126,7 @@ fn main() -> ExitCode {
         start_tab: None,
         open_qr_login: false,
         open_storage_manager: false,
+        open_switcher: false,
         start_drawer: StartDrawer::None,
     };
 
@@ -166,6 +169,12 @@ fn main() -> ExitCode {
             "--customize" => opts.start_drawer = StartDrawer::Customize,
             "--qr-login" => opts.open_qr_login = true,
             "--storage" => opts.open_storage_manager = true,
+            "--switcher" => {
+                if switcher::try_signal_running_instance("switcher") {
+                    return ExitCode::SUCCESS;
+                }
+                opts.open_switcher = true;
+            }
             "--tab" => {
                 i += 1;
                 if let Some(v) = args.get(i) {

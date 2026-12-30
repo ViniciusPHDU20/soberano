@@ -18,6 +18,12 @@ use crate::steam::{
     StorageDriveDetail, StorageSnapshot,
 };
 use crate::style::{build_css, material_index, theme_fingerprint, CONSOLE_MATERIALS};
+use crate::switcher::{
+    cleanup_control_socket, close_window as hypr_close_window, discover_companion_tools,
+    focus_or_launch_companion, focus_window as hypr_focus_window,
+    focus_workspace as hypr_focus_workspace, move_window_to_workspace, query_switcher_snapshot,
+    spawn_control_socket_listener, AppCategory, SwitcherSnapshot,
+};
 use crate::system::{
     open_audio_manager, open_theme_manager, play_ui_sound, read_telemetry, run_power_action,
     set_power_profile, set_volume_pct, toggle_mute, TelemetrySnapshot,
@@ -64,6 +70,7 @@ pub struct LaunchOptions {
     pub start_tab: Option<String>,
     pub open_qr_login: bool,
     pub open_storage_manager: bool,
+    pub open_switcher: bool,
     pub start_drawer: StartDrawer,
 }
 
@@ -227,6 +234,10 @@ struct AppState {
     storage_body: GtkBox,
     storage_snapshot: RefCell<Option<StorageSnapshot>>,
     storage_selected_tab: RefCell<usize>,
+    switcher_backdrop: GtkBox,
+    switcher_body: GtkBox,
+    switcher_snapshot: RefCell<SwitcherSnapshot>,
+    switcher_space_filter: Cell<Option<i64>>,
     // Full-viewport 60 FPS Console Boot Intro overlay
     console_intro: ConsoleIntro,
     // Footer toast
@@ -331,6 +342,9 @@ fn build_keys_hud_window(app: &Application) {
                 return glib::ControlFlow::Break;
             }
             while let Ok(ev) = pad_rx.try_recv() {
+                if !w_pad.is_active() {
+                    continue;
+                }
                 if let GamepadEvent::Action(act) = ev {
                     match act {
                         PadAction::Back | PadAction::Shortcuts => w_pad.close(),
@@ -529,6 +543,10 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     btn_account.add_css_class("bp-account-btn");
     btn_account.set_tooltip_text(Some("Conectar conta Steam via QR Code para ver e baixar toda a biblioteca sem abrir o launcher"));
 
+    let btn_open_switcher = Button::with_label("❖ Ativos");
+    btn_open_switcher.add_css_class("bp-chrome-btn");
+    btn_open_switcher.set_tooltip_text(Some("Alternador do Console — Jogos/Apps em execução e Espaços [F4 / Guide+LB]"));
+
     let btn_open_ui = Button::with_label("✦ Visual");
     btn_open_ui.add_css_class("bp-chrome-btn");
     btn_open_ui.set_tooltip_text(Some("Layouts, 12 Materiais e Tema [F2]"));
@@ -538,6 +556,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
 
     topbar.append(&status_capsule);
     topbar.append(&btn_account);
+    topbar.append(&btn_open_switcher);
     topbar.append(&btn_open_ui);
     topbar.append(&btn_open_qa);
     fg_root.append(&topbar);
@@ -674,6 +693,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         ("Start / F1", "Sistema"),
         ("Select / F2", "Visual"),
         ("L3 / F3", "Discos"),
+        ("Guide+LB / F4", "Ativos"),
         ("R3 / Guide / ?", "Atalhos"),
         ("B / Esc", "Voltar"),
     ];
@@ -811,6 +831,8 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     qa_drv_card.append(&qa_drives_box);
     let btn_open_storage = make_action_btn("💾 Gerenciar Discos & Mover Jogos [F3]", false);
     qa_drv_card.append(&btn_open_storage);
+    let btn_open_switcher_qa = make_action_btn("❖ Alternador do Console (Apps & Espaços) [F4]", false);
+    qa_drv_card.append(&btn_open_switcher_qa);
     qa_col.append(&qa_drv_card);
 
     // Power Profile Segmented Card
@@ -1121,6 +1143,20 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     storage_backdrop.append(&storage_card);
     root_overlay.add_overlay(&storage_backdrop);
 
+    // ── Layer 7f: Centered 10-Foot Console Switcher Modal (PS5/SteamOS style) ─
+    let switcher_backdrop = GtkBox::new(Orientation::Vertical, 0);
+    switcher_backdrop.set_halign(Align::Center);
+    switcher_backdrop.set_valign(Align::Center);
+    switcher_backdrop.set_visible(false);
+    let switcher_card = GtkBox::new(Orientation::Vertical, 12);
+    switcher_card.add_css_class("bp-modal");
+    switcher_card.set_size_request(980, 620);
+    let switcher_body = GtkBox::new(Orientation::Vertical, 12);
+    switcher_body.set_vexpand(true);
+    switcher_card.append(&switcher_body);
+    switcher_backdrop.append(&switcher_card);
+    root_overlay.add_overlay(&switcher_backdrop);
+
     // ── Layer 8: Full-Viewport 60 FPS Vector Beastie Console Boot Intro ─────
     let console_intro = ConsoleIntro::new();
     root_overlay.add_overlay(&console_intro.widget);
@@ -1213,6 +1249,10 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         storage_body,
         storage_snapshot: RefCell::new(None),
         storage_selected_tab: RefCell::new(0),
+        switcher_backdrop,
+        switcher_body,
+        switcher_snapshot: RefCell::new(SwitcherSnapshot::default()),
+        switcher_space_filter: Cell::new(None),
         console_intro,
         toast_lbl,
         _gamepad_guard: RefCell::new(None),
@@ -1263,9 +1303,41 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         glib::timeout_add_local_once(Duration::from_millis(350), move || {
             open_storage_manager_modal(&st_st);
         });
+    } else if opts.open_switcher {
+        let st_sw = Rc::clone(&state);
+        glib::timeout_add_local_once(Duration::from_millis(350), move || {
+            open_switcher_modal(&st_sw);
+        });
     }
 
-    // Storage Manager trigger inside Sistema drawer
+    // Control socket listener for `soberano-bigpicture-rs --switcher` (Super+Tab)
+    {
+        let (ctl_tx, ctl_rx) = mpsc::channel::<String>();
+        spawn_control_socket_listener(move |cmd| {
+            let _ = ctl_tx.send(cmd);
+        });
+        let st_ctl = Rc::clone(&state);
+        glib::timeout_add_local(Duration::from_millis(40), move || {
+            while let Ok(cmd) = ctl_rx.try_recv() {
+                if cmd == "switcher" {
+                    if st_ctl.console_intro.is_active() {
+                        st_ctl.console_intro.skip();
+                    }
+                    st_ctl.window.present();
+                    if st_ctl.switcher_backdrop.is_visible() {
+                        close_switcher_modal(&st_ctl);
+                    } else {
+                        open_switcher_modal(&st_ctl);
+                    }
+                } else if cmd == "focus" {
+                    st_ctl.window.present();
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    // Storage Manager & Console Switcher triggers
     {
         let st = Rc::clone(&state);
         btn_open_storage.connect_clicked(move |_| {
@@ -1273,11 +1345,25 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
             open_storage_manager_modal(&st);
         });
     }
+    {
+        let st = Rc::clone(&state);
+        btn_open_switcher.connect_clicked(move |_| {
+            toggle_switcher_modal(&st);
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        btn_open_switcher_qa.connect_clicked(move |_| {
+            set_drawer_page(&st, None);
+            open_switcher_modal(&st);
+        });
+    }
 
     // Guarantee clean desktop restoration & child process teardown when window closes!
     {
         let st = Rc::clone(&state);
         window.connect_close_request(move |_| {
+            cleanup_control_socket();
             if let Some(h) = st.qr_handle.borrow_mut().take() {
                 h.cancel();
             }
@@ -1841,10 +1927,16 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
             }
             if (st.drawer_box.is_visible()
                 || st.drive_backdrop.is_visible()
-                || st.storage_backdrop.is_visible())
+                || st.storage_backdrop.is_visible()
+                || st.switcher_backdrop.is_visible())
                 && !matches!(
                     key,
-                    gdk::Key::Escape | gdk::Key::F1 | gdk::Key::F2 | gdk::Key::F3 | gdk::Key::F11
+                    gdk::Key::Escape
+                        | gdk::Key::F1
+                        | gdk::Key::F2
+                        | gdk::Key::F3
+                        | gdk::Key::F4
+                        | gdk::Key::F11
                 )
             {
                 return glib::Propagation::Proceed;
@@ -1908,6 +2000,10 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
                     } else {
                         open_storage_manager_modal(&st);
                     }
+                    glib::Propagation::Stop
+                }
+                gdk::Key::F4 => {
+                    toggle_switcher_modal(&st);
                     glib::Propagation::Stop
                 }
                 gdk::Key::question | gdk::Key::h | gdk::Key::H => {
@@ -2265,6 +2361,12 @@ fn step_storage_drive_tab(st: &Rc<AppState>, delta: isize) {
 }
 
 fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
+    // Hard focus guard: evdev reads kernel input directly regardless of Wayland
+    // window focus, so drop every gamepad action whenever Big Picture is not the
+    // active focused surface (e.g. while a launched game is running in front).
+    if !st.window.is_active() {
+        return;
+    }
     if st.console_intro.is_active() {
         st.console_intro.skip();
         return;
@@ -2307,7 +2409,37 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
             }
             return;
         }
+        PadAction::Switcher => {
+            toggle_switcher_modal(st);
+            return;
+        }
         _ => {}
+    }
+
+    if st.switcher_backdrop.is_visible() {
+        match action {
+            PadAction::Back => close_switcher_modal(st),
+            PadAction::PrevTab => step_switcher_space_filter(st, -1),
+            PadAction::NextTab => step_switcher_space_filter(st, 1),
+            PadAction::Up | PadAction::Left => {
+                if step_container_focus(&st.window, st.switcher_backdrop.upcast_ref(), -1) {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Down | PadAction::Right => {
+                if step_container_focus(&st.window, st.switcher_backdrop.upcast_ref(), 1) {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Confirm => {
+                activate_focused_control(&st.window, st.switcher_backdrop.upcast_ref());
+            }
+            PadAction::Info => {
+                close_first_non_console_switcher_app(st);
+            }
+            _ => {}
+        }
+        return;
     }
 
     if st.storage_backdrop.is_visible() {
@@ -2527,7 +2659,8 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
         | PadAction::VolumeUp
         | PadAction::VolumeDown
         | PadAction::ToggleMute
-        | PadAction::ToggleFullscreen => {}
+        | PadAction::ToggleFullscreen
+        | PadAction::Switcher => {}
     }
 }
 
@@ -2610,6 +2743,7 @@ fn any_overlay_visible(st: &AppState) -> bool {
         || st.qr_backdrop.is_visible()
         || st.drive_backdrop.is_visible()
         || st.storage_backdrop.is_visible()
+        || st.switcher_backdrop.is_visible()
 }
 
 fn close_all_modals(st: &Rc<AppState>) {
@@ -2621,7 +2755,413 @@ fn close_all_modals(st: &Rc<AppState>) {
     st.qr_backdrop.set_visible(false);
     st.drive_backdrop.set_visible(false);
     st.storage_backdrop.set_visible(false);
+    st.switcher_backdrop.set_visible(false);
     st.dim_scrim.set_visible(any_overlay_visible(st));
+}
+
+fn close_switcher_modal(st: &Rc<AppState>) {
+    st.switcher_backdrop.set_visible(false);
+    st.dim_scrim.set_visible(any_overlay_visible(st));
+    play_ui_sound("close", st.cfg.borrow().sounds_enabled);
+}
+
+fn toggle_switcher_modal(st: &Rc<AppState>) {
+    if st.switcher_backdrop.is_visible() {
+        close_switcher_modal(st);
+    } else {
+        open_switcher_modal(st);
+    }
+}
+
+fn focus_switcher_default(st: &Rc<AppState>, first_card_btn: Option<gtk4::Widget>) {
+    if let Some(btn) = first_card_btn {
+        btn.grab_focus();
+    } else {
+        focus_first_control(&st.window, st.switcher_body.upcast_ref());
+    }
+}
+
+fn open_switcher_modal(st: &Rc<AppState>) {
+    close_all_modals(st);
+    st.drawer_box.set_visible(false);
+    st.switcher_space_filter.set(None);
+    *st.switcher_snapshot.borrow_mut() = query_switcher_snapshot();
+    let first_btn = render_switcher_modal(st);
+    st.switcher_backdrop.set_visible(true);
+    st.dim_scrim.set_visible(true);
+    focus_switcher_default(st, first_btn);
+    play_ui_sound("open", st.cfg.borrow().sounds_enabled);
+}
+
+fn step_switcher_space_filter(st: &Rc<AppState>, delta: isize) {
+    let space_ids: Vec<Option<i64>> = {
+        let snap = st.switcher_snapshot.borrow();
+        let mut ids = vec![None];
+        for sp in &snap.spaces {
+            ids.push(Some(sp.id));
+        }
+        ids
+    };
+    if space_ids.len() <= 1 {
+        return;
+    }
+    let cur = st.switcher_space_filter.get();
+    let idx = space_ids.iter().position(|x| *x == cur).unwrap_or(0) as isize;
+    let next = (idx + delta).rem_euclid(space_ids.len() as isize) as usize;
+    st.switcher_space_filter.set(space_ids[next]);
+    let first_btn = render_switcher_modal(st);
+    focus_switcher_default(st, first_btn);
+    play_ui_sound("workspace", st.cfg.borrow().sounds_enabled);
+}
+
+fn close_first_non_console_switcher_app(st: &Rc<AppState>) {
+    let filter_ws = st.switcher_space_filter.get();
+    let target = {
+        let snap = st.switcher_snapshot.borrow();
+        snap.apps
+            .iter()
+            .find(|a| {
+                !a.category.is_console() && filter_ws.map(|w| a.workspace_id == w).unwrap_or(true)
+            })
+            .cloned()
+    };
+    if let Some(app) = target {
+        if hypr_close_window(&app.address) {
+            play_ui_sound("close", st.cfg.borrow().sounds_enabled);
+            show_toast(st, &format!("Encerrando {}...", app.display_name));
+            let st_ref = Rc::clone(st);
+            glib::timeout_add_local_once(Duration::from_millis(240), move || {
+                if st_ref.switcher_backdrop.is_visible() {
+                    *st_ref.switcher_snapshot.borrow_mut() = query_switcher_snapshot();
+                    let first_btn = render_switcher_modal(&st_ref);
+                    focus_switcher_default(&st_ref, first_btn);
+                }
+            });
+        }
+    }
+}
+
+fn render_switcher_modal(st: &Rc<AppState>) -> Option<gtk4::Widget> {
+    clear_box(&st.switcher_body);
+    let snap = st.switcher_snapshot.borrow().clone();
+    let filter_ws = st.switcher_space_filter.get();
+    let mut first_card_btn: Option<gtk4::Widget> = None;
+
+    // Header
+    let hdr = GtkBox::new(Orientation::Horizontal, 12);
+    hdr.set_valign(Align::Center);
+    let hdr_left = GtkBox::new(Orientation::Vertical, 2);
+    hdr_left.set_hexpand(true);
+    let title = Label::new(Some("❖  ALTERNADOR DO CONSOLE"));
+    title.add_css_class("bp-drawer-card-title");
+    title.set_halign(Align::Start);
+    let sub = Label::new(Some(
+        "A / Enter: Retomar  •  X: Encerrar app  •  LB / RB: Filtrar espaços  •  B / Esc: Fechar",
+    ));
+    sub.add_css_class("bp-hint");
+    sub.set_halign(Align::Start);
+    hdr_left.append(&title);
+    hdr_left.append(&sub);
+
+    let count_lbl = Label::new(Some(&format!(
+        "{} ativo(s) • {} espaço(s)",
+        snap.apps.len(),
+        snap.spaces.len()
+    )));
+    count_lbl.add_css_class("bp-meta-tag-accent");
+
+    let btn_refresh = Button::with_label("↻ Atualizar");
+    btn_refresh.add_css_class("bp-chrome-btn");
+    {
+        let st_r = Rc::clone(st);
+        btn_refresh.connect_clicked(move |_| {
+            *st_r.switcher_snapshot.borrow_mut() = query_switcher_snapshot();
+            let first_btn = render_switcher_modal(&st_r);
+            focus_switcher_default(&st_r, first_btn);
+        });
+    }
+
+    let btn_close = Button::with_label("✕ Fechar");
+    btn_close.add_css_class("bp-chrome-btn");
+    {
+        let st_c = Rc::clone(st);
+        btn_close.connect_clicked(move |_| close_switcher_modal(&st_c));
+    }
+
+    hdr.append(&hdr_left);
+    hdr.append(&count_lbl);
+    hdr.append(&btn_refresh);
+    hdr.append(&btn_close);
+    st.switcher_body.append(&hdr);
+
+    // Console Spaces Strip (only occupied spaces + "+ Novo Espaço")
+    let spaces_row = GtkBox::new(Orientation::Horizontal, 8);
+    let btn_all = Button::with_label(&format!("Todos ({})", snap.apps.len()));
+    btn_all.add_css_class("bp-drive-tab");
+    if filter_ws.is_none() {
+        btn_all.add_css_class("active");
+    }
+    {
+        let st_a = Rc::clone(st);
+        btn_all.connect_clicked(move |_| {
+            st_a.switcher_space_filter.set(None);
+            let first_btn = render_switcher_modal(&st_a);
+            focus_switcher_default(&st_a, first_btn);
+        });
+    }
+    spaces_row.append(&btn_all);
+
+    for sp in &snap.spaces {
+        let icon = if sp.has_game {
+            "🎮 "
+        } else if sp.has_console {
+            "◈ "
+        } else {
+            ""
+        };
+        let cur_tag = if sp.is_active { " • atual" } else { "" };
+        let b = Button::with_label(&format!(
+            "{icon}Espaço {} ({}){cur_tag}",
+            sp.id, sp.window_count
+        ));
+        b.add_css_class("bp-drive-tab");
+        if filter_ws == Some(sp.id) {
+            b.add_css_class("active");
+        }
+        let sp_id = sp.id;
+        let st_sp = Rc::clone(st);
+        b.connect_clicked(move |_| {
+            if st_sp.switcher_space_filter.get() == Some(sp_id) {
+                hypr_focus_workspace(sp_id);
+                close_switcher_modal(&st_sp);
+            } else {
+                st_sp.switcher_space_filter.set(Some(sp_id));
+                let first_btn = render_switcher_modal(&st_sp);
+                focus_switcher_default(&st_sp, first_btn);
+            }
+        });
+        spaces_row.append(&b);
+    }
+
+    if snap.hyprland_connected {
+        let next_id = snap.next_empty_space_id;
+        let btn_new_sp = Button::with_label(&format!("+ Espaço {next_id}"));
+        btn_new_sp.add_css_class("bp-drive-tab");
+        btn_new_sp.set_tooltip_text(Some("Abrir novo espaço limpo no compositor"));
+        let st_n = Rc::clone(st);
+        btn_new_sp.connect_clicked(move |_| {
+            if hypr_focus_workspace(next_id) {
+                show_toast(&st_n, &format!("Trocado para Espaço {next_id}"));
+                close_switcher_modal(&st_n);
+            }
+        });
+        spaces_row.append(&btn_new_sp);
+    }
+    st.switcher_body.append(&spaces_row);
+
+    // Running Apps / Games Cards
+    let list_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+    let cards_col = GtkBox::new(Orientation::Vertical, 10);
+    cards_col.set_margin_end(4);
+
+    let visible_apps: Vec<_> = snap
+        .apps
+        .iter()
+        .filter(|a| filter_ws.map(|w| a.workspace_id == w).unwrap_or(true))
+        .collect();
+
+    if !snap.hyprland_connected {
+        let empty = make_drawer_card("Compositor Hyprland não detectado");
+        let l = Label::new(Some(
+            "O Alternador do Console usa o IPC nativo do Hyprland para listar, retomar e encerrar jogos e apps.",
+        ));
+        l.add_css_class("bp-hint");
+        l.set_wrap(true);
+        l.set_halign(Align::Start);
+        empty.append(&l);
+        cards_col.append(&empty);
+    } else if visible_apps.is_empty() {
+        let empty = make_drawer_card("Nenhum app ativo neste espaço");
+        let l = Label::new(Some(
+            "Inicie um jogo na biblioteca ou abra um aplicativo rápido na barra inferior.",
+        ));
+        l.add_css_class("bp-hint");
+        l.set_halign(Align::Start);
+        empty.append(&l);
+        cards_col.append(&empty);
+    } else {
+        for app in visible_apps {
+            let card = GtkBox::new(Orientation::Horizontal, 14);
+            card.add_css_class(if app.category.is_game() {
+                "bp-switcher-card-game"
+            } else {
+                "bp-switcher-card"
+            });
+            card.set_valign(Align::Center);
+
+            let glyph = Label::new(Some(app.category.glyph()));
+            glyph.add_css_class("bp-switcher-glyph");
+            glyph.set_width_chars(2);
+            card.append(&glyph);
+
+            let info = GtkBox::new(Orientation::Vertical, 5);
+            info.set_hexpand(true);
+
+            let title_lbl = Label::new(Some(&app.display_name));
+            title_lbl.add_css_class("bp-switcher-title");
+            title_lbl.set_halign(Align::Start);
+            title_lbl.set_hexpand(true);
+            title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+            let meta_line = GtkBox::new(Orientation::Horizontal, 8);
+            meta_line.set_valign(Align::Center);
+
+            let cat_badge = Label::new(Some(app.category.badge()));
+            cat_badge.add_css_class(if app.category.is_game() {
+                "bp-switcher-badge-game"
+            } else {
+                "bp-switcher-badge"
+            });
+            meta_line.append(&cat_badge);
+
+            let ws_badge = Label::new(Some(&format!("Espaço {}", app.workspace_id)));
+            ws_badge.add_css_class("bp-switcher-badge");
+            meta_line.append(&ws_badge);
+
+            if app.fullscreen {
+                let fs_badge = Label::new(Some("TELA CHEIA"));
+                fs_badge.add_css_class("bp-switcher-badge");
+                meta_line.append(&fs_badge);
+            }
+
+            let sub_lbl = Label::new(Some(&format!("{}  •  PID {}", app.class, app.pid)));
+            sub_lbl.add_css_class("bp-switcher-sub");
+            sub_lbl.set_halign(Align::Start);
+            sub_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            meta_line.append(&sub_lbl);
+
+            info.append(&title_lbl);
+            info.append(&meta_line);
+            card.append(&info);
+
+            let acts = GtkBox::new(Orientation::Horizontal, 8);
+            acts.set_valign(Align::Center);
+
+            let resume_label = if app.category.is_console() {
+                "▶ Voltar"
+            } else if app.category == AppCategory::Game {
+                "▶ Retomar Jogo"
+            } else {
+                "▶ Focar"
+            };
+            let btn_focus = Button::with_label(resume_label);
+            btn_focus.add_css_class(if app.category.is_game() {
+                "bp-btn-primary"
+            } else {
+                "bp-action-row"
+            });
+            if first_card_btn.is_none() {
+                first_card_btn = Some(btn_focus.clone().upcast());
+            }
+            {
+                let addr = app.address.clone();
+                let is_console = app.category.is_console();
+                let name = app.display_name.clone();
+                let st_f = Rc::clone(st);
+                btn_focus.connect_clicked(move |_| {
+                    if is_console {
+                        close_switcher_modal(&st_f);
+                        return;
+                    }
+                    if hypr_focus_window(&addr) {
+                        play_ui_sound("open", st_f.cfg.borrow().sounds_enabled);
+                        show_toast(&st_f, &format!("Retomando {name}"));
+                        close_switcher_modal(&st_f);
+                    }
+                });
+            }
+            acts.append(&btn_focus);
+
+            if !app.category.is_console() && app.workspace_id != snap.active_workspace_id {
+                let btn_bring = Button::with_label("↳ Trazer Aqui");
+                btn_bring.add_css_class("bp-action-row");
+                let addr = app.address.clone();
+                let active_ws = snap.active_workspace_id;
+                let name = app.display_name.clone();
+                let st_m = Rc::clone(st);
+                btn_bring.connect_clicked(move |_| {
+                    if move_window_to_workspace(&addr, active_ws) {
+                        hypr_focus_window(&addr);
+                        show_toast(&st_m, &format!("{name} movido para Espaço {active_ws}"));
+                        close_switcher_modal(&st_m);
+                    }
+                });
+                acts.append(&btn_bring);
+            }
+
+            if !app.category.is_console() {
+                let btn_kill = Button::with_label("✕ Encerrar");
+                btn_kill.add_css_class("bp-danger-row");
+                let addr = app.address.clone();
+                let name = app.display_name.clone();
+                let st_k = Rc::clone(st);
+                btn_kill.connect_clicked(move |_| {
+                    if hypr_close_window(&addr) {
+                        play_ui_sound("close", st_k.cfg.borrow().sounds_enabled);
+                        show_toast(&st_k, &format!("Encerrando {name}..."));
+                        let st_ref = Rc::clone(&st_k);
+                        glib::timeout_add_local_once(Duration::from_millis(240), move || {
+                            if st_ref.switcher_backdrop.is_visible() {
+                                *st_ref.switcher_snapshot.borrow_mut() = query_switcher_snapshot();
+                                let first_btn = render_switcher_modal(&st_ref);
+                                focus_switcher_default(&st_ref, first_btn);
+                            }
+                        });
+                    }
+                });
+                acts.append(&btn_kill);
+            }
+
+            card.append(&acts);
+            cards_col.append(&card);
+        }
+    }
+
+    list_scroll.set_child(Some(&cards_col));
+    st.switcher_body.append(&list_scroll);
+
+    // Footer: Console Companion Quick Launchers (PS5 Control Center bar)
+    let companions = discover_companion_tools();
+    if !companions.is_empty() {
+        let comp_row = GtkBox::new(Orientation::Horizontal, 8);
+        let comp_lbl = Label::new(Some("ACESSO RÁPIDO:"));
+        comp_lbl.add_css_class("bp-drawer-card-title");
+        comp_lbl.set_valign(Align::Center);
+        comp_row.append(&comp_lbl);
+
+        for tool in companions {
+            let b = Button::with_label(&format!("{}  {}", tool.glyph, tool.label));
+            b.add_css_class("bp-action-row");
+            let snap_c = snap.clone();
+            let st_t = Rc::clone(st);
+            b.connect_clicked(move |_| match focus_or_launch_companion(&tool, &snap_c) {
+                Ok(msg) => {
+                    play_ui_sound("open", st_t.cfg.borrow().sounds_enabled);
+                    show_toast(&st_t, &msg);
+                    close_switcher_modal(&st_t);
+                }
+                Err(e) => show_toast(&st_t, &e),
+            });
+            comp_row.append(&b);
+        }
+        st.switcher_body.append(&comp_row);
+    }
+
+    first_card_btn
 }
 
 fn toggle_keys_modal(st: &Rc<AppState>) {
@@ -2700,6 +3240,7 @@ fn build_keybinds_card<F: Fn() + 'static>(
         ("Start / Menu (F1)", "Gaveta Sistema (Conta QR, Áudio, Energia)"),
         ("Select / View (F2)", "Gaveta Visual (4 Layouts & 12 Materiais)"),
         ("L3  ou  Guide + Y", "Gestor de Armazenamento (F3)"),
+        ("Guide + LB / RB", "Alternador do Console — Jogos & Espaços (F4)"),
         ("R3 / Guide / Sel+Start", "Abrir ou fechar esta tela de Atalhos (?)"),
         ("Guide + ↑/↓ · X · B", "Volume ±5% (ou LT/RT) · Mudo · Tela Cheia"),
     ];
@@ -2710,6 +3251,7 @@ fn build_keybinds_card<F: Fn() + 'static>(
         ("/ (Barra)", "Filtrar jogos pelo nome ou AppID"),
         ("?  ou  H", "Abrir / fechar esta lista de atalhos"),
         ("F3", "Gestor de Armazenamento (Discos, Mover, Cache)"),
+        ("F4  ou  Super + Tab", "Alternador do Console (Apps ativos & Espaços)"),
         ("F11", "Alternar modo tela cheia / janela"),
         ("Super + K / H", "Abrir HUD de atalhos mesmo sobre o jogo"),
         ("Super + O", "Abrir Mixer Áudio Soberano (PipeWire)"),

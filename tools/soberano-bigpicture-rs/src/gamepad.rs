@@ -100,6 +100,7 @@ pub enum PadAction {
     QuickAccess,      // Start / Menu (Sistema F1)
     Appearance,       // Select / View (Visual F2)
     Storage,          // L3 or Guide + Y (Armazenamento F3)
+    Switcher,         // Guide + LB / Guide + RB (Alternador do Console F4)
     Shortcuts,        // R3, Guide short-tap, or Select + Start (Atalhos ?)
     VolumeUp,         // Guide + Up / Guide + RT
     VolumeDown,       // Guide + Down / Guide + LT
@@ -314,8 +315,22 @@ impl ChordState {
                     Some(PadAction::Favorite)
                 }
             }
-            BTN_TL => Some(PadAction::PrevTab),
-            BTN_TR => Some(PadAction::NextTab),
+            BTN_TL => {
+                if self.guide_held {
+                    self.guide_consumed = true;
+                    Some(PadAction::Switcher)
+                } else {
+                    Some(PadAction::PrevTab)
+                }
+            }
+            BTN_TR => {
+                if self.guide_held {
+                    self.guide_consumed = true;
+                    Some(PadAction::Switcher)
+                } else {
+                    Some(PadAction::NextTab)
+                }
+            }
             BTN_THUMBL => Some(PadAction::Storage),
             BTN_THUMBR => Some(PadAction::Shortcuts),
             _ => None,
@@ -809,11 +824,13 @@ mod tests {
         assert_eq!(chords.map_direction(PadAction::Up), PadAction::VolumeUp);
         assert_eq!(chords.on_button(BTN_MODE, false), None);
 
-        // Guide + Y -> Storage, Guide + X -> ToggleMute, Guide + B -> Fullscreen
+        // Guide + Y -> Storage, Guide + X -> ToggleMute, Guide + B -> Fullscreen, Guide + LB/RB -> Switcher
         assert_eq!(chords.on_button(BTN_MODE, true), None);
         assert_eq!(chords.on_button(BTN_NORTH, true), Some(PadAction::Storage));
         assert_eq!(chords.on_button(BTN_WEST, true), Some(PadAction::ToggleMute));
         assert_eq!(chords.on_button(BTN_EAST, true), Some(PadAction::ToggleFullscreen));
+        assert_eq!(chords.on_button(BTN_TL, true), Some(PadAction::Switcher));
+        assert_eq!(chords.on_button(BTN_TR, true), Some(PadAction::Switcher));
         assert_eq!(chords.on_button(BTN_MODE, false), None);
     }
 

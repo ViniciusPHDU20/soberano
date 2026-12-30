@@ -616,6 +616,52 @@ pub fn build_css(cfg: &BigPictureConfig) -> String {
             box-shadow: 0 28px 80px rgba(0, 0, 0, 0.78);\n\
             padding: 24px 26px;\n\
         }}\n\
+        /* 10-foot Console Switcher (PS5 / SteamOS style) */\n\
+        .bp-switcher-card {{\n\
+            background-color: alpha(@view_bg_color, 0.78);\n\
+            border: 1px solid alpha(@window_fg_color, 0.14);\n\
+            border-radius: {card_r}px;\n\
+            padding: 14px 16px;\n\
+        }}\n\
+        .bp-switcher-card-game {{\n\
+            background-color: alpha(@accent_color, 0.12);\n\
+            border: 1px solid alpha(@accent_color, 0.62);\n\
+            border-radius: {card_r}px;\n\
+            padding: 14px 16px;\n\
+        }}\n\
+        .bp-switcher-glyph {{\n\
+            font-size: 24px;\n\
+            font-weight: 800;\n\
+            color: @accent_color;\n\
+        }}\n\
+        .bp-switcher-title {{\n\
+            font-size: 14.5px;\n\
+            font-weight: 900;\n\
+            color: @window_fg_color;\n\
+        }}\n\
+        .bp-switcher-sub {{\n\
+            font-size: 11px;\n\
+            font-weight: 600;\n\
+            color: alpha(@window_fg_color, 0.64);\n\
+        }}\n\
+        .bp-switcher-badge {{\n\
+            background-color: alpha(@card_bg_color, 0.85);\n\
+            border: 1px solid alpha(@window_fg_color, 0.18);\n\
+            border-radius: {pill_r}px;\n\
+            padding: 2px 8px;\n\
+            font-size: 10px;\n\
+            font-weight: 800;\n\
+            color: alpha(@window_fg_color, 0.82);\n\
+        }}\n\
+        .bp-switcher-badge-game {{\n\
+            background-color: @accent_bg_color;\n\
+            border: 1px solid @accent_color;\n\
+            border-radius: {pill_r}px;\n\
+            padding: 2px 8px;\n\
+            font-size: 10px;\n\
+            font-weight: 900;\n\
+            color: @accent_fg_color;\n\
+        }}\n\
         /* 10-foot Storage Manager */\n\
         button.bp-drive-tab {{\n\
             background-image: none;\n\
