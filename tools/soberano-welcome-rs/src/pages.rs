@@ -110,8 +110,8 @@ pub const PAGES: &[WelcomePage] = &[
         speech: "E aí! Eu sou o mascote do projeto e vou te apresentar passo a passo como o Soberano funciona, onde cada pasta mora e como deixar tudo do seu jeito!",
         body: PageBody::HeroCards {
             stats: &[
-                StatChip { value: "26+", label: "Ferramentas em Rust" },
-                StatChip { value: "23 + Loja", label: "Temas Completos" },
+                StatChip { value: "31", label: "Binários em Rust" },
+                StatChip { value: "49", label: "Temas (23 + Loja)" },
                 StatChip { value: "120", label: "Layouts nas Ferramentas" },
                 StatChip { value: "100%", label: "Adaptativo ao Wallpaper" },
             ],
@@ -179,7 +179,7 @@ pub const PAGES: &[WelcomePage] = &[
                     depth: 1,
                     path: "config/hypr/",
                     badge: "LUA",
-                    desc: "Compositor Hyprland modular: variables.lua, keybinds.lua, autostart.lua, windowrules.lua e seus arquivos user_*.lua preservados.",
+                    desc: "Compositor Hyprland modular: variables.lua, binds.lua, autostart.lua, windowrules.lua e seus arquivos user_*.lua preservados.",
                 },
                 FolderNode {
                     depth: 1,
@@ -191,7 +191,7 @@ pub const PAGES: &[WelcomePage] = &[
                     depth: 1,
                     path: "tools/",
                     badge: "RUST",
-                    desc: "Código-fonte das 26+ ferramentas Rust + build.sh (recompila otimizado com -C target-cpu=native).",
+                    desc: "Código-fonte das 29 crates Rust (31 binários nativos) + build.sh (recompila otimizado com -C target-cpu=native).",
                 },
                 FolderNode {
                     depth: 1,
@@ -224,7 +224,7 @@ pub const PAGES: &[WelcomePage] = &[
                     desc: "Symlinks diretos (soberano-theme, soberano-files, soberano-welcome, soberano-doctor) acessíveis em qualquer terminal.",
                 },
             ],
-            tip: "Dica de ouro: para adicionar atalhos ou comandos próprios sem conflitar com atualizações futuras, edite ~/dotfiles/config/hypr/config/user_keybinds.lua ou user_autostart.lua.",
+            tip: "Dica de ouro: para adicionar atalhos ou comandos próprios sem conflitar com atualizações futuras, edite ~/dotfiles/config/hypr/config/user_binds.lua ou user_autostart.lua.",
         },
         actions: &[
             ActionButton {

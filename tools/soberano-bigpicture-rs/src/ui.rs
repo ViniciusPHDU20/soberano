@@ -1006,7 +1006,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
                         .map(|()| "Sessão dedicada removida da tela de login.")
                 } else {
                     install_dedicated_session_via_pkexec()
-                        .map(|()| "Sessão dedicada instalada! Pressione F2 no Greeter para escolher.")
+                        .map(|()| "Sessão dedicada instalada! Use Tab ou clique em BIG PICTURE no Greeter.")
                 };
                 let _ = tx.send(res);
             });

@@ -3,7 +3,7 @@
 # Soberano System Updater & Multi-CPU Native Source Compiler
 # Supports choosing per-update between:
 #   - fast   : binary pacman -Syu + AUR + dotfiles
-#   - aur    : pacman -Syu + rebuild AUR packages & all 24 Rust tools for host CPU
+#   - aur    : pacman -Syu + rebuild AUR packages & native Rust suite for host CPU
 #   - source : Gentoo-style makepkg native source compilation via pkgctl/ABS + AUR + Rust
 # ==============================================================================
 set -euo pipefail
@@ -451,9 +451,9 @@ if [ "$DRY_RUN" = true ]; then
     printf " • Updates AUR:         %d pacote(s) [%s]\n" "${#PENDING_AUR[@]}" "${PENDING_AUR[*]:-nenhum}"
     if [ "$MODE" != "fast" ]; then
         if native_suite_is_current ""; then
-            printf " • Suíte Rust (24 bin): verificação rápida --if-stale (%s)\n" "$NATIVE_STAMP_REASON"
+            printf " • Suíte Rust nativa:   verificação rápida --if-stale (%s)\n" "$NATIVE_STAMP_REASON"
         else
-            printf " • Suíte Rust (24 bin): compilação nativa completa (%s)\n" "$NATIVE_STAMP_REASON"
+            printf " • Suíte Rust nativa:   compilação nativa completa (%s)\n" "$NATIVE_STAMP_REASON"
         fi
     fi
     if [ "$MODE" = "source" ] && [ ${#PENDING_REPO[@]} -gt 0 ]; then

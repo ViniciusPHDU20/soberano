@@ -67,7 +67,7 @@ for arg in "$@"; do
             cat <<EOF
 Soberano — Desktop Wayland em Rust (Installer)
 Usage: ./install.sh [OPTIONS]
-  --minimal                 Perfil enxuto (núcleo Hyprland + soberano-bar-rs + 25 ferramentas Rust)
+  --minimal                 Perfil enxuto (núcleo Hyprland + soberano-bar-rs + suíte Rust nativa)
   --full                    Perfil completo (padrão)
   --binary                  Pré-compilado rápido (pacotes repo/AUR + suíte Rust portátil)
   --partial, --hybrid       Parcial / Híbrido (pacotes binários + compila suíte Rust na CPU)
@@ -1714,18 +1714,18 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
         --msgbox \
 "\Zb\Z2O Ecossistema Soberano está pronto para uso!\ZB\Zn
 
-\ZbPrincipais Atalhos (25 Ferramentas Nativas em Rust):\Zn
- • \ZbSuper + Enter:\Zn     Terminal Kitty
- • \ZbSuper + D / V / C:\Zn Launcher (13 layouts) / Clipboard Visual / Calculadora
- • \ZbPrint / Super + P:\Zn Captura + Editor Vetorial / Conta-Gotas 11x11
- • \ZbSuper + Ctrl + B:\Zn  Studio (48 Temas · 26 Barras · Menu · Bloqueio · Loja)
- • \ZbSuper + Shift + B:\Zn Soberano Big Picture (Modo Console Steam · F2 no Login)
- • \ZbSuper + W / M:\Zn     Galeria Wallpapers + Oficina Steam / Monitores & Hz
+\ZbPrincipais Atalhos (31 Binários Nativos em Rust):\Zn
+ • \ZbSuper + Enter / E:\Zn  Terminal Kitty / Soberano Files (Arquivos & .svault)
+ • \ZbSuper + D / V / C:\Zn  Launcher (20 layouts) / Clipboard Visual / Calculadora
+ • \ZbPrint / Super + P:\Zn  Captura + Editor Vetorial / Conta-Gotas 11x11
+ • \ZbSuper + Ctrl + B:\Zn   Studio (49 Temas · 26 Barras · Menu · Bloqueio · Loja)
+ • \ZbSuper + Shift + B:\Zn  Soberano Big Picture (Console Steam · Tab/Clique no Login)
+ • \ZbSuper + W / M:\Zn      Galeria Wallpapers + Oficina Steam / Monitores & Hz
  • \ZbSuper + A / Alt+Tab:\Zn Overview de Workspaces / Switcher Ao Vivo
- • \ZbSuper + L / X:\Zn     Bloqueio 60 FPS WGSL / Sessão & Hibernação S4
+ • \ZbSuper + L / X:\Zn      Bloqueio 60 FPS WGSL / Sessão & Hibernação S4
  • \ZbSuper + Alt + O / U:\Zn Gestor Áudio PipeWire / Central Updates & Autônomo
- • \ZbSuper + G / K:\Zn     GameMode / Guia Completo de Atalhos
- • \Zbsoberano-doctor:\Zn   Auditoria forense e auto-cura (--fix --report)
+ • \ZbSuper + G / K:\Zn      GameMode / Guia Completo de Atalhos
+ • \Zbsoberano-doctor:\Zn    Auditoria forense e auto-cura (--fix --report)
 
 $(if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then echo "Sua sessão atual foi 100% atualizada sem reiniciar!"; elif [ "$INSTALL_GREETD" = true ]; then echo "Login gráfico \ZbSoberano Greeter (60 FPS WGSL)\Zn ativo no boot! Reinicie ou digite \Zb\Z2start-hyprland\ZB\Zn agora."; else echo "Para iniciar seu desktop agora mesmo, digite:\n   \Zb\Z2start-hyprland\ZB\Zn"; fi)" \
         22 78

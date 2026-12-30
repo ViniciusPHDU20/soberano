@@ -64,7 +64,7 @@ const SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         category: CategoryId::Rice,
         name: "Temas Soberano (Studio)",
-        desc: "Alterna entre 23 bundles completos e 26 barras Wayle (cores, cursores, som e shader)",
+        desc: "Alterna entre 49 temas (23 nativos + 26 Loja) e 26 barras Soberano Bar (cores, cursores, som e shader)",
         keys: &[("SUPER", "+"), ("CTRL", "+"), ("B", "")],
         search_tags: "temas bundles completos soberano studio barra layout cores wallpaper sons cursores portal baphomet chronos sonar origami tape biolum",
         requires_live_wallpaper: false,
@@ -127,10 +127,10 @@ const SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         category: CategoryId::Rice,
-        name: "Reiniciar Barra Wayle",
-        desc: "Recarrega o serviço da barra Wayle ao vivo",
+        name: "Reiniciar Barra Soberano",
+        desc: "Recarrega o serviço soberano-bar-rs ao vivo",
         keys: &[("SUPER", "+"), ("ALT", "+"), ("R", "")],
-        search_tags: "recarregar refresh interface wayle",
+        search_tags: "recarregar refresh interface barra soberano-bar wayle",
         requires_live_wallpaper: false,
     },
     // Window Management
@@ -259,7 +259,7 @@ const SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         category: CategoryId::Utils,
         name: "Soberano Launcher (Apps + Calc + Ações)",
-        desc: "Lançador nativo em Rust nos 48 temas (prefixos >, =, v:, w:)",
+        desc: "Lançador nativo em Rust nos 49 temas (prefixos >, =, v:, w:)",
         keys: &[("SUPER", "+"), ("D", "")],
         search_tags: "lancador apps launcher soberano dmenu buscar programas",
         requires_live_wallpaper: false,

@@ -926,12 +926,35 @@ if [ -s "$DOTFILES_DIR/config/hypr/config/hardware.lua" ]; then
     rec_ok "Perfil hardware.lua" "Presente e carregável pelo Hyprland"
 else
     rec_warn "Perfil hardware.lua" "Ausente ou vazio em config/hypr/config/hardware.lua"
-    if [ "$DO_FIX" = true ] && [ -x "$DOTFILES_DIR/scripts/soberano-hardware-probe.sh" ]; then
-        if bash "$DOTFILES_DIR/scripts/soberano-hardware-probe.sh" >/dev/null 2>&1 \
-            && [ -s "$DOTFILES_DIR/config/hypr/config/hardware.lua" ]; then
-            rec_fix "Perfil hardware.lua" "Regerado automaticamente via soberano-hardware-probe.sh"
+    if [ "$DO_FIX" = true ]; then
+        _hw_kb="us"
+        if command -v localectl >/dev/null 2>&1; then
+            _x11_kb="$(localectl status 2>/dev/null | awk -F': ' '/X11 Layout/ {print $2; exit}' | xargs || true)"
+            [ -n "$_x11_kb" ] && _hw_kb="$_x11_kb"
+        fi
+        mkdir -p "$DOTFILES_DIR/config/hypr/config" 2>/dev/null || true
+        {
+            printf -- '-- Auto-recuperado por soberano-doctor --fix\n'
+            printf 'KB_LAYOUT = "%s"\n' "$_hw_kb"
+            printf 'hl.env("XDG_CURRENT_DESKTOP", "Hyprland")\n'
+            printf 'hl.env("XDG_SESSION_TYPE", "wayland")\n'
+            printf 'hl.env("XDG_SESSION_DESKTOP", "Hyprland")\n'
+            printf 'hl.env("QT_QPA_PLATFORM", "wayland;xcb")\n'
+            printf 'hl.env("GDK_BACKEND", "wayland,x11,*")\n'
+            printf 'hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "1" })\n'
+            if [ -e /dev/nvidia0 ]; then
+                printf 'hl.env("LIBVA_DRIVER_NAME", "nvidia")\n'
+                printf 'hl.env("__GLX_VENDOR_LIBRARY_NAME", "nvidia")\n'
+                printf 'hl.env("NVD_BACKEND", "direct")\n'
+                printf 'hl.config({ cursor = { no_hardware_cursors = 2 } })\n'
+            elif [ -n "$(systemd-detect-virt 2>/dev/null | grep -v '^none$' || true)" ]; then
+                printf 'hl.config({ cursor = { no_hardware_cursors = 1 } })\n'
+            fi
+        } > "$DOTFILES_DIR/config/hypr/config/hardware.lua" 2>/dev/null || true
+        if [ -s "$DOTFILES_DIR/config/hypr/config/hardware.lua" ]; then
+            rec_fix "Perfil hardware.lua" "Regerado automaticamente com detecção de GPU/teclado ($_hw_kb)"
         else
-            rec_warn "Perfil hardware.lua" "soberano-hardware-probe.sh não gerou hardware.lua"
+            rec_warn "Perfil hardware.lua" "Falha ao gravar config/hypr/config/hardware.lua"
         fi
     fi
 fi

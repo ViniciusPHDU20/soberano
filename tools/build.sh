@@ -149,6 +149,11 @@ crate_needs_build() {
     if [ "$crate" = "soberano-audiod-rs" ] && [ ! -x "$DOTFILES_DIR/scripts/soberano-audiod" ]; then
         return 0
     fi
+    # *soberano-polkit-rs ships both the GTK4 dialog (`soberano-polkit-rs`) and the
+    #  headless GIO D-Bus daemon (`soberano-polkitd`).*
+    if [ "$crate" = "soberano-polkit-rs" ] && [ ! -x "$DOTFILES_DIR/scripts/soberano-polkitd" ]; then
+        return 0
+    fi
     # *soberano-eac-sandbox ships both the GTK4 manager/HUD (`soberano-eac-sandbox`) and
     #  the privileged Polkit helper (`soberano-eac-helper`).*
     if [ "$crate" = "soberano-eac-sandbox" ] && [ ! -x "$DOTFILES_DIR/scripts/soberano-eac-helper" ]; then
@@ -182,6 +187,13 @@ link_crate_binaries() {
         if [ -f "$_STEAM_FEATURES_CONF" ] && grep -qxE 'SOBERANO_EAC_SANDBOX=(enabled|true|1|on)' "$_STEAM_FEATURES_CONF" 2>/dev/null; then
             ln -sf "$bin_path" "$HOME/.local/bin/soberano-eac-sandbox"
             [ -x "$DOTFILES_DIR/scripts/soberano-eac-helper" ] && ln -sf "$DOTFILES_DIR/scripts/soberano-eac-helper" "$HOME/.local/bin/soberano-eac-helper"
+        fi
+        return 0
+    fi
+    if [ "$crate" = "soberano-steam-rs" ]; then
+        if [ -f "$_STEAM_FEATURES_CONF" ] && grep -qxE 'SOBERANO_STEAM=(enabled|true|1|on)' "$_STEAM_FEATURES_CONF" 2>/dev/null; then
+            ln -sf "$bin_path" "$HOME/.local/bin/soberano-steam-rs"
+            ln -sf "$bin_path" "$HOME/.local/bin/soberano-steam"
         fi
         return 0
     fi

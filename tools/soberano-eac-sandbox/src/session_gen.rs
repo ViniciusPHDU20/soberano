@@ -381,6 +381,7 @@ hl.config({{\n\
         disable_hyprland_logo = true,\n\
         disable_splash_rendering = true,\n\
         disable_watchdog_warning = true,\n\
+        disable_xdg_env_checks = true,\n\
         force_default_wallpaper = 0,\n\
         background_color = 0x000000,\n\
         vrr = {vrr_num},\n\

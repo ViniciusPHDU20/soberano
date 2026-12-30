@@ -1423,14 +1423,19 @@ impl GpuState {
 
             // Subtle translucent dock backing behind multi-pill bar on open-background zones
             if hit_rects.len() > 1 && style != "baphomet-altar" {
-                let first = hit_rects[0];
-                let last = hit_rects[hit_rects.len() - 1];
+                let min_x = hit_rects.iter().map(|r| r.x).fold(f32::INFINITY, f32::min);
+                let min_y = hit_rects.iter().map(|r| r.y).fold(f32::INFINITY, f32::min);
+                let max_x = hit_rects.iter().map(|r| r.x + r.w).fold(f32::NEG_INFINITY, f32::max);
+                let max_y = hit_rects.iter().map(|r| r.y + r.h).fold(f32::NEG_INFINITY, f32::max);
                 let pad = 6.0 * u;
-                let bx = first.x - pad;
-                let by = first.y - pad;
-                let bw = (last.x + last.w - first.x) + pad * 2.0;
-                let bh = first.h + pad * 2.0;
-                let dock_r = if pill_radius_base >= 999.0 {
+                let bx = min_x - pad;
+                let by = min_y - pad;
+                let bw = (max_x - min_x) + pad * 2.0;
+                let bh = (max_y - min_y) + pad * 2.0;
+                let is_multi_row = (max_y - min_y) > hit_rects[0].h * 1.4;
+                let dock_r = if is_multi_row {
+                    (pill_radius_base.min(12.0 * u) + 3.0 * u).min(16.0 * u)
+                } else if pill_radius_base >= 999.0 {
                     bh * 0.5
                 } else {
                     (pill_radius_base + 3.0 * u).min(bh * 0.5)
@@ -1451,9 +1456,9 @@ impl GpuState {
             }
 
             let pill_font_size = if style == "baphomet-altar" && hit_rects.len() >= 3 {
-                11.5 * u
+                11.2 * u
             } else {
-                12.5 * u
+                12.4 * u
             };
 
             for hr in &hit_rects {
@@ -1535,12 +1540,14 @@ impl GpuState {
                     );
                 }
 
+                let (fitted_label, fitted_size) =
+                    fit_pill_label(&pill.label.to_uppercase(), hr.w, pill_font_size, u);
                 specs.push(TextSpec {
-                    text: pill.label.to_uppercase(),
+                    text: fitted_label,
                     font: self.theme.font_ui.clone(),
-                    size: pill_font_size,
+                    size: fitted_size,
                     weight: if pill.active { 700 } else { 500 },
-                    tracking: 0.08,
+                    tracking: 0.06,
                     color: Color([
                         txt_color.0[0],
                         txt_color.0[1],
@@ -1914,6 +1921,31 @@ fn with_alpha(mut rgba: [f32; 4], mult: f32) -> [f32; 4] {
     rgba
 }
 
+/// Fits a pill label cleanly inside `pill_w` by scaling font size slightly before
+/// falling back to clean ellipsis truncation so glyphs never cross pill borders.
+pub fn fit_pill_label(upper: &str, pill_w: f32, base_size: f32, u: f32) -> (String, f32) {
+    let inner_w = (pill_w - 16.0 * u).max(32.0 * u);
+    let chars = upper.chars().count() as f32;
+    if chars <= 0.0 {
+        return (String::new(), base_size);
+    }
+    let char_factor = 0.68; // conservative uppercase + tracking glyph width ratio
+    let est_w = chars * base_size * char_factor;
+    if est_w <= inner_w {
+        return (upper.to_string(), base_size);
+    }
+    let min_size = (9.2 * u).min(base_size);
+    let scaled = (base_size * (inner_w / est_w)).clamp(min_size, base_size);
+    if chars * scaled * char_factor <= inner_w + 1.0 {
+        return (upper.to_string(), scaled);
+    }
+    let max_chars = ((inner_w / (scaled * char_factor)).floor() as usize).max(4);
+    let mut clipped: String = upper.chars().take(max_chars.saturating_sub(1)).collect();
+    clipped = clipped.trim_end().to_string();
+    clipped.push('…');
+    (clipped, scaled)
+}
+
 /// Computes exact logical-pixel rectangles for the Greeter's profile/session pills
 /// tailored to each of the 23 Soberano layout architectures so pills NEVER collide
 /// with clocks, auth cards, pillars, sidebars, radar scopes, or perimeter frames.
@@ -1932,10 +1964,10 @@ pub fn compute_profile_dock(
 
     // Anchor spec per layout: (anchor_x, center_y, align, max_total_w)
     // align: -1 = left-anchored at anchor_x, 0 = centered at anchor_x, +1 = right-anchored at anchor_x
-    let (anchor_x, cy, align_mode, max_total_w): (f32, f32, i8, f32) = match style {
+    let (anchor_x, mut cy, align_mode, max_total_w): (f32, f32, i8, f32) = match style {
         "velvet-card" => (lw * 0.50, lh * 0.072, 0, lw * 0.72),
         "aurora-dual" => (lw * 0.50, lh * 0.242, 0, lw * 0.74),
-        "sakura-corner" => (lw * 0.045, lh * 0.072, -1, lw * 0.38),
+        "sakura-corner" => (lw * 0.045, lh * 0.072, -1, lw * 0.44),
         "rog-deck" => (lw * 0.045, lh * 0.855, -1, lw * 0.54),
         "swiss-sidebar" => {
             let side_w = (lw * 0.37)
@@ -1951,7 +1983,7 @@ pub fn compute_profile_dock(
         "baphomet-altar" => {
             // Fits strictly inside the central monumental pillar between divider (0.50) and user (0.68)
             let pillar_inner_w = (field_w + 92.0 * u).min(lw * 0.44);
-            (lw * 0.50, lh * 0.578, 0, pillar_inner_w)
+            (lw * 0.50, lh * 0.585, 0, pillar_inner_w)
         }
         "sonar-radar" => (lw * 0.045, lh * 0.855, -1, lw * 0.50),
         "origami-fold" => {
@@ -1968,21 +2000,71 @@ pub fn compute_profile_dock(
     };
 
     let n = labels.len();
-    let gap = (if style == "baphomet-altar" { 6.0 } else { 9.0 }) * u;
-    let h = (if style == "baphomet-altar" { 34.0 } else { 36.0 }) * u;
+    let gap = (if style == "baphomet-altar" { 7.0 } else { 9.0 }) * u;
+    let base_h = (if style == "baphomet-altar" { 34.0 } else { 36.0 }) * u;
 
     // Proportional widths based on label character length, clamped cleanly
-    let mut widths: Vec<f32> = labels
+    let ideal_widths: Vec<f32> = labels
         .iter()
         .map(|lbl| {
             let chars = lbl.chars().count() as f32;
-            (chars * 8.6 + 34.0).clamp(96.0, 224.0) * u
+            (chars * 8.8 + 34.0).clamp(96.0, 232.0) * u
         })
         .collect();
 
-    let total_gaps = gap * (n.saturating_sub(1) as f32);
-    let raw_sum: f32 = widths.iter().sum();
-    let avail_for_pills = (max_total_w - total_gaps).max(60.0 * u * n as f32);
+    let total_gaps_1row = gap * (n.saturating_sub(1) as f32);
+    let raw_sum: f32 = ideal_widths.iter().sum();
+    let single_row_ratio = if raw_sum > 0.0 {
+        (max_total_w - total_gaps_1row) / raw_sum
+    } else {
+        1.0
+    };
+
+    let margin = 16.0 * u;
+
+    // When 3+ multi-user labels would get crushed horizontally inside a narrow container
+    // (e.g. baphomet-altar central stele or sakura-corner), wrap cleanly into a balanced 2-row grid!
+    let use_two_rows = n >= 3 && single_row_ratio < 0.78;
+    if use_two_rows {
+        let cols = n.div_ceil(2);
+        let row_gap = 7.0 * u;
+        let h = (base_h - 3.0 * u).max(28.0 * u);
+        if style == "sakura-corner" || style == "velvet-card" || style == "biolum-dome" || style == "stealth-strip" {
+            cy = cy.max(margin + h + row_gap * 0.5 + 10.0 * u);
+        }
+        let col_gap_total = gap * (cols.saturating_sub(1) as f32);
+        let cell_w = ((max_total_w - col_gap_total) / cols as f32).clamp(96.0 * u, 224.0 * u);
+        let grid_w = cell_w * cols as f32 + col_gap_total;
+        let grid_h = h * 2.0 + row_gap;
+        let start_x = match align_mode {
+            -1 => anchor_x,
+            1 => anchor_x - grid_w,
+            _ => anchor_x - grid_w * 0.5,
+        }
+        .clamp(margin, (lw - margin - grid_w).max(margin));
+        let start_y = (cy - grid_h * 0.5).clamp(margin, (lh - margin - grid_h).max(margin));
+
+        let mut out = Vec::with_capacity(n);
+        for index in 0..n {
+            let row = index / cols;
+            let col = index % cols;
+            // Center an incomplete second row symmetrically for centered layouts
+            let row_items = if row == 0 { cols } else { n - cols };
+            let row_w = cell_w * row_items as f32 + gap * (row_items.saturating_sub(1) as f32);
+            let row_x = match align_mode {
+                -1 => start_x,
+                1 => start_x + (grid_w - row_w),
+                _ => start_x + (grid_w - row_w) * 0.5,
+            };
+            let x = row_x + col as f32 * (cell_w + gap);
+            let y = start_y + row as f32 * (h + row_gap);
+            out.push(ProfileHitRect { x, y, w: cell_w, h, index });
+        }
+        return out;
+    }
+
+    let mut widths = ideal_widths;
+    let avail_for_pills = (max_total_w - total_gaps_1row).max(60.0 * u * n as f32);
     if raw_sum > avail_for_pills && raw_sum > 0.0 {
         let ratio = avail_for_pills / raw_sum;
         for w in &mut widths {
@@ -1990,19 +2072,24 @@ pub fn compute_profile_dock(
         }
     }
 
-    let final_total: f32 = widths.iter().sum::<f32>() + total_gaps;
+    let final_total: f32 = widths.iter().sum::<f32>() + total_gaps_1row;
     let mut x = match align_mode {
         -1 => anchor_x,
         1 => anchor_x - final_total,
         _ => anchor_x - final_total * 0.5,
     };
-    let margin = 16.0 * u;
     x = x.clamp(margin, (lw - margin - final_total).max(margin));
-    let y = (cy - h * 0.5).clamp(margin, (lh - margin - h).max(margin));
+    let y = (cy - base_h * 0.5).clamp(margin, (lh - margin - base_h).max(margin));
 
     let mut out = Vec::with_capacity(n);
     for (index, w) in widths.into_iter().enumerate() {
-        out.push(ProfileHitRect { x, y, w, h, index });
+        out.push(ProfileHitRect {
+            x,
+            y,
+            w,
+            h: base_h,
+            index,
+        });
         x += w + gap;
     }
     out
@@ -2845,46 +2932,72 @@ mod tests {
 
     #[test]
     fn profile_dock_fits_all_23_themes_without_overlap_or_overflow() {
-        let labels = vec![
-            "Desktop".to_string(),
-            "Big Picture".to_string(),
-            "Fortnite · EAC".to_string(),
+        let suites: Vec<Vec<String>> = vec![
+            vec![
+                "Desktop".to_string(),
+                "Big Picture".to_string(),
+                "Fortnite · EAC".to_string(),
+            ],
+            vec![
+                "Desktop · soberano".to_string(),
+                "Big Picture · soberano".to_string(),
+                "Desktop · arch".to_string(),
+                "Big Picture · arch".to_string(),
+            ],
         ];
-        for (lw, lh) in [(1920.0_f32, 1080.0_f32), (1280.0_f32, 720.0_f32)] {
-            for id in 1..=23u8 {
-                let cfg = presets::preset_for_builtin(id);
-                let style = cfg.layout.style.as_str();
-                let rects = compute_profile_dock(style, &cfg, lw, lh, &labels);
-                assert_eq!(rects.len(), 3, "theme {id} ({style})");
-                for (i, r) in rects.iter().enumerate() {
-                    assert!(r.x >= 0.0 && r.y >= 0.0, "theme {id} ({style}) pill {i} negative");
-                    assert!(
-                        r.x + r.w <= lw + 0.5 && r.y + r.h <= lh + 0.5,
-                        "theme {id} ({style}) pill {i} overflow: {r:?} on {lw}x{lh}"
-                    );
-                    if i + 1 < rects.len() {
+        for labels in &suites {
+            for (lw, lh) in [(1920.0_f32, 1080.0_f32), (1280.0_f32, 720.0_f32)] {
+                let u = (lh / 1080.0).clamp(0.5, 3.0);
+                for id in 1..=23u8 {
+                    let cfg = presets::preset_for_builtin(id);
+                    let style = cfg.layout.style.as_str();
+                    let rects = compute_profile_dock(style, &cfg, lw, lh, labels);
+                    assert_eq!(rects.len(), labels.len(), "theme {id} ({style})");
+                    for (i, r) in rects.iter().enumerate() {
+                        assert!(r.x >= 0.0 && r.y >= 0.0, "theme {id} ({style}) pill {i} negative");
                         assert!(
-                            r.x + r.w < rects[i + 1].x,
-                            "theme {id} ({style}) pills {i} and {} overlap",
-                            i + 1
+                            r.x + r.w <= lw + 0.5 && r.y + r.h <= lh + 0.5,
+                            "theme {id} ({style}) pill {i} overflow: {r:?} on {lw}x{lh}"
+                        );
+                        // Ensure zero 2D overlap between ANY pair of pills
+                        for (j, o) in rects.iter().enumerate() {
+                            if j <= i {
+                                continue;
+                            }
+                            let overlap = r.x < o.x + o.w
+                                && r.x + r.w > o.x
+                                && r.y < o.y + o.h
+                                && r.y + r.h > o.y;
+                            assert!(
+                                !overlap,
+                                "theme {id} ({style}) pills {i} ({r:?}) and {j} ({o:?}) overlap"
+                            );
+                        }
+                        // Ensure fitted label mathematically stays inside pill inner width
+                        let base_sz = if style == "baphomet-altar" { 11.2 * u } else { 12.4 * u };
+                        let (txt, sz) = fit_pill_label(&labels[i].to_uppercase(), r.w, base_sz, u);
+                        let est_w = (txt.chars().count() as f32) * sz * 0.68;
+                        assert!(
+                            est_w <= r.w - 10.0 * u,
+                            "theme {id} ({style}) pill {i} text '{txt}' ({est_w:.1}px) overflows pill width {:.1}px",
+                            r.w
+                        );
+                        // Ensure zero collision with the password box
+                        let fw = cfg.password.width * u;
+                        let fh = cfg.password.height * u;
+                        let auth_align = parse_align(&cfg.layout.auth_align);
+                        let (_, _, _, _, _, _, fcx, fcy, _, _, _, _, _) =
+                            compute_layout_anchors(style, &cfg, lw, lh, u, fw, 0.0, auth_align);
+                        let fx0 = fcx - fw * 0.5;
+                        let fx1 = fcx + fw * 0.5;
+                        let fy0 = fcy - fh * 0.5;
+                        let fy1 = fcy + fh * 0.5;
+                        let overlaps_pw = r.x < fx1 && r.x + r.w > fx0 && r.y < fy1 && r.y + r.h > fy0;
+                        assert!(
+                            !overlaps_pw,
+                            "theme {id} ({style}) pill {i} ({r:?}) collides with password field ({fx0},{fy0})..({fx1},{fy1})"
                         );
                     }
-                    // Ensure zero collision with the password box
-                    let u = (lh / 1080.0).clamp(0.5, 3.0);
-                    let fw = cfg.password.width * u;
-                    let fh = cfg.password.height * u;
-                    let auth_align = parse_align(&cfg.layout.auth_align);
-                    let (_, _, _, _, _, _, fcx, fcy, _, _, _, _, _) =
-                        compute_layout_anchors(style, &cfg, lw, lh, u, fw, 0.0, auth_align);
-                    let fx0 = fcx - fw * 0.5;
-                    let fx1 = fcx + fw * 0.5;
-                    let fy0 = fcy - fh * 0.5;
-                    let fy1 = fcy + fh * 0.5;
-                    let overlaps_pw = r.x < fx1 && r.x + r.w > fx0 && r.y < fy1 && r.y + r.h > fy0;
-                    assert!(
-                        !overlaps_pw,
-                        "theme {id} ({style}) pill {i} ({r:?}) collides with password field ({fx0},{fy0})..({fx1},{fy1})"
-                    );
                 }
             }
         }

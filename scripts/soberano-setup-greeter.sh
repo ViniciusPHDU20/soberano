@@ -112,7 +112,10 @@ detect_legacy_lockscreens() {
             found+=("$p")
         fi
     done
-    [ ${#found[@]} -gt 0 ] && printf '%s\n' "${found[@]}"
+    if [ ${#found[@]} -gt 0 ]; then
+        printf '%s\n' "${found[@]}"
+    fi
+    return 0
 }
 
 sync_cache() {
@@ -213,18 +216,22 @@ is_interactive_tty() {
 
 offer_legacy_lock_cleanup() {
     [ "${SOBERANO_SKIP_LEGACY_LOCK_PROMPT:-0}" = "1" ] && return 0
-    [ ${#LEGACY_LOCKS[@]} -gt 0 ] || return 0
+    local valid_locks=() p
+    for p in "${LEGACY_LOCKS[@]}"; do
+        [ -n "$p" ] && valid_locks+=("$p")
+    done
+    [ ${#valid_locks[@]} -gt 0 ] || return 0
     [ "$NON_INTERACTIVE" = true ] && return 0
     is_interactive_tty || return 0
-    printf '\n:: Tela de bloqueio antiga detectada: %s\n' "${LEGACY_LOCKS[*]}"
+    printf '\n:: Tela de bloqueio antiga detectada: %s\n' "${valid_locks[*]}"
     printf '   O Soberano já usa `soberano-lock-rs` (60 FPS WGSL, 23 arquiteturas) no lugar.\n'
-    printf '   Deseja remover %s agora (ou manter instalado)? [s/N] ' "${LEGACY_LOCKS[*]}"
+    printf '   Deseja remover %s agora (ou manter instalado)? [s/N] ' "${valid_locks[*]}"
     local ans=""
     read -r ans || true
     case "${ans:-}" in
         s|S|y|Y)
             local to_rm=()
-            for p in "${LEGACY_LOCKS[@]}"; do
+            for p in "${valid_locks[@]}"; do
                 if pkg_is_unneeded "$p"; then
                     to_rm+=("$p")
                 else
@@ -532,10 +539,10 @@ if ! greeter_is_active; then
     exit 1
 fi
 
-echo "✓ Soberano Greeter (WGSL 60 FPS + seletor de sessão F2 + fallback automático tuigreet) ativado e validado para o próximo boot!"
+echo "✓ Soberano Greeter (WGSL 60 FPS + seletor visual unificado Tab/clique nos 23 temas + fallback tuigreet) ativado e validado para o próximo boot!"
 echo "  Tema, paleta Matugen, wallpaper e config do Bloqueio sincronizados em $GREETER_CACHE."
 if [ -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ]; then
-    echo "  Sessão Console Dedicada (0% Desktop) instalada — pressione F2 no Greeter para escolher Soberano Big Picture."
+    echo "  Sessão Console Dedicada (0% Desktop) instalada — use Tab ou clique em BIG PICTURE no Greeter."
 fi
 
 # Optional removal of old DM package ONLY after greetd + soberano-greeter are verified active

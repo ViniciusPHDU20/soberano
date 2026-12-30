@@ -26,7 +26,7 @@ pub enum DedicatedSessionStatus {
 impl DedicatedSessionStatus {
     pub fn summary(self) -> &'static str {
         match self {
-            Self::Installed => "Sessão de login ativa (pressione F2 no Soberano Greeter)",
+            Self::Installed => "Sessão de login ativa (Tab ou clique em BIG PICTURE no Greeter)",
             Self::Outdated => "Sessão de login instalada (nova versão disponível)",
             Self::NotInstalled => "Sessão dedicada 0% desktop ainda não instalada no login",
         }

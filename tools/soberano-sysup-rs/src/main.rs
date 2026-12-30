@@ -963,7 +963,7 @@ fn run_cli() -> glib::ExitCode {
     }
     println!("Escolha a ação:");
     println!("  [1] Pré-compilado (pacman -Syu binário + AUR + Projeto Soberano)");
-    println!("  [2] Parcial / Híbrido (AUR + 24 ferramentas Rust compiladas para sua CPU)");
+    println!("  [2] Parcial / Híbrido (AUR + suíte Rust compilada para sua CPU)");
     println!("  [3] Compilação Máxima (Source ABS/PKGBUILD + AUR + Rust -march=native)");
     println!("  [4] Somente Projeto Soberano (sem pacman/sudo)");
     print!("Opção [padrão {}]: ", conf.mode.as_str());
@@ -1224,7 +1224,7 @@ fn build_ui(app: &Application, sock_path: PathBuf) {
         ),
         (
             UpdateMode::Aur,
-            "󱘗  Parcial / Híbrido (AUR + 24 Tools Rust)",
+            "󱘗  Parcial / Híbrido (AUR + Suíte Rust)",
             "5–15 min",
             "pacman -Syu + recompila AUR e toda a suíte Rust do Soberano nativamente na sua CPU.",
         ),

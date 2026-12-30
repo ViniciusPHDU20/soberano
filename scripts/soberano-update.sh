@@ -783,13 +783,14 @@ DESKTOP_EOF
 
     if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
         bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --sync-only 2>/dev/null || true
-        # Refresh system greeter binary/Lua config silently ONLY if soberano-greeter is ALREADY active
+        # Refresh system greeter binary/Lua/BigPicture session silently ONLY if soberano-greeter is ALREADY active
         if bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --check 2>/dev/null \
             && sudo -n true 2>/dev/null \
             && { ! cmp -s "$DOTFILES_DIR/scripts/soberano-lock-rs" /usr/local/bin/soberano-greeter 2>/dev/null \
                 || [ ! -f /etc/greetd/soberano-greeter-hyprland.lua ] \
                 || ! grep -q 'disable_watchdog_warning' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null \
-                || ! grep -q 'hl\.dsp\.exit' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null; }; then
+                || ! grep -q 'hl\.dsp\.exit' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null \
+                || { [ -f /usr/local/bin/soberano-bigpicture-session ] && [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] && ! cmp -s "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null; }; }; then
             bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --non-interactive >/dev/null 2>&1 || true
         fi
     fi
@@ -915,6 +916,11 @@ restore_runtime_backups() {
                 ;;
             scripts/soberano-polkitd)
                 if printf '%s\n' "$changed_files" | grep -qE "^(tools/soberano-polkit-rs/|scripts/soberano-polkitd$)"; then
+                    continue
+                fi
+                ;;
+            scripts/soberano-eac-sandbox|scripts/soberano-eac-helper)
+                if printf '%s\n' "$changed_files" | grep -qE "^(tools/soberano-eac-sandbox/|tools/soberano-theme-style/|scripts/soberano-eac-(sandbox|helper)$)"; then
                     continue
                 fi
                 ;;

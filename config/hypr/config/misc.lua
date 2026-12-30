@@ -10,6 +10,7 @@ hl.config({
         disable_hyprland_logo = true,
         disable_splash_rendering = true,
         disable_watchdog_warning = true,
+        disable_xdg_env_checks = true,
         force_default_wallpaper = 0,
         background_color = 0x000000,
         col = {
