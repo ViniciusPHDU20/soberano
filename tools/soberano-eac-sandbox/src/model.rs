@@ -1,0 +1,547 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+pub const STATE_DIR: &str = "/var/lib/soberano-eac-sandbox";
+pub const STATE_FILE: &str = "/var/lib/soberano-eac-sandbox/state.toml";
+pub const HELPER_INSTALL_PATH: &str = "/usr/local/lib/soberano-eac-sandbox/soberano-eac-helper";
+pub const FSTAB_PATH: &str = "/etc/fstab";
+pub const FSTAB_BACKUP_PATH: &str = "/var/lib/soberano-eac-sandbox/fstab.bak";
+
+/// Vendor detected from PCI display controller class (0x0300 / 0x0302).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Intel,
+    Unknown,
+}
+
+impl GpuVendor {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nvidia => "NVIDIA",
+            Self::Amd => "AMD Radeon",
+            Self::Intel => "Intel Graphics",
+            Self::Unknown => "Genérica",
+        }
+    }
+
+    pub fn from_pci_vendor(hex: &str) -> Self {
+        match hex.trim().to_ascii_lowercase().as_str() {
+            "0x10de" => Self::Nvidia,
+            "0x1002" => Self::Amd,
+            "0x8086" => Self::Intel,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Hyprland configuration dialect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HyprlandDialect {
+    Auto,
+    Lua,
+    LegacyConf,
+}
+
+impl HyprlandDialect {
+    pub fn resolve(self, hyprland_version: Option<(u32, u32)>) -> ResolvedDialect {
+        match self {
+            Self::Lua => ResolvedDialect::Lua,
+            Self::LegacyConf => ResolvedDialect::LegacyConf,
+            Self::Auto => match hyprland_version {
+                Some((maj, min)) if maj > 0 || min >= 55 => ResolvedDialect::Lua,
+                _ => ResolvedDialect::LegacyConf,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolvedDialect {
+    Lua,
+    LegacyConf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorInfo {
+    pub name: String,
+    pub description: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32, // hundredths of Hz (e.g. 16500 = 165.00 Hz)
+    pub scale_x100: u32, // hundredths (e.g. 100 = 1.00)
+    pub focused: bool,
+}
+
+impl MonitorInfo {
+    pub fn refresh_string(&self) -> String {
+        format!("{}.{:02}", self.refresh_hz / 100, self.refresh_hz % 100)
+    }
+
+    pub fn scale_string(&self) -> String {
+        if self.scale_x100 % 100 == 0 {
+            format!("{}", self.scale_x100 / 100)
+        } else {
+            format!("{:.2}", self.scale_x100 as f64 / 100.0)
+        }
+    }
+
+    pub fn mode_string(&self) -> String {
+        format!("{}x{}@{}", self.width, self.height, self.refresh_string())
+    }
+
+    pub fn display_label(&self) -> String {
+        format!(
+            "{} • {}x{} @ {} Hz",
+            self.name,
+            self.width,
+            self.height,
+            self.refresh_string()
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskMount {
+    pub device: String,
+    pub model: String,
+    pub label: String,
+    pub size: String,
+    pub fstype: String,
+    pub mountpoint: String,
+    pub is_linux_native: bool,
+    pub is_ntfs: bool,
+    pub is_system_root: bool,
+}
+
+impl DiskMount {
+    pub fn display_label(&self) -> String {
+        let mut parts = vec![self.mountpoint.clone()];
+        if !self.model.is_empty() {
+            parts.push(self.model.clone());
+        } else if !self.label.is_empty() {
+            parts.push(self.label.clone());
+        }
+        parts.push(format!("({} {})", self.size, self.fstype));
+        parts.join(" — ")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckStatus {
+    Pass,
+    Warn,
+    Fail,
+    Info,
+}
+
+impl CheckStatus {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Pass => "OK",
+            Self::Warn => "AVISO",
+            Self::Fail => "FALHA",
+            Self::Info => "INFO",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreflightCheck {
+    pub id: String,
+    pub title: String,
+    pub status: CheckStatus,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectedCompanions {
+    pub soberano_polkit_dir: Option<String>,
+    pub system_polkit_agent: Option<String>,
+    pub soberano_audio_dir: Option<String>,
+    pub system_audio_app: Option<String>,
+    pub discord_bin: Option<String>,
+    pub has_gamemode: bool,
+    pub has_mangohud: bool,
+    pub terminal_bin: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExistingSandboxInfo {
+    pub detected: bool,
+    pub from_state_file: bool,
+    pub sandbox_user: String,
+    pub sandbox_home: String,
+    pub has_appimage: bool,
+    pub user_has_password: bool,
+    pub locked_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostProbe {
+    pub admin_user: String,
+    pub admin_uid: u32,
+    pub admin_home: String,
+    pub distro_name: String,
+    pub distro_id: String,
+    pub kernel_release: String,
+    pub running_eac_kernel: bool,
+    pub hyprland_version: Option<(u32, u32)>,
+    pub hyprland_version_str: String,
+    pub gpu_vendor: GpuVendor,
+    pub gpu_driver: String,
+    pub kb_layout: String,
+    pub monitors: Vec<MonitorInfo>,
+    pub mounts: Vec<DiskMount>,
+    pub has_eac_setup: bool,
+    pub has_eac_status: bool,
+    pub eac_checks: Vec<PreflightCheck>,
+    pub companions: DetectedCompanions,
+    pub existing_sandbox: Option<ExistingSandboxInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectedTarget {
+    pub path: String,
+    pub fstype: String,
+    pub lock_ntfs_fstab: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxConfig {
+    pub admin_user: String,
+    pub sandbox_user: String,
+    /// Parent Linux mountpoint (e.g. "/mnt/ssd") or "/var/lib/soberano-eac" when using root disk.
+    pub sandbox_parent: String,
+    /// Optional source path to the Epic Games Launcher AppImage (can be empty if already installed in sandbox_home).
+    pub appimage_source: String,
+    /// Extra mountpoints or directories to hide in 0700 from the sandbox user (admin_home is always included).
+    pub protected_targets: Vec<ProtectedTarget>,
+    pub gpu_vendor: GpuVendor,
+    pub monitor_name: String,
+    pub monitor_mode: String,
+    pub monitor_scale: String,
+    pub allow_tearing: bool,
+    pub enable_vrr: bool,
+    pub kb_layout: String,
+    pub hyprland_dialect: HyprlandDialect,
+    pub enable_gamemode: bool,
+    pub enable_mangohud: bool,
+    pub enable_audio_manager: bool,
+    pub enable_discord: bool,
+    pub enable_polkit_agent: bool,
+    pub soberano_scripts_dir: String,
+}
+
+impl SandboxConfig {
+    pub fn sandbox_home(&self) -> PathBuf {
+        Path::new(&self.sandbox_parent).join(&self.sandbox_user)
+    }
+
+    pub fn appimage_dest(&self) -> PathBuf {
+        self.sandbox_home().join("EpicGamesLauncher.AppImage")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPathMode {
+    pub path: String,
+    pub original_mode: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedState {
+    pub schema_version: u32,
+    pub admin_user: String,
+    pub sandbox_user: String,
+    pub sandbox_parent: String,
+    pub sandbox_home: String,
+    pub created_user: bool,
+    pub modified_fstab: bool,
+    pub installed_helper_bins: Vec<String>,
+    pub saved_modes: Vec<SavedPathMode>,
+    pub protected_paths: Vec<String>,
+    pub metadata: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditItem {
+    pub target: String,
+    pub status: CheckStatus,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditReport {
+    pub sandbox_user: String,
+    pub sandbox_home: String,
+    pub kernel_release: String,
+    pub free_space: String,
+    pub items: Vec<AuditItem>,
+    pub all_passed: bool,
+}
+
+/// Reserved system accounts that must never be used as an isolated sandbox user.
+const RESERVED_USERS: &[&str] = &[
+    "root", "bin", "daemon", "mail", "ftp", "http", "nobody", "dbus", "polkitd", "systemd-journal",
+    "greeter", "gdm", "sddm", "lightdm", "wheel", "sudo", "adm", "audio", "video", "disk",
+];
+
+pub fn validate_username(name: &str, admin_user: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Nome do usuário isolado não pode ficar vazio.".to_string());
+    }
+    if name.len() < 2 || name.len() > 24 {
+        return Err("Nome do usuário deve ter entre 2 e 24 caracteres.".to_string());
+    }
+    let bytes = name.as_bytes();
+    if !(bytes[0].is_ascii_lowercase() || bytes[0] == b'_') {
+        return Err("Nome do usuário deve começar com letra minúscula ou '_'.".to_string());
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
+    {
+        return Err(
+            "Nome do usuário aceita apenas letras minúsculas, dígitos, '-' e '_'.".to_string(),
+        );
+    }
+    if name == admin_user {
+        return Err("O usuário isolado precisa ser diferente da sua conta principal.".to_string());
+    }
+    if RESERVED_USERS.contains(&name) {
+        return Err(format!("'{name}' é um nome reservado do sistema."));
+    }
+    Ok(())
+}
+
+pub fn validate_clean_abs_path(raw: &str, field_name: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() {
+        return Err(format!("{field_name} não pode ficar vazio."));
+    }
+    if raw.contains('\0') || raw.contains('\n') || raw.contains('\r') {
+        return Err(format!("{field_name} contém caracteres de controle inválidos."));
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(format!("{field_name} precisa ser um caminho absoluto: {raw}"));
+    }
+    for comp in path.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err(format!("{field_name} não pode conter '..': {raw}"));
+        }
+    }
+    Ok(path.to_path_buf())
+}
+
+pub fn validate_sandbox_parent(raw: &str, admin_home: &str) -> Result<PathBuf, String> {
+    let path = validate_clean_abs_path(raw, "Diretório-pai da sandbox")?;
+    let forbidden = [
+        "/", "/boot", "/etc", "/usr", "/bin", "/sbin", "/lib", "/proc", "/sys", "/dev", "/run",
+        "/tmp", "/root",
+    ];
+    let normalized = path.to_string_lossy();
+    if forbidden.contains(&normalized.as_ref()) {
+        return Err(format!(
+            "'{normalized}' não pode ser usado como diretório-pai da sandbox."
+        ));
+    }
+    if normalized == admin_home || path.starts_with(admin_home) {
+        return Err(
+            "A sandbox não pode ficar dentro da sua pasta pessoal — escolha outro disco Linux ou /var/lib/soberano-eac."
+                .to_string(),
+        );
+    }
+    Ok(path)
+}
+
+pub fn validate_kb_layout(layout: &str) -> Result<(), String> {
+    if layout.is_empty() || layout.len() > 24 {
+        return Err("Layout de teclado inválido.".to_string());
+    }
+    if !layout
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b',')
+    {
+        return Err("Layout de teclado contém caracteres não permitidos.".to_string());
+    }
+    Ok(())
+}
+
+pub fn validate_monitor_token(raw: &str, field_name: &str) -> Result<(), String> {
+    if raw.len() > 48 {
+        return Err(format!("{field_name} excede tamanho máximo."));
+    }
+    if !raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@' | b'x'))
+    {
+        return Err(format!("{field_name} contém caracteres não permitidos: {raw}"));
+    }
+    Ok(())
+}
+
+/// Checks ELF magic header (\x7fELF) for an AppImage file before installing.
+pub fn is_valid_elf_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && bytes[0..4] == [0x7f, b'E', b'L', b'F']
+}
+
+pub fn validate_config(cfg: &SandboxConfig) -> Result<(), String> {
+    if cfg.admin_user.is_empty() || cfg.admin_user == "root" {
+        return Err("Usuário administrador inválido.".to_string());
+    }
+    validate_username(&cfg.sandbox_user, &cfg.admin_user)?;
+    let admin_home = format!("/home/{}", cfg.admin_user);
+    validate_sandbox_parent(&cfg.sandbox_parent, &admin_home)?;
+    validate_kb_layout(&cfg.kb_layout)?;
+    if !cfg.monitor_name.is_empty() {
+        validate_monitor_token(&cfg.monitor_name, "Nome do monitor")?;
+    }
+    if !cfg.monitor_mode.is_empty() {
+        validate_monitor_token(&cfg.monitor_mode, "Modo do monitor")?;
+    }
+    if !cfg.monitor_scale.is_empty() {
+        validate_monitor_token(&cfg.monitor_scale, "Escala do monitor")?;
+    }
+    if !cfg.appimage_source.is_empty() {
+        validate_clean_abs_path(&cfg.appimage_source, "Caminho do AppImage")?;
+    }
+    for target in &cfg.protected_targets {
+        let p = validate_clean_abs_path(&target.path, "Caminho protegido")?;
+        if p == Path::new("/") || p == Path::new("/boot") || p == Path::new("/usr") {
+            return Err(format!("Não é seguro travar permissão de '{}'.", target.path));
+        }
+    }
+    Ok(())
+}
+
+/// Updates fmask/dmask on an NTFS line in `/etc/fstab` cleanly without shell sed.
+pub fn harden_ntfs_fstab_line(line: &str, mountpoint: &str) -> (String, bool) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return (line.to_string(), false);
+    }
+    let fields: Vec<&str> = trimmed.split_whitespace().collect();
+    if fields.len() < 4 || fields[1] != mountpoint {
+        return (line.to_string(), false);
+    }
+    let fstype = fields[2].to_ascii_lowercase();
+    if fstype != "ntfs3" && fstype != "ntfs" && fstype != "ntfs-3g" {
+        return (line.to_string(), false);
+    }
+    let mut opts: Vec<String> = fields[3].split(',').map(|s| s.to_string()).collect();
+    let mut had_fmask = false;
+    let mut had_dmask = false;
+    let mut changed = false;
+
+    for opt in &mut opts {
+        if let Some(val) = opt.strip_prefix("fmask=") {
+            had_fmask = true;
+            if val != "0077" {
+                *opt = "fmask=0077".to_string();
+                changed = true;
+            }
+        } else if let Some(val) = opt.strip_prefix("dmask=") {
+            had_dmask = true;
+            if val != "0077" {
+                *opt = "dmask=0077".to_string();
+                changed = true;
+            }
+        }
+    }
+    if !had_fmask {
+        opts.push("fmask=0077".to_string());
+        changed = true;
+    }
+    if !had_dmask {
+        opts.push("dmask=0077".to_string());
+        changed = true;
+    }
+    if !changed {
+        return (line.to_string(), false);
+    }
+
+    let mut rebuilt = vec![
+        fields[0].to_string(),
+        fields[1].to_string(),
+        fields[2].to_string(),
+        opts.join(","),
+    ];
+    for extra in &fields[4..] {
+        rebuilt.push((*extra).to_string());
+    }
+    (rebuilt.join(" "), true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_usernames() {
+        assert!(validate_username("", "vinicius").is_err());
+        assert!(validate_username("root", "vinicius").is_err());
+        assert!(validate_username("vinicius", "vinicius").is_err());
+        assert!(validate_username("BadUser", "vinicius").is_err());
+        assert!(validate_username("bad;rm", "vinicius").is_err());
+        assert!(validate_username("1abc", "vinicius").is_err());
+        assert!(validate_username("fortnite", "vinicius").is_ok());
+        assert!(validate_username("epic-box_1", "vinicius").is_ok());
+    }
+
+    #[test]
+    fn rejects_unsafe_sandbox_parents() {
+        assert!(validate_sandbox_parent("/", "/home/vinicius").is_err());
+        assert!(validate_sandbox_parent("/etc", "/home/vinicius").is_err());
+        assert!(validate_sandbox_parent("/home/vinicius/epic", "/home/vinicius").is_err());
+        assert!(validate_sandbox_parent("/mnt/../etc", "/home/vinicius").is_err());
+        assert!(validate_sandbox_parent("/mnt/ssd", "/home/vinicius").is_ok());
+        assert!(validate_sandbox_parent("/var/lib/soberano-eac", "/home/vinicius").is_ok());
+    }
+
+    #[test]
+    fn hardens_ntfs_fstab_line_idempotently() {
+        let line = "UUID=79C315AD6D30DB1D /mnt/games ntfs3 defaults,noatime,uid=1000,gid=1000,fmask=0022,dmask=0022,nofail 0 0";
+        let (out, changed) = harden_ntfs_fstab_line(line, "/mnt/games");
+        assert!(changed);
+        assert!(out.contains("fmask=0077,dmask=0077"));
+        let (out2, changed2) = harden_ntfs_fstab_line(&out, "/mnt/games");
+        assert!(!changed2);
+        assert_eq!(out, out2);
+
+        let no_mask = "UUID=ABCD /mnt/win ntfs-3g defaults,uid=1000,gid=1000 0 0";
+        let (out3, changed3) = harden_ntfs_fstab_line(no_mask, "/mnt/win");
+        assert!(changed3);
+        assert!(out3.contains("fmask=0077"));
+        assert!(out3.contains("dmask=0077"));
+    }
+
+    #[test]
+    fn elf_magic_check_works() {
+        assert!(is_valid_elf_magic(b"\x7fELF\x02\x01\x01\x00"));
+        assert!(!is_valid_elf_magic(b"#!/bin/bash"));
+        assert!(!is_valid_elf_magic(b""));
+    }
+
+    #[test]
+    fn resolves_hyprland_dialect() {
+        assert_eq!(
+            HyprlandDialect::Auto.resolve(Some((0, 57))),
+            ResolvedDialect::Lua
+        );
+        assert_eq!(
+            HyprlandDialect::Auto.resolve(Some((0, 55))),
+            ResolvedDialect::Lua
+        );
+        assert_eq!(
+            HyprlandDialect::Auto.resolve(Some((0, 49))),
+            ResolvedDialect::LegacyConf
+        );
+        assert_eq!(HyprlandDialect::Auto.resolve(None), ResolvedDialect::LegacyConf);
+    }
+}

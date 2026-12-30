@@ -127,7 +127,7 @@ fi
 # 1.5 Portable x86-64 binaries and shared libs (0 non-dispatched AVX-512 %zmm instructions)
 if command -v objdump >/dev/null 2>&1; then
     bin_bad=0
-    for b in "$CHECK_DIR"/scripts/*-rs "$CHECK_DIR"/scripts/soberano-audiod "$CHECK_DIR"/scripts/soberano-polkitd "$CHECK_DIR"/scripts/*.so; do
+    for b in "$CHECK_DIR"/scripts/*-rs "$CHECK_DIR"/scripts/soberano-audiod "$CHECK_DIR"/scripts/soberano-polkitd "$CHECK_DIR"/scripts/soberano-eac-sandbox "$CHECK_DIR"/scripts/soberano-eac-helper "$CHECK_DIR"/scripts/*.so; do
         [ -f "$b" ] || continue
         disasm=$(objdump -d "$b" 2>/dev/null || true)
         zmm_lines=$(printf '%s\n' "$disasm" | grep '%zmm' || true)
@@ -1590,6 +1590,40 @@ echo "STEAM_OPTIN_AND_SCAN_OK (off=$st_off repeat=$st_off2)"
 else
     printf "%s\n" "$STEAM_QA_OUT" >&2
     fail "Falha na validação do Soberano Steam / opt-in na VM"
+fi
+
+# Verify Soberano EAC Sandbox strict opt-in (default disabled, never re-prompts, Nehalem --check)
+EAC_QA_OUT=""
+if EAC_QA_OUT=$(vm_bash '
+set -euo pipefail
+rm -f ~/.local/share/applications/soberano-eac-sandbox.desktop ~/.local/bin/soberano-eac-sandbox ~/.local/bin/soberano-eac-helper
+if [ -f ~/.config/soberano/features.conf ]; then
+    grep -v "^SOBERANO_EAC_SANDBOX=" ~/.config/soberano/features.conf > /tmp/feat.tmp || true
+    mv -f /tmp/feat.tmp ~/.config/soberano/features.conf
+fi
+SOBERANO_NONINTERACTIVE=1 bash ~/dotfiles/scripts/soberano-eac-feature.sh prompt-once
+st_off="$(bash ~/dotfiles/scripts/soberano-eac-feature.sh status || true)"
+[ "$st_off" = "disabled" ]
+[ ! -e ~/.local/share/applications/soberano-eac-sandbox.desktop ]
+[ ! -e ~/.local/bin/soberano-eac-sandbox ]
+SOBERANO_NONINTERACTIVE=1 bash ~/dotfiles/scripts/soberano-eac-feature.sh prompt-once
+st_off2="$(bash ~/dotfiles/scripts/soberano-eac-feature.sh status || true)"
+[ "$st_off2" = "disabled" ]
+bash ~/dotfiles/scripts/soberano-eac-feature.sh enable
+[ -f ~/.local/share/applications/soberano-eac-sandbox.desktop ]
+[ -L ~/.local/bin/soberano-eac-sandbox ]
+~/dotfiles/scripts/soberano-eac-sandbox --check >/dev/null
+~/dotfiles/scripts/soberano-eac-helper --help >/dev/null
+bash ~/dotfiles/scripts/soberano-eac-feature.sh disable
+[ ! -e ~/.local/share/applications/soberano-eac-sandbox.desktop ]
+[ ! -e ~/.local/bin/soberano-eac-sandbox ]
+echo "EAC_OPTIN_AND_CHECK_OK (off=$st_off repeat=$st_off2)"
+' 2>&1); then
+    printf "%s\n" "$EAC_QA_OUT"
+    pass "Soberano EAC Sandbox opt-in estrito (default disabled) e binários portáteis validados na VM"
+else
+    printf "%s\n" "$EAC_QA_OUT" >&2
+    fail "Falha na validação do Soberano EAC Sandbox opt-in na VM"
 fi
 
 step "Resumo Final do QA"

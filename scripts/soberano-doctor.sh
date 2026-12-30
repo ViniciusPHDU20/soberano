@@ -449,6 +449,10 @@ STEAM_FEATURE_STATE="unset"
 if [ -x "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" ]; then
     STEAM_FEATURE_STATE="$(bash "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" status 2>/dev/null || true)"
 fi
+EAC_FEATURE_STATE="unset"
+if [ -x "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" ]; then
+    EAC_FEATURE_STATE="$(bash "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" status 2>/dev/null || true)"
+fi
 
 BINARIES=(
     wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs
@@ -462,6 +466,9 @@ BINARIES=(
 )
 if [ "$STEAM_FEATURE_STATE" = "enabled" ]; then
     BINARIES+=(soberano-steam-rs)
+fi
+if [ "$EAC_FEATURE_STATE" = "enabled" ]; then
+    BINARIES+=(soberano-eac-sandbox soberano-eac-helper)
 fi
 BAD_BINS=()
 MISSING_LINKS=()
@@ -598,6 +605,23 @@ else
     rec_ok "Soberano Steam (opcional)" "Desativado (${STEAM_FEATURE_STATE} em features.conf — ative quando quiser em Soberano Themes -> aba Steam)"
 fi
 
+# 3c2. Optional Soberano EAC Sandbox integration check (default disabled)
+if [ "$EAC_FEATURE_STATE" = "enabled" ]; then
+    if [ -L "$HOME/.local/bin/soberano-eac-sandbox" ] && [ -f "$HOME/.local/share/applications/soberano-eac-sandbox.desktop" ]; then
+        rec_ok "Soberano EAC Sandbox (opcional)" "Ativado em features.conf · link ~/.local/bin/soberano-eac-sandbox e atalho .desktop OK"
+    else
+        rec_warn "Soberano EAC Sandbox (opcional)" "Ativado em features.conf, mas link ou soberano-eac-sandbox.desktop ausente"
+        if [ "$DO_FIX" = true ] && [ -x "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" ]; then
+            if bash "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" apply >/dev/null 2>&1 \
+                && [ -L "$HOME/.local/bin/soberano-eac-sandbox" ] && [ -f "$HOME/.local/share/applications/soberano-eac-sandbox.desktop" ]; then
+                rec_fix "Soberano EAC Sandbox (opcional)" "Links e soberano-eac-sandbox.desktop restaurados"
+            fi
+        fi
+    fi
+else
+    rec_ok "Soberano EAC Sandbox (opcional)" "Desativado (${EAC_FEATURE_STATE} em features.conf — ative sob demanda via soberano-eac-feature enable)"
+fi
+
 # 3d. Hyprland live-wallpaper cursor shim (.so) health check
 LWE_SHIM="$DOTFILES_DIR/scripts/libsoberano_lwe_mouse.so"
 if [ -d "$DOTFILES_DIR/tools/soberano-lwe-mouse-shim" ]; then
@@ -652,6 +676,7 @@ if [ ${#MISSING_LINKS[@]} -eq 0 ] && [ ${#DANGLING_LINKS[@]} -eq 0 ] && [ ${#CFG
     && [ -L "$HOME/.local/bin/soberano-welcome" ] \
     && [ -L "$HOME/.local/bin/soberano-bigpicture" ] \
     && [ -L "$HOME/.local/bin/soberano-steam-feature" ] \
+    && [ -L "$HOME/.local/bin/soberano-eac-feature" ] \
     && [ -L "$HOME/.local/bin/soberano-cleanup-legacy" ]; then
     rec_ok "Symlinks bin & ~/.config" "Todos os links de binários, atalhos e configs centrais (hypr/wayle/matugen) válidos"
 else

@@ -29,7 +29,7 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 }
 
 /// Resolves Matugen accent & fg colors dynamically from `~/.config/gtk-4.0/colors.css`.
-fn resolve_palette_rgb() -> ((f64, f64, f64), (f64, f64, f64), (f64, f64, f64)) {
+pub fn resolve_palette_rgb() -> ((f64, f64, f64), (f64, f64, f64), (f64, f64, f64)) {
     let mut accent = (0.0, 0.85, 1.0);
     let mut bg = (0.05, 0.08, 0.11);
     let mut fg = (0.88, 0.92, 0.96);

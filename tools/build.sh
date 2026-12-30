@@ -78,10 +78,13 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# Include optional Soberano Steam crate when enabled in features.conf or building portable release
+# Include optional crates when enabled in features.conf or building portable release
 _STEAM_FEATURES_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/soberano/features.conf"
 if [ "$PORTABLE" = true ] || { [ -f "$_STEAM_FEATURES_CONF" ] && grep -qxE 'SOBERANO_STEAM=(enabled|true|1|on)' "$_STEAM_FEATURES_CONF" 2>/dev/null; }; then
     ALL_CRATES+=("soberano-steam-rs")
+fi
+if [ "$PORTABLE" = true ] || { [ -f "$_STEAM_FEATURES_CONF" ] && grep -qxE 'SOBERANO_EAC_SANDBOX=(enabled|true|1|on)' "$_STEAM_FEATURES_CONF" 2>/dev/null; }; then
+    ALL_CRATES+=("soberano-eac-sandbox")
 fi
 
 # Default mode: interactive terminal rebuilds all; non-interactive defaults to --if-stale
@@ -146,6 +149,11 @@ crate_needs_build() {
     if [ "$crate" = "soberano-audiod-rs" ] && [ ! -x "$DOTFILES_DIR/scripts/soberano-audiod" ]; then
         return 0
     fi
+    # *soberano-eac-sandbox ships both the GTK4 manager/HUD (`soberano-eac-sandbox`) and
+    #  the privileged Polkit helper (`soberano-eac-helper`).*
+    if [ "$crate" = "soberano-eac-sandbox" ] && [ ! -x "$DOTFILES_DIR/scripts/soberano-eac-helper" ]; then
+        return 0
+    fi
     # In --if-broken mode (used by install.sh --binary), trust healthy precompiled binaries
     # even if git checkout wrote tools/*/src milliseconds after scripts/*-rs.
     if [ "$IF_BROKEN" = true ]; then
@@ -169,6 +177,14 @@ link_crate_binaries() {
     [ "$crate" = "soberano-lwe-mouse-shim" ] && return 0
     local bin_path="$DOTFILES_DIR/scripts/$crate"
     [ -x "$bin_path" ] || return 0
+    # Strictly opt-in crates: never leak ~/.local/bin symlinks when disabled (e.g. during --portable builds)
+    if [ "$crate" = "soberano-eac-sandbox" ]; then
+        if [ -f "$_STEAM_FEATURES_CONF" ] && grep -qxE 'SOBERANO_EAC_SANDBOX=(enabled|true|1|on)' "$_STEAM_FEATURES_CONF" 2>/dev/null; then
+            ln -sf "$bin_path" "$HOME/.local/bin/soberano-eac-sandbox"
+            [ -x "$DOTFILES_DIR/scripts/soberano-eac-helper" ] && ln -sf "$DOTFILES_DIR/scripts/soberano-eac-helper" "$HOME/.local/bin/soberano-eac-helper"
+        fi
+        return 0
+    fi
     ln -sf "$bin_path" "$HOME/.local/bin/$crate"
     if [ "$crate" = "display-picker-rs" ]; then
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-monitors"
@@ -357,6 +373,14 @@ for crate in "${TO_BUILD[@]}"; do
             _tmp_bin="$DOTFILES_DIR/scripts/.soberano-polkitd.tmp.$$"
             install -m 0755 "$SHARED_TARGET_DIR/release/soberano-polkitd" "$_tmp_bin"
             mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/soberano-polkitd"
+            link_crate_binaries "$crate"
+        elif [ "$crate" = "soberano-eac-sandbox" ]; then
+            _tmp_bin="$DOTFILES_DIR/scripts/.soberano-eac-sandbox.tmp.$$"
+            install -m 0755 "$SHARED_TARGET_DIR/release/soberano-eac-sandbox" "$_tmp_bin"
+            mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/soberano-eac-sandbox"
+            _tmp_bin="$DOTFILES_DIR/scripts/.soberano-eac-helper.tmp.$$"
+            install -m 0755 "$SHARED_TARGET_DIR/release/soberano-eac-helper" "$_tmp_bin"
+            mv -f "$_tmp_bin" "$DOTFILES_DIR/scripts/soberano-eac-helper"
             link_crate_binaries "$crate"
         else
             _tmp_bin="$DOTFILES_DIR/scripts/.${crate}.tmp.$$"

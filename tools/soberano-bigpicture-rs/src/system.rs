@@ -76,6 +76,29 @@ pub fn play_ui_sound(event: &str, enabled: bool) {
         .spawn();
 }
 
+/// Plays the active Soberano theme's native DSP boot chime asynchronously.
+pub fn play_boot_sound(enabled: bool) {
+    if !enabled {
+        return;
+    }
+    let Some(bin) = resolve_soberano_script("soberano-soundd-rs") else {
+        return;
+    };
+    let _ = Command::new(bin)
+        .arg("--boot")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+pub fn current_user_display() -> String {
+    env::var("USER")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Soberano".to_string())
+}
+
 pub fn set_power_profile(flag: &str) -> Result<String, String> {
     if let Some(bin) = resolve_soberano_script("soberano-power-rs") {
         Command::new(bin)

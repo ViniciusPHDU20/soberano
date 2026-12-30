@@ -86,6 +86,45 @@ impl HeroBackdropMood {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IntroMode {
+    Dedicated,
+    Always,
+    Off,
+}
+
+impl IntroMode {
+    pub const ALL: &'static [IntroMode] = &[Self::Dedicated, Self::Always, Self::Off];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Dedicated => "Só Sessão 0% Desktop",
+            Self::Always => "Sempre ao abrir",
+            Self::Off => "Desligada",
+        }
+    }
+
+    pub fn index(self) -> u32 {
+        Self::ALL.iter().position(|x| *x == self).unwrap_or(0) as u32
+    }
+
+    pub fn from_index(i: u32) -> Self {
+        Self::ALL.get(i as usize).copied().unwrap_or(Self::Dedicated)
+    }
+
+    pub fn should_play(self, dedicated_session: bool, force_intro: bool) -> bool {
+        if force_intro {
+            return true;
+        }
+        match self {
+            Self::Dedicated => dedicated_session,
+            Self::Always => true,
+            Self::Off => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BigPictureConfig {
@@ -101,6 +140,7 @@ pub struct BigPictureConfig {
     pub ui_scale_pct: u8,
     pub accent_glow: bool,
     pub sounds_enabled: bool,
+    pub intro_mode: IntroMode,
     pub backdrop_mood: HeroBackdropMood,
     pub start_fullscreen: bool,
     pub console_pure_mode: bool,
@@ -117,6 +157,7 @@ impl Default for BigPictureConfig {
             ui_scale_pct: 100,
             accent_glow: true,
             sounds_enabled: true,
+            intro_mode: IntroMode::Dedicated,
             backdrop_mood: HeroBackdropMood::Balanced,
             start_fullscreen: true,
             console_pure_mode: true,
@@ -181,8 +222,13 @@ mod tests {
     #[test]
     fn round_trips_config_toml() {
         let mut cfg = BigPictureConfig::default();
+        assert_eq!(cfg.intro_mode, IntroMode::Dedicated);
+        assert!(cfg.intro_mode.should_play(true, false));
+        assert!(!cfg.intro_mode.should_play(false, false));
+        assert!(cfg.intro_mode.should_play(false, true));
         cfg.layout = BigPictureLayout::Showcase;
         cfg.material = "obsidian-cinema".into();
+        cfg.intro_mode = IntroMode::Always;
         cfg.favorites.insert(2183900);
         let s = toml::to_string_pretty(&cfg).unwrap();
         let parsed: BigPictureConfig = toml::from_str(&s).unwrap();

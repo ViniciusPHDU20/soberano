@@ -53,6 +53,7 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
 DRY_RUN=false
 CLI_LIVEWALLPAPER=""
 CLI_SOBERANO_STEAM=""
+CLI_EAC_SANDBOX=""
 CLI_PROFILE=""
 CLI_BUILD_MODE=""
 CLI_CLEAN_CACHYOS=false
@@ -74,6 +75,8 @@ Usage: ./install.sh [OPTIONS]
   --live / --no-live        Ativar ou desativar Wallpaper Engine
   --with-soberano-steam     Ativar cliente nativo Soberano Steam (opcional, 0% CEF)
   --no-soberano-steam       Não ativar Soberano Steam no menu (salvo em features.conf)
+  --with-eac-sandbox        Ativar Soberano EAC Sandbox (opcional • Epic Games AppImage + EAC v2)
+  --no-eac-sandbox          Não ativar Soberano EAC Sandbox (padrão; nunca pergunta novamente)
   --enable-hibernate        Configurar hibernação em disco segura (swap/bootloader/NVIDIA)
   --clean-cachyos           Remover apps GUI redundantes do CachyOS (preserva base/kernel)
   --auto, -y                Instalação não interativa com padrões detectados
@@ -98,6 +101,12 @@ EOF
             ;;
         --no-soberano-steam)
             CLI_SOBERANO_STEAM="off"
+            ;;
+        --with-eac-sandbox)
+            CLI_EAC_SANDBOX="on"
+            ;;
+        --no-eac-sandbox)
+            CLI_EAC_SANDBOX="off"
             ;;
         --minimal)
             CLI_PROFILE="minimal"
@@ -320,6 +329,8 @@ INSTALL_SOBERANO_STEAM=false
 if command -v steam >/dev/null 2>&1 || [ -d "$HOME/.local/share/Steam" ]; then
     INSTALL_SOBERANO_STEAM=true
 fi
+# EAC Sandbox is ALWAYS opt-in (default disabled even in --full / --auto)
+INSTALL_EAC_SANDBOX=false
 INSTALL_SHADERS=true
 INSTALL_OPTIMIZE=true
 INSTALL_AUTOUPDATE=true
@@ -346,6 +357,11 @@ if [ "$CLI_SOBERANO_STEAM" = "off" ]; then
     INSTALL_SOBERANO_STEAM=false
 elif [ "$CLI_SOBERANO_STEAM" = "on" ]; then
     INSTALL_SOBERANO_STEAM=true
+fi
+if [ "$CLI_EAC_SANDBOX" = "off" ]; then
+    INSTALL_EAC_SANDBOX=false
+elif [ "$CLI_EAC_SANDBOX" = "on" ]; then
+    INSTALL_EAC_SANDBOX=true
 fi
 ENABLE_TOUCHPAD="$IS_LAPTOP"
 CHOSEN_THEME="1"
@@ -499,6 +515,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
         "SHADERS"       "Shaders GLSL para Hyprland (Super + Alt + S)" "$([ "$INSTALL_SHADERS" = true ] && echo "on" || echo "off")"
         "GAMING"        "Stack Gamer (Steam, Gamemode, MangoHud, Wine)" "$([ "$INSTALL_GAMING" = true ] && echo "on" || echo "off")"
         "SOBERANO_STEAM" "Soberano Steam Nativo (Opcional • Cliente Rust 0% CEF + Loja + 8 temas)" "$([ "$INSTALL_SOBERANO_STEAM" = true ] && echo "on" || echo "off")"
+        "EAC_SANDBOX"   "Soberano EAC Sandbox (Opcional • Epic Games AppImage + EAC Linux v2 isolado)" "$([ "$INSTALL_EAC_SANDBOX" = true ] && echo "on" || echo "off")"
     )
     if [ -z "$EXISTING_DM" ]; then
         CHECKLIST_ITEMS+=("LOGIN_MGR" "Login gráfico 60 FPS (Soberano Greeter WGSL + fallback tuigreet)" "$([ "$INSTALL_GREETD" = true ] && echo "on" || echo "off")")
@@ -521,6 +538,7 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
 
     if echo "$COMPONENTS" | grep -qw "GAMING"; then INSTALL_GAMING=true; fi
     if echo "$COMPONENTS" | grep -qw "SOBERANO_STEAM"; then INSTALL_SOBERANO_STEAM=true; else INSTALL_SOBERANO_STEAM=false; fi
+    if echo "$COMPONENTS" | grep -qw "EAC_SANDBOX"; then INSTALL_EAC_SANDBOX=true; else INSTALL_EAC_SANDBOX=false; fi
     if echo "$COMPONENTS" | grep -qw "LIVEWALLPAPER"; then INSTALL_LIVEWALLPAPER=true; else INSTALL_LIVEWALLPAPER=false; fi
     if echo "$COMPONENTS" | grep -qw "SHADERS"; then INSTALL_SHADERS=true; else INSTALL_SHADERS=false; fi
     if echo "$COMPONENTS" | grep -qw "OPTIMIZE"; then INSTALL_OPTIMIZE=true; else INSTALL_OPTIMIZE=false; fi
@@ -1203,6 +1221,14 @@ if [ "$DRY_RUN" != true ] && [ -f "$DOTFILES_DIR/scripts/soberano-steam-feature.
         bash "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" disable || true
     fi
 fi
+if [ "$DRY_RUN" != true ] && [ -f "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" ]; then
+    chmod +x "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" 2>/dev/null || true
+    if [ "$INSTALL_EAC_SANDBOX" = true ]; then
+        bash "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" enable || true
+    else
+        bash "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" disable || true
+    fi
+fi
 
 # 10. Native Tool Suite Compilation (Rust + GTK4 Layer-Shell)
 if [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
@@ -1429,6 +1455,10 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" "$HOME/.local/bin/sobe
 if [ "$DRY_RUN" != true ] && [ -x "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" ]; then
     bash "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" apply 2>/dev/null || true
 fi
+ln -sfn "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" "$HOME/.local/bin/soberano-eac-feature" 2>/dev/null || true
+if [ "$DRY_RUN" != true ] && [ -x "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" ]; then
+    bash "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" apply 2>/dev/null || true
+fi
 while IFS= read -r -d '' unit; do
     rel_unit="${unit#"$DOTFILES_DIR/config/systemd/user/"}"
     dst_unit="$CONFIG_DIR/systemd/user/$rel_unit"
@@ -1531,6 +1561,9 @@ info "Verificando compatibilidade dos binários compilados na CPU..."
 _CHECK_BINS=(wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd soberano-session-rs soberano-bar-rs soberano-files-rs soberano-welcome-rs soberano-bigpicture-rs)
 if [ "$INSTALL_SOBERANO_STEAM" = true ]; then
     _CHECK_BINS+=(soberano-steam-rs)
+fi
+if [ "$INSTALL_EAC_SANDBOX" = true ]; then
+    _CHECK_BINS+=(soberano-eac-sandbox soberano-eac-helper)
 fi
 for bin_name in "${_CHECK_BINS[@]}"; do
     bin_path="$DOTFILES_DIR/scripts/$bin_name"

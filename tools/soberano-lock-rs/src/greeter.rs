@@ -8,7 +8,7 @@
 use crate::audio::{self, LockSound};
 use crate::clock;
 use crate::presets;
-use crate::render::{GpuState, RenderTarget, UiModel, UiTone};
+use crate::render::{compute_profile_dock, GpuState, ProfilePill, RenderTarget, UiModel, UiTone};
 use crate::theme::{Background, ResolvedTheme};
 use crate::video::{VideoSource, VIDEO_HEIGHT, VIDEO_WIDTH};
 use chrono::Local;
@@ -223,20 +223,65 @@ fn default_session_label(cmd: &[String]) -> String {
         .and_then(|s| Path::new(s).file_name().and_then(|n| n.to_str()))
         .unwrap_or("Hyprland");
     if bin.eq_ignore_ascii_case("start-hyprland") || bin.eq_ignore_ascii_case("hyprland") {
-        "Hyprland".to_string()
+        "Desktop".to_string()
     } else {
         bin.to_string()
     }
 }
 
+fn normalize_session_display_name(name: &str, cmd: &[String]) -> String {
+    let bin = cmd
+        .first()
+        .and_then(|s| Path::new(s).file_name().and_then(|n| n.to_str()))
+        .unwrap_or("");
+    if bin == "soberano-bigpicture-session" || name.eq_ignore_ascii_case("Soberano Big Picture") {
+        return "Big Picture".to_string();
+    }
+    if bin.eq_ignore_ascii_case("start-hyprland") || bin.eq_ignore_ascii_case("hyprland") {
+        return "Desktop".to_string();
+    }
+    name.to_string()
+}
+
+fn is_redundant_hyprland_uwsm(path: &Path, name: &str, cmd: &[String], base_is_hyprland: bool) -> bool {
+    if !base_is_hyprland {
+        return false;
+    }
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if fname == "hyprland-uwsm.desktop" {
+        return true;
+    }
+    let first_bin = cmd
+        .first()
+        .and_then(|s| Path::new(s).file_name().and_then(|n| n.to_str()))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if first_bin == "uwsm" && (name.to_ascii_lowercase().contains("hyprland") || cmd.iter().any(|a| a.to_ascii_lowercase().contains("hyprland"))) {
+        return true;
+    }
+    false
+}
+
 /// Discovers installed Wayland sessions while ALWAYS keeping the configured
-/// default desktop session at index `0` (so normal login never changes).
+/// default desktop session at index `0` and filtering redundant `hyprland-uwsm`
+/// wrappers that conflict with Soberano's direct `start-hyprland` systemd layout.
 pub fn discover_sessions_in_dir(default_cmd: Vec<String>, dir: &Path) -> Vec<SessionEntry> {
     let base_cmd = if default_cmd.is_empty() {
         vec!["start-hyprland".to_string()]
     } else {
         default_cmd
     };
+    let base_bin = base_cmd
+        .first()
+        .and_then(|s| Path::new(s).file_name().and_then(|n| n.to_str()))
+        .unwrap_or("");
+    let base_is_hyprland =
+        base_bin.eq_ignore_ascii_case("start-hyprland") || base_bin.eq_ignore_ascii_case("hyprland");
+
     let mut sessions = vec![SessionEntry {
         name: default_session_label(&base_cmd),
         cmd: base_cmd,
@@ -251,7 +296,7 @@ pub fn discover_sessions_in_dir(default_cmd: Vec<String>, dir: &Path) -> Vec<Ses
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("desktop"))
         .collect();
 
-    // Deterministic order: Soberano Console session immediately after default Hyprland
+    // Deterministic order: Soberano Console session immediately after default Desktop
     files.sort_by(|a, b| {
         let a_name = a.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let b_name = b.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -267,6 +312,9 @@ pub fn discover_sessions_in_dir(default_cmd: Vec<String>, dir: &Path) -> Vec<Ses
         let Some((name, cmd, try_exec)) = parse_wayland_session_desktop(&raw) else {
             continue;
         };
+        if is_redundant_hyprland_uwsm(&path, &name, &cmd, base_is_hyprland) {
+            continue;
+        }
         if let Some(te) = try_exec.as_deref() {
             if !executable_exists(te) {
                 continue;
@@ -280,7 +328,11 @@ pub fn discover_sessions_in_dir(default_cmd: Vec<String>, dir: &Path) -> Vec<Ses
             continue;
         }
         seen_keys.push(key);
-        sessions.push(SessionEntry { name, cmd });
+        let clean_name = normalize_session_display_name(&name, &cmd);
+        sessions.push(SessionEntry {
+            name: clean_name,
+            cmd,
+        });
     }
 
     sessions
@@ -446,10 +498,26 @@ fn greetd_authenticate(
 }
 
 // ---------------------------------------------------------------------------
-// Human user enumeration from /etc/passwd
+// Human user enumeration & unified login profiles (Desktop / Big Picture / EAC Sandbox)
 // ---------------------------------------------------------------------------
 
-pub fn parse_passwd_users(content: &str) -> Vec<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserAccount {
+    pub username: String,
+    pub is_sandbox: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginProfile {
+    pub username: String,
+    pub session_name: String,
+    pub session_cmd: Vec<String>,
+    pub pill_label: String,
+    pub user_header: String,
+    pub is_sandbox: bool,
+}
+
+pub fn parse_passwd_accounts(content: &str) -> Vec<UserAccount> {
     let mut users = Vec::new();
     for line in content.lines() {
         let trimmed = line.trim();
@@ -464,6 +532,8 @@ pub fn parse_passwd_users(content: &str) -> Vec<String> {
         let Ok(uid) = parts[2].parse::<u32>() else {
             continue;
         };
+        let gecos = parts[4];
+        let home = parts[5];
         let shell = parts[6];
         if !(1000..60000).contains(&uid) || name == "nobody" || name == "greeter" {
             continue;
@@ -476,38 +546,149 @@ pub fn parse_passwd_users(content: &str) -> Vec<String> {
         {
             continue;
         }
-        users.push(name.to_string());
+        let is_sandbox = gecos.contains("Isolated")
+            || gecos.contains("Soberano EAC Sandbox")
+            || home.starts_with("/var/lib/soberano-eac/")
+            || name == "fortnite"
+            || name == "epicbox";
+        users.push(UserAccount {
+            username: name.to_string(),
+            is_sandbox,
+        });
     }
     users
 }
 
-fn discover_users() -> Vec<String> {
-    let mut users = fs::read_to_string("/etc/passwd")
-        .map(|raw| parse_passwd_users(&raw))
+#[cfg(test)]
+pub fn parse_passwd_users(content: &str) -> Vec<String> {
+    parse_passwd_accounts(content)
+        .into_iter()
+        .map(|a| a.username)
+        .collect()
+}
+
+fn discover_accounts() -> Vec<UserAccount> {
+    let mut accounts = fs::read_to_string("/etc/passwd")
+        .map(|raw| parse_passwd_accounts(&raw))
         .unwrap_or_default();
-    if users.is_empty() {
+    if accounts.is_empty() {
         if let Ok(u) = std::env::var("USER") {
             if !u.is_empty() && u != "greeter" {
-                users.push(u);
+                accounts.push(UserAccount {
+                    username: u,
+                    is_sandbox: false,
+                });
             }
         }
     }
-    if users.is_empty() {
-        users.push("soberano".to_string());
+    if accounts.is_empty() {
+        accounts.push(UserAccount {
+            username: "soberano".to_string(),
+            is_sandbox: false,
+        });
     }
 
-    // Move last logged-in user to index 0 if recorded
+    // Keep normal accounts before isolated sandbox accounts so Desktop is always first
+    accounts.sort_by_key(|a| a.is_sandbox);
+
+    // Move last logged-in NORMAL user to index 0 (never trap normal boot on a sandbox user!)
     if let Ok(last) = fs::read_to_string(Path::new(GREETER_CACHE_DIR).join("last_user.txt")) {
         let last = last.trim();
-        if let Some(pos) = users.iter().position(|u| u == last) {
-            let u = users.remove(pos);
-            users.insert(0, u);
+        if let Some(pos) = accounts
+            .iter()
+            .position(|a| !a.is_sandbox && a.username == last)
+        {
+            let acc = accounts.remove(pos);
+            accounts.insert(0, acc);
         }
     }
-    users
+    accounts
 }
 
-fn save_last_user(user: &str) {
+fn is_running_eac_kernel() -> bool {
+    fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|s| s.trim().ends_with("-cachyos-eac"))
+        .unwrap_or(false)
+}
+
+/// Builds a unified, foolproof list of login profiles selectable via `Tab` or
+/// mouse click:
+/// - Normal user(s) get `Desktop` + `Big Picture` (+ any other non-uwsm DE).
+/// - Isolated sandbox user(s) (e.g., `fortnite` / `epicbox`) get ONE locked
+///   profile using their direct Hyprland session (never paired with Big Picture!).
+/// - Returns `(profiles, default_index)`: defaults to `Desktop` on normal kernel,
+///   or automatically highlights the EAC Sandbox profile when booted into `-cachyos-eac`.
+pub fn build_login_profiles(
+    accounts: &[UserAccount],
+    sessions: &[SessionEntry],
+    running_eac_kernel: bool,
+) -> (Vec<LoginProfile>, usize) {
+    let default_cmd = sessions
+        .first()
+        .map(|s| s.cmd.clone())
+        .unwrap_or_else(|| vec!["start-hyprland".to_string()]);
+    let normal_count = accounts.iter().filter(|a| !a.is_sandbox).count();
+    let mut profiles = Vec::new();
+
+    for acc in accounts.iter().filter(|a| !a.is_sandbox) {
+        for sess in sessions {
+            let pill_label = if normal_count > 1 {
+                format!("{} · {}", sess.name, acc.username)
+            } else {
+                sess.name.clone()
+            };
+            let user_header = format!("{}  ·  {}", acc.username, sess.name);
+            profiles.push(LoginProfile {
+                username: acc.username.clone(),
+                session_name: sess.name.clone(),
+                session_cmd: sess.cmd.clone(),
+                pill_label,
+                user_header,
+                is_sandbox: false,
+            });
+        }
+    }
+
+    for acc in accounts.iter().filter(|a| a.is_sandbox) {
+        let pill_label = if acc.username.eq_ignore_ascii_case("fortnite") {
+            "Fortnite · EAC".to_string()
+        } else {
+            format!("{} · EAC", acc.username)
+        };
+        let user_header = format!("{}  ·  Sessão Isolada", acc.username);
+        profiles.push(LoginProfile {
+            username: acc.username.clone(),
+            session_name: "Sessão Isolada".to_string(),
+            session_cmd: default_cmd.clone(),
+            pill_label,
+            user_header,
+            is_sandbox: true,
+        });
+    }
+
+    if profiles.is_empty() {
+        profiles.push(LoginProfile {
+            username: "soberano".to_string(),
+            session_name: "Desktop".to_string(),
+            session_cmd: default_cmd,
+            pill_label: "Desktop".to_string(),
+            user_header: "soberano  ·  Desktop".to_string(),
+            is_sandbox: false,
+        });
+    }
+
+    let default_idx = if running_eac_kernel {
+        profiles.iter().position(|p| p.is_sandbox).unwrap_or(0)
+    } else {
+        0
+    };
+    (profiles, default_idx)
+}
+
+fn save_last_user(user: &str, is_sandbox: bool) {
+    if is_sandbox {
+        return;
+    }
     let _ = fs::write(Path::new(GREETER_CACHE_DIR).join("last_user.txt"), format!("{user}\n"));
 }
 
@@ -547,11 +728,11 @@ pub struct GreeterApp {
     video: Option<VideoSource>,
     video_failed: bool,
 
-    users: Vec<String>,
-    user_idx: usize,
+    profiles: Vec<LoginProfile>,
+    profile_idx: usize,
+    hovered_profile: Option<usize>,
+    running_eac_kernel: bool,
     password: Zeroizing<String>,
-    sessions: Vec<SessionEntry>,
-    session_idx: usize,
     preview_mode: bool,
 
     auth_tx: Sender<GreetOutcome>,
@@ -667,9 +848,12 @@ impl GreeterApp {
             _ => None,
         };
 
-        let users = discover_users();
+        let accounts = discover_accounts();
         let sess_dir = sessions_dir.unwrap_or_else(|| PathBuf::from(WAYLAND_SESSIONS_DIR));
         let sessions = discover_sessions_in_dir(session_cmd, &sess_dir);
+        let running_eac_kernel = is_running_eac_kernel();
+        let (profiles, profile_idx) =
+            build_login_profiles(&accounts, &sessions, running_eac_kernel);
         let (auth_tx, auth_rx) = mpsc::channel();
         let now = Instant::now();
         let mut app = Self {
@@ -688,11 +872,11 @@ impl GreeterApp {
             gpu: None,
             video,
             video_failed: false,
-            users,
-            user_idx: 0,
+            profiles,
+            profile_idx,
+            hovered_profile: None,
+            running_eac_kernel,
             password: Zeroizing::new(String::new()),
-            sessions,
-            session_idx: 0,
             preview_mode,
             auth_tx,
             auth_rx,
@@ -768,17 +952,29 @@ impl GreeterApp {
         });
     }
 
-    fn active_user(&self) -> &str {
-        self.users
-            .get(self.user_idx)
-            .map(|s| s.as_str())
-            .unwrap_or("soberano")
+    fn active_profile(&self) -> &LoginProfile {
+        self.profiles
+            .get(self.profile_idx)
+            .unwrap_or(&self.profiles[0])
     }
 
-    fn active_session(&self) -> &SessionEntry {
-        self.sessions
-            .get(self.session_idx)
-            .unwrap_or(&self.sessions[0])
+    fn select_profile(&mut self, next_idx: usize) {
+        if self.profiles.is_empty() {
+            return;
+        }
+        let target = next_idx % self.profiles.len();
+        if target == self.profile_idx {
+            return;
+        }
+        let user_changed = self.profiles[target].username != self.active_profile().username;
+        self.profile_idx = target;
+        if user_changed {
+            self.password.zeroize();
+            self.password.clear();
+        }
+        self.failure = Failure::None;
+        self.play_key_sound();
+        self.dirty = true;
     }
 
     fn refresh_clock(&mut self) {
@@ -857,7 +1053,8 @@ impl GreeterApp {
             match outcome {
                 GreetOutcome::Started => {
                     self.started = true;
-                    save_last_user(self.active_user());
+                    let prof = self.active_profile().clone();
+                    save_last_user(&prof.username, prof.is_sandbox);
                     audio::play(&self.theme, LockSound::Unlock);
                     self.password.zeroize();
                     self.password.clear();
@@ -1013,8 +1210,9 @@ impl GreeterApp {
         self.dirty = true;
 
         let tx = self.auth_tx.clone();
-        let user = self.active_user().to_string();
-        let cmd = self.active_session().cmd.clone();
+        let prof = self.active_profile().clone();
+        let user = prof.username;
+        let cmd = prof.session_cmd;
         let _ = std::thread::Builder::new()
             .name("soberano-greetd".into())
             .spawn(move || {
@@ -1041,20 +1239,17 @@ impl GreeterApp {
             }
             return;
         }
-        if event.keysym == Keysym::Tab && self.users.len() > 1 {
-            self.user_idx = (self.user_idx + 1) % self.users.len();
-            self.password.zeroize();
-            self.password.clear();
-            self.failure = Failure::None;
-            self.play_key_sound();
-            self.dirty = true;
-            return;
-        }
-        if event.keysym == Keysym::F2 && self.sessions.len() > 1 {
-            self.session_idx = (self.session_idx + 1) % self.sessions.len();
-            self.failure = Failure::None;
-            self.play_key_sound();
-            self.dirty = true;
+        if (event.keysym == Keysym::Tab || event.keysym == Keysym::ISO_Left_Tab || event.keysym == Keysym::F2)
+            && self.profiles.len() > 1
+        {
+            let reverse = event.keysym == Keysym::ISO_Left_Tab
+                || (event.keysym == Keysym::Tab && self.mods.shift);
+            let next = if reverse {
+                (self.profile_idx + self.profiles.len() - 1) % self.profiles.len()
+            } else {
+                (self.profile_idx + 1) % self.profiles.len()
+            };
+            self.select_profile(next);
             return;
         }
         if !self.preview_mode && event.keysym == Keysym::F11 {
@@ -1128,19 +1323,17 @@ impl GreeterApp {
 
     fn ui_model(&self) -> UiModel {
         let cfg = &self.theme.config;
+        let prof = self.active_profile();
         let status = if self.checking {
             Some((
-                format!("Autenticando ({})...", self.active_session().name),
+                format!("Autenticando ({})...", prof.pill_label),
                 UiTone::Accent,
             ))
         } else {
             match &self.failure {
                 Failure::None => {
-                    if self.sessions.len() > 1 && self.session_idx > 0 {
-                        Some((
-                            format!("Sessão: {}  [F2]", self.active_session().name),
-                            UiTone::Accent,
-                        ))
+                    if self.running_eac_kernel {
+                        Some(("Kernel EAC Linux v2 ativo neste boot".into(), UiTone::Accent))
                     } else {
                         None
                     }
@@ -1213,33 +1406,32 @@ impl GreeterApp {
             0.0
         };
 
-        let user_label = if self.users.len() > 1 {
-            format!("{}  [Tab]", self.active_user())
+        let user_label = if self.profiles.len() > 1 {
+            prof.user_header.clone()
         } else {
-            self.active_user().to_string()
+            prof.username.clone()
         };
-        let has_multi_sessions = self.sessions.len() > 1;
-        let sess_name = &self.active_session().name;
+        let profile_pills: Vec<ProfilePill> = if self.profiles.len() > 1 {
+            self.profiles
+                .iter()
+                .enumerate()
+                .map(|(i, p)| ProfilePill {
+                    label: p.pill_label.clone(),
+                    active: i == self.profile_idx,
+                    hovered: self.hovered_profile == Some(i),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let hint_text = if self.preview_mode {
-            if has_multi_sessions {
-                format!("PRÉVIA GREETER  •  F2: {sess_name}  •  Esc")
+            if self.profiles.len() > 1 {
+                "PRÉVIA GREETER  •  Tab / Clique  •  Esc".to_string()
             } else {
                 "PRÉVIA GREETER  •  Esc para fechar".to_string()
             }
-        } else if self.users.len() > 1 && has_multi_sessions {
-            if self.session_idx > 0 {
-                "Tab: usuário  •  F2: sessão  •  Enter  •  F11/F12".to_string()
-            } else {
-                format!("Tab: usuário  •  F2: {sess_name}  •  Enter  •  F11/F12")
-            }
-        } else if has_multi_sessions {
-            if self.session_idx > 0 {
-                "F2: trocar sessão  •  Enter: entrar  •  F11/F12".to_string()
-            } else {
-                format!("F2: {sess_name}  •  Enter: entrar  •  F11/F12")
-            }
-        } else if self.users.len() > 1 {
-            "Tab: trocar usuário  •  Enter: entrar  •  F11: reiniciar  •  F12: desligar".to_string()
+        } else if self.profiles.len() > 1 {
+            "Tab / Clique: modo  •  Enter  •  F11/F12".to_string()
         } else {
             "Enter: entrar no Soberano  •  F11: reiniciar  •  F12: desligar".to_string()
         };
@@ -1253,6 +1445,7 @@ impl GreeterApp {
             status,
             caps: self.caps_lock,
             hint: Some(hint_text),
+            profile_pills,
             shake_ref_px,
             time_sec,
             entrance,
@@ -1586,24 +1779,62 @@ impl PointerHandler for GreeterApp {
         _pointer: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
+        let labels: Vec<String> = self.profiles.iter().map(|p| p.pill_label.clone()).collect();
         for ev in events {
-            if matches!(
-                ev.kind,
-                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. }
-            ) {
-                if let Some((lw, lh)) = self
-                    .outputs
-                    .iter()
-                    .find(|o| o.layer_surface.wl_surface() == &ev.surface)
-                    .and_then(|o| o.logical_size)
-                {
-                    if lw > 0 && lh > 0 {
-                        let nx = (ev.position.0 as f32 / lw as f32).clamp(0.0, 1.0);
-                        let ny = (ev.position.1 as f32 / lh as f32).clamp(0.0, 1.0);
-                        self.target_mouse_uv = [nx, ny];
+            let Some((lw, lh)) = self
+                .outputs
+                .iter()
+                .find(|o| o.layer_surface.wl_surface() == &ev.surface)
+                .and_then(|o| o.logical_size)
+            else {
+                continue;
+            };
+            if lw == 0 || lh == 0 {
+                continue;
+            }
+            let px = ev.position.0 as f32;
+            let py = ev.position.1 as f32;
+
+            let hit_index = if self.profiles.len() > 1 {
+                let rects = compute_profile_dock(
+                    self.theme.config.layout.style.as_str(),
+                    &self.theme.config,
+                    lw as f32,
+                    lh as f32,
+                    &labels,
+                );
+                rects
+                    .into_iter()
+                    .find(|r| px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h)
+                    .map(|r| r.index)
+            } else {
+                None
+            };
+
+            match ev.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    let nx = (px / lw as f32).clamp(0.0, 1.0);
+                    let ny = (py / lh as f32).clamp(0.0, 1.0);
+                    self.target_mouse_uv = [nx, ny];
+                    if self.hovered_profile != hit_index {
+                        self.hovered_profile = hit_index;
+                    }
+                    self.dirty = true;
+                }
+                PointerEventKind::Leave { .. } => {
+                    if self.hovered_profile.is_some() {
+                        self.hovered_profile = None;
                         self.dirty = true;
                     }
                 }
+                PointerEventKind::Press { button, .. } if button == 0x110 => {
+                    if !self.checking && !self.started {
+                        if let Some(idx) = hit_index {
+                            self.select_profile(idx);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1734,10 +1965,66 @@ alice:x:1002:1002:Alice:/home/alice:/bin/bash\n";
         let _ = fs::remove_dir_all(&dir);
 
         assert_eq!(sessions.len(), 3);
-        assert_eq!(sessions[0].name, "Hyprland");
+        assert_eq!(sessions[0].name, "Desktop");
         assert_eq!(sessions[0].cmd, vec!["start-hyprland"]);
-        assert_eq!(sessions[1].name, "Soberano Big Picture");
+        assert_eq!(sessions[1].name, "Big Picture");
         assert_eq!(sessions[1].cmd, vec![fake_bp.to_string_lossy().to_string()]);
         assert_eq!(sessions[2].name, "Alt Compositor");
+    }
+
+    #[test]
+    fn filters_uwsm_and_locks_sandbox_profiles_to_direct_hyprland() {
+        let dir = std::env::temp_dir().join(format!(
+            "soberano-greeter-uwsm-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let fake_bp = dir.join("soberano-bigpicture-session");
+        fs::write(&fake_bp, "#!/bin/sh\nexit 0\n").unwrap();
+        let mut perms = fs::metadata(&fake_bp).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_bp, perms).unwrap();
+
+        fs::write(
+            dir.join("hyprland-uwsm.desktop"),
+            "[Desktop Entry]\nName=Hyprland (uwsm-managed)\nExec=/bin/true\nType=Application\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("soberano-bigpicture.desktop"),
+            format!(
+                "[Desktop Entry]\nName=Soberano Big Picture\nExec={}\nType=Application\n",
+                fake_bp.display()
+            ),
+        )
+        .unwrap();
+
+        let sessions = discover_sessions_in_dir(vec!["start-hyprland".to_string()], &dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].name, "Desktop");
+        assert_eq!(sessions[1].name, "Big Picture");
+
+        let passwd = "\
+vinicius:x:1000:1000:Vinicius:/home/vinicius:/usr/bin/fish\n\
+fortnite:x:1001:1001:Fortnite Isolated Session:/mnt/ssd/fortnite:/bin/bash\n";
+        let accounts = parse_passwd_accounts(passwd);
+        assert_eq!(accounts.len(), 2);
+        assert!(!accounts[0].is_sandbox);
+        assert!(accounts[1].is_sandbox);
+
+        let (profs_normal, def_normal) = build_login_profiles(&accounts, &sessions, false);
+        assert_eq!(def_normal, 0);
+        assert_eq!(profs_normal.len(), 3);
+        assert_eq!(profs_normal[0].pill_label, "Desktop");
+        assert_eq!(profs_normal[1].pill_label, "Big Picture");
+        assert_eq!(profs_normal[2].pill_label, "Fortnite · EAC");
+        assert_eq!(profs_normal[2].username, "fortnite");
+        assert_eq!(profs_normal[2].session_cmd, vec!["start-hyprland"]);
+
+        let (_, def_eac) = build_login_profiles(&accounts, &sessions, true);
+        assert_eq!(def_eac, 2);
     }
 }

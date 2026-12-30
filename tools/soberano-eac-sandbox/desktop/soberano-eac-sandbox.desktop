@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Soberano EAC Sandbox
+GenericName=Sandbox Epic Games & EAC Linux v2
+Comment=Ambiente isolado dedicado para Epic Games Launcher AppImage e Easy Anti-Cheat Linux v2
+Exec=/usr/local/bin/soberano-eac-sandbox
+Icon=soberano-eac-sandbox
+Terminal=false
+Categories=Game;Utility;System;
+Keywords=epic;fortnite;eac;anticheat;sandbox;cachyos;soberano;
+StartupWMClass=org.soberano.eac-sandbox

@@ -802,6 +802,7 @@ impl LockApp {
             status,
             caps: self.caps_lock,
             hint: Some(cfg.hint.text.clone()),
+            profile_pills: Vec::new(),
             shake_ref_px,
             time_sec,
             entrance,

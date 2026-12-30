@@ -1,4 +1,4 @@
-use crate::config::{BigPictureConfig, BigPictureLayout, HeroBackdropMood};
+use crate::config::{BigPictureConfig, BigPictureLayout, HeroBackdropMood, IntroMode};
 use crate::console_mode::{
     dedicated_session_status, exit_dedicated_session, install_dedicated_session_via_pkexec,
     list_heavy_background_apps, remove_dedicated_session_via_pkexec, terminate_background_app,
@@ -7,6 +7,7 @@ use crate::console_mode::{
 use crate::gamepad::{
     spawn_gamepad_listener, ControllerInfo, GamepadEvent, GamepadHandle, PadAction,
 };
+use crate::intro::{make_beastie_emblem, ConsoleIntro};
 use crate::steam::{
     format_bytes, format_playtime, launch_steam_game, open_game_folder, open_soberano_steam_client,
     scan_steam_library, verify_steam_game_in_terminal, GamePlatform, SteamGame, SteamSnapshot,
@@ -19,7 +20,7 @@ use crate::system::{
 use crate::widgets::{make_layout_schematic, make_material_swatch, FillMeter};
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, gdk_pixbuf, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button,
+    gdk, gdk_pixbuf, gio, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button,
     ContentFit, CssProvider, DropDown, Entry, EventControllerKey, FlowBox, GestureClick, Grid,
     Label, Orientation, Overflow, Overlay, Picture, Scale, ScrolledWindow, SelectionMode, Stack,
     StringList, Switch, Window,
@@ -47,6 +48,7 @@ pub struct LaunchOptions {
     pub windowed: bool,
     pub no_console_mode: bool,
     pub dedicated_session: bool,
+    pub force_intro: bool,
     pub layout_override: Option<BigPictureLayout>,
     pub material_override: Option<String>,
     pub start_drawer: StartDrawer,
@@ -96,6 +98,7 @@ struct AppState {
     css_provider: CssProvider,
     cfg: RefCell<BigPictureConfig>,
     snapshot: RefCell<SteamSnapshot>,
+    library_loading: Cell<bool>,
     active_tab: RefCell<LibraryTab>,
     search_query: RefCell<String>,
     filtered_ids: RefCell<Vec<u32>>,
@@ -155,9 +158,12 @@ struct AppState {
     layout_btns: Vec<(BigPictureLayout, Button)>,
     mat_btns: Vec<(&'static str, Button)>,
     swatch_areas: Vec<gtk4::DrawingArea>,
-    // Centered Game Details modal
+    // Centered Game Details modal & Console Keybinds modal
     details_backdrop: GtkBox,
     details_body: GtkBox,
+    keys_backdrop: GtkBox,
+    // Full-viewport 60 FPS Console Boot Intro overlay
+    console_intro: ConsoleIntro,
     // Footer toast
     toast_lbl: Label,
     // Keep gamepad listener thread alive
@@ -169,6 +175,74 @@ pub fn run_gui(opts: LaunchOptions) -> i32 {
     let opts_rc = Rc::new(opts);
     app.connect_activate(move |app| build_ui(app, (*opts_rc).clone()));
     app.run_with_args::<&str>(&[]).get() as i32
+}
+
+/// Standalone floating keybinds HUD (`soberano-bigpicture-rs --keys`) bound to
+/// `Super + K` / `Super + H` inside the 0%-Desktop Dedicated Console Session so
+/// players can consult shortcuts and trigger quick actions even over a running game.
+pub fn run_keys_hud() -> i32 {
+    let app = Application::builder()
+        .application_id("org.soberano.bigpicture.keys")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.connect_activate(build_keys_hud_window);
+    app.run_with_args::<&str>(&[]).get() as i32
+}
+
+fn build_keys_hud_window(app: &Application) {
+    let cfg = BigPictureConfig::load();
+    let dedicated = std::env::var("SOBERANO_BIGPICTURE_SESSION").as_deref() == Ok("1");
+    let css_provider = CssProvider::new();
+    css_provider.load_from_string(&build_css(&cfg));
+    if let Some(display) = gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &css_provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_USER,
+        );
+    }
+
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .title("Atalhos — Soberano Big Picture")
+        .default_width(860)
+        .default_height(520)
+        .resizable(false)
+        .build();
+    window.add_css_class("bp-window");
+
+    let w_close = window.clone();
+    let card = build_keybinds_card(dedicated, true, move || w_close.close());
+    card.set_margin_top(14);
+    card.set_margin_bottom(14);
+    card.set_margin_start(14);
+    card.set_margin_end(14);
+    window.set_child(Some(&card));
+
+    let key_ctl = EventControllerKey::new();
+    let w_esc = window.clone();
+    key_ctl.connect_key_pressed(move |_, key, _, _| {
+        if matches!(
+            key,
+            gdk::Key::Escape
+                | gdk::Key::q
+                | gdk::Key::Q
+                | gdk::Key::h
+                | gdk::Key::H
+                | gdk::Key::question
+        ) {
+            w_esc.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(key_ctl);
+    window.present();
+}
+
+enum StartupMsg {
+    Status(&'static str),
+    Done(SteamSnapshot, TelemetrySnapshot),
 }
 
 fn build_ui(app: &Application, opts: LaunchOptions) {
@@ -200,7 +274,15 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         );
     }
 
-    let snapshot = scan_steam_library();
+    // Start empty so the window and 60 FPS Beastie boot intro present immediately
+    // while Steam library scanning and initial PipeWire/GPU telemetry run off-thread.
+    let snapshot = SteamSnapshot {
+        steam_root: None,
+        drives: Vec::new(),
+        games: Vec::new(),
+        has_soberano_steam: false,
+        has_steam_cli: false,
+    };
 
     let window = ApplicationWindow::builder()
         .application(app)
@@ -257,12 +339,11 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
 
     let brand_wrap = GtkBox::new(Orientation::Horizontal, 9);
     brand_wrap.set_valign(Align::Center);
-    let brand_dot = GtkBox::new(Orientation::Horizontal, 0);
-    brand_dot.add_css_class("bp-brand-dot");
-    brand_dot.set_valign(Align::Center);
+    let brand_emblem = make_beastie_emblem(22);
+    brand_emblem.set_valign(Align::Center);
     let brand = Label::new(Some("SOBERANO"));
     brand.add_css_class("bp-brand");
-    brand_wrap.append(&brand_dot);
+    brand_wrap.append(&brand_emblem);
     brand_wrap.append(&brand);
     topbar.append(&brand_wrap);
 
@@ -453,6 +534,12 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     toast_lbl.set_hexpand(true);
     toast_lbl.set_visible(false);
     footer.append(&toast_lbl);
+
+    let btn_footer_keys = Button::with_label("? Atalhos");
+    btn_footer_keys.add_css_class("bp-chrome-btn");
+    btn_footer_keys.set_margin_start(10);
+    btn_footer_keys.set_tooltip_text(Some("Consultar todos os atalhos do Controle, Teclado e Sessão [? ou H]"));
+    footer.append(&btn_footer_keys);
     fg_root.append(&footer);
 
     root_overlay.add_overlay(&fg_root);
@@ -631,6 +718,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     let btn_hibernate = make_action_btn("Hibernar", false);
     let btn_reboot = make_action_btn("Reiniciar PC", true);
     let btn_poweroff = make_action_btn("Desligar PC", true);
+    let btn_drawer_keys = make_action_btn("? Ver Todos os Atalhos [H]", false);
 
     sys_grid.attach(&btn_rescan, 0, 0, 1, 1);
     sys_grid.attach(&btn_open_steam, 1, 0, 1, 1);
@@ -640,6 +728,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     sys_grid.attach(&btn_hibernate, 1, 2, 1, 1);
     sys_grid.attach(&btn_reboot, 0, 3, 1, 1);
     sys_grid.attach(&btn_poweroff, 1, 3, 1, 1);
+    sys_grid.attach(&btn_drawer_keys, 0, 4, 2, 1);
     qa_sys_card.append(&sys_grid);
     qa_col.append(&qa_sys_card);
 
@@ -652,7 +741,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
 
     // ── Drawer Page B: Visual Layouts + 12 Cairo Swatch Materials + Theme ───
     let ui_col = GtkBox::new(Orientation::Vertical, 12);
-    let mut swatch_areas = Vec::new();
+    let mut swatch_areas = vec![brand_emblem];
 
     let lay_card = make_drawer_card("4 Layouts de Console");
     let lay_grid = Grid::new();
@@ -745,6 +834,15 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     sw_glow.set_active(cfg.accent_glow);
     sw_glow.set_halign(Align::End);
     thm_card.append(&labeled_row("Brilho de Foco:", &sw_glow));
+
+    let intro_labels: Vec<&str> = IntroMode::ALL.iter().map(|m| m.title()).collect();
+    let dd_intro = DropDown::from_strings(&intro_labels);
+    dd_intro.set_selected(cfg.intro_mode.index());
+    dd_intro.set_size_request(210, -1);
+    thm_card.append(&labeled_row("Abertura Console:", &dd_intro));
+
+    let btn_test_intro = make_action_btn("Testar Abertura (Beastie 60 FPS)", false);
+    thm_card.append(&btn_test_intro);
     ui_col.append(&thm_card);
 
     let ui_scroll = ScrolledWindow::builder()
@@ -769,6 +867,17 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     details_backdrop.append(&details_card);
     root_overlay.add_overlay(&details_backdrop);
 
+    // ── Layer 7b: Centered Console Keybinds Reference Modal ─────────────────
+    let keys_backdrop = GtkBox::new(Orientation::Vertical, 0);
+    keys_backdrop.set_halign(Align::Center);
+    keys_backdrop.set_valign(Align::Center);
+    keys_backdrop.set_visible(false);
+    root_overlay.add_overlay(&keys_backdrop);
+
+    // ── Layer 8: Full-Viewport 60 FPS Vector Beastie Console Boot Intro ─────
+    let console_intro = ConsoleIntro::new();
+    root_overlay.add_overlay(&console_intro.widget);
+
     window.set_child(Some(&root_overlay));
 
     let state = Rc::new(AppState {
@@ -776,6 +885,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         css_provider,
         cfg: RefCell::new(cfg),
         snapshot: RefCell::new(snapshot),
+        library_loading: Cell::new(true),
         active_tab: RefCell::new(LibraryTab::All),
         search_query: RefCell::new(String::new()),
         filtered_ids: RefCell::new(Vec::new()),
@@ -830,9 +940,26 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         swatch_areas,
         details_backdrop,
         details_body,
+        keys_backdrop,
+        console_intro,
         toast_lbl,
         _gamepad_guard: RefCell::new(None),
     });
+
+    // Populate the reusable Console Keybinds modal inside Layer 7b
+    {
+        let st_close = Rc::clone(&state);
+        let ded = state.console_guard.borrow().is_dedicated();
+        let card = build_keybinds_card(ded, false, move || {
+            st_close.keys_backdrop.set_visible(false);
+            st_close
+                .dim_scrim
+                .set_visible(st_close.drawer_box.is_visible() || st_close.details_backdrop.is_visible());
+            play_ui_sound("close", st_close.cfg.borrow().sounds_enabled);
+        });
+        card.set_size_request(860, -1);
+        state.keys_backdrop.append(&card);
+    }
 
     match opts.start_drawer {
         StartDrawer::QuickAccess => set_drawer_page(&state, Some("qa")),
@@ -841,8 +968,6 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     }
 
     rebuild_library_view(&state);
-    refresh_drives_ui(&state);
-    refresh_heavy_apps_ui(&state);
     refresh_dedicated_session_ui(&state);
 
     // Guarantee clean desktop restoration when window closes!
@@ -936,16 +1061,30 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         });
     }
 
-    // Click dimmed backdrop to dismiss drawer or details modal
+    // Click dimmed backdrop to dismiss drawer, details modal or keybinds modal
     {
         let st = Rc::clone(&state);
         let click = GestureClick::new();
         click.connect_released(move |_, _, _, _| {
             st.details_backdrop.set_visible(false);
+            st.keys_backdrop.set_visible(false);
             set_drawer_page(&st, None);
             play_ui_sound("close", st.cfg.borrow().sounds_enabled);
         });
         state.dim_scrim.add_controller(click);
+    }
+
+    // Keybinds modal triggers (footer button + Sistema drawer button)
+    {
+        let st = Rc::clone(&state);
+        btn_footer_keys.connect_clicked(move |_| toggle_keys_modal(&st));
+    }
+    {
+        let st = Rc::clone(&state);
+        btn_drawer_keys.connect_clicked(move |_| {
+            set_drawer_page(&st, None);
+            toggle_keys_modal(&st);
+        });
     }
 
     // Search toggle & live filter
@@ -1223,12 +1362,43 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
             glib::Propagation::Proceed
         });
     }
+    {
+        let st = Rc::clone(&state);
+        dd_intro.connect_selected_notify(move |dd| {
+            st.cfg.borrow_mut().intro_mode = IntroMode::from_index(dd.selected());
+            st.cfg.borrow().save();
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        btn_test_intro.connect_clicked(move |_| {
+            set_drawer_page(&st, None);
+            let ded = st.console_guard.borrow().is_dedicated();
+            let sfx = st.cfg.borrow().sounds_enabled;
+            let count = st.snapshot.borrow().games.len();
+            let ready_msg = if count > 0 {
+                format!("{count} jogos prontos · Controles evdev ativos")
+            } else {
+                "Sessão Console pronta · Controles evdev ativos".to_string()
+            };
+            st.console_intro
+                .start(ded, sfx, "Verificando áudio PipeWire e controles...");
+            let st_done = Rc::clone(&st);
+            glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                st_done.console_intro.set_status(&ready_msg, true);
+            });
+        });
+    }
 
     // Keyboard navigation (1:1 mirror of Gamepad)
     let key_ctl = EventControllerKey::new();
     {
         let st = Rc::clone(&state);
         key_ctl.connect_key_pressed(move |_, key, _, _| {
+            if st.console_intro.is_active() {
+                st.console_intro.skip();
+                return glib::Propagation::Stop;
+            }
             if st.search_entry.has_focus() {
                 if key == gdk::Key::Escape {
                     st.search_entry.set_text("");
@@ -1299,6 +1469,10 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
                     dispatch_pad_action(&st, PadAction::Appearance);
                     glib::Propagation::Stop
                 }
+                gdk::Key::question | gdk::Key::h | gdk::Key::H => {
+                    toggle_keys_modal(&st);
+                    glib::Propagation::Stop
+                }
                 gdk::Key::F11 => {
                     if st.window.is_fullscreen() {
                         st.window.unfullscreen();
@@ -1334,14 +1508,60 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         });
     }
 
+    // Async startup preparation: runs PipeWire/GPU telemetry warm-up and full
+    // multi-drive Steam library scan off the main thread while the 60 FPS
+    // Beastie boot intro plays (zero blank delay, smooth readiness readout).
+    let (init_tx, init_rx) = mpsc::channel::<StartupMsg>();
+    thread::spawn(move || {
+        let _ = init_tx.send(StartupMsg::Status("Preparando áudio PipeWire e telemetria..."));
+        let initial_tel = read_telemetry();
+        let _ = init_tx.send(StartupMsg::Status("Escaneando bibliotecas Steam e capas..."));
+        let snap = scan_steam_library();
+        let _ = init_tx.send(StartupMsg::Done(snap, initial_tel));
+    });
+    {
+        let st = Rc::clone(&state);
+        glib::timeout_add_local(Duration::from_millis(24), move || {
+            loop {
+                match init_rx.try_recv() {
+                    Ok(StartupMsg::Status(msg)) => {
+                        st.console_intro.set_status(msg, false);
+                    }
+                    Ok(StartupMsg::Done(snap, tel)) => {
+                        let count = snap.games.len();
+                        st.library_loading.set(false);
+                        *st.snapshot.borrow_mut() = snap;
+                        rebuild_library_view(&st);
+                        refresh_drives_ui(&st);
+                        apply_telemetry(&st, &tel);
+                        refresh_heavy_apps_ui(&st);
+                        let ready_msg = if count > 0 {
+                            format!("{count} jogos prontos · Controles evdev ativos")
+                        } else {
+                            "Pronto · Modo Console ativo".to_string()
+                        };
+                        st.console_intro.set_status(&ready_msg, true);
+                        return glib::ControlFlow::Break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        st.library_loading.set(false);
+                        st.console_intro.set_status("Pronto", true);
+                        return glib::ControlFlow::Break;
+                    }
+                }
+            }
+        });
+    }
+
     // Background telemetry + live Matugen theme watcher
     let (tel_tx, tel_rx) = mpsc::channel::<TelemetrySnapshot>();
     thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(2));
         let snap = read_telemetry();
         if tel_tx.send(snap).is_err() {
             break;
         }
-        thread::sleep(Duration::from_secs(2));
     });
     {
         let st = Rc::clone(&state);
@@ -1356,6 +1576,20 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
             }
             glib::ControlFlow::Continue
         });
+    }
+
+    if state
+        .cfg
+        .borrow()
+        .intro_mode
+        .should_play(opts.dedicated_session, opts.force_intro)
+    {
+        let sfx = state.cfg.borrow().sounds_enabled;
+        state.console_intro.start(
+            opts.dedicated_session,
+            sfx,
+            "Inicializando sessão console...",
+        );
     }
 
     window.present();
@@ -1402,7 +1636,21 @@ fn apply_layout_stage_sizing(
 }
 
 fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
+    if st.console_intro.is_active() {
+        st.console_intro.skip();
+        return;
+    }
     let sounds = st.cfg.borrow().sounds_enabled;
+
+    if st.keys_backdrop.is_visible() {
+        if matches!(action, PadAction::Back | PadAction::Confirm) {
+            st.keys_backdrop.set_visible(false);
+            st.dim_scrim
+                .set_visible(st.drawer_box.is_visible() || st.details_backdrop.is_visible());
+            play_ui_sound("close", sounds);
+        }
+        return;
+    }
 
     if st.details_backdrop.is_visible() {
         match action {
@@ -1557,9 +1805,146 @@ fn set_drawer_page(st: &Rc<AppState>, page: Option<&str>) {
         }
         None => {
             st.drawer_box.set_visible(false);
-            st.dim_scrim.set_visible(st.details_backdrop.is_visible());
+            st.dim_scrim
+                .set_visible(st.details_backdrop.is_visible() || st.keys_backdrop.is_visible());
         }
     }
+}
+
+fn toggle_keys_modal(st: &Rc<AppState>) {
+    let sounds = st.cfg.borrow().sounds_enabled;
+    let show = !st.keys_backdrop.is_visible();
+    if show {
+        st.details_backdrop.set_visible(false);
+        st.drawer_box.set_visible(false);
+        st.keys_backdrop.set_visible(true);
+        st.dim_scrim.set_visible(true);
+        play_ui_sound("open", sounds);
+    } else {
+        st.keys_backdrop.set_visible(false);
+        st.dim_scrim
+            .set_visible(st.drawer_box.is_visible() || st.details_backdrop.is_visible());
+        play_ui_sound("close", sounds);
+    }
+}
+
+fn build_keybinds_card<F: Fn() + 'static>(
+    dedicated: bool,
+    with_quick_actions: bool,
+    on_close: F,
+) -> GtkBox {
+    let card = GtkBox::new(Orientation::Vertical, 14);
+    card.add_css_class("bp-modal");
+
+    let hdr = GtkBox::new(Orientation::Horizontal, 10);
+    let hdr_left = GtkBox::new(Orientation::Vertical, 3);
+    hdr_left.set_hexpand(true);
+    let kicker = Label::new(Some("CONSULTA RÁPIDA DE CONTROLES"));
+    kicker.add_css_class("bp-hero-kicker");
+    kicker.set_halign(Align::Start);
+    let title = Label::new(Some(if dedicated {
+        "Atalhos do Console Big Picture (0% Desktop)"
+    } else {
+        "Atalhos do Console Big Picture"
+    }));
+    title.add_css_class("bp-drawer-card-title");
+    title.set_halign(Align::Start);
+    hdr_left.append(&kicker);
+    hdr_left.append(&title);
+
+    let badge = Label::new(Some(if dedicated {
+        "0% DESKTOP"
+    } else {
+        "MODO CONSOLE"
+    }));
+    badge.add_css_class("bp-meta-tag-accent");
+    badge.set_valign(Align::Center);
+
+    let btn_close = Button::with_label("Fechar [Esc]");
+    btn_close.add_css_class("bp-chrome-btn");
+    btn_close.set_valign(Align::Center);
+    btn_close.connect_clicked(move |_| on_close());
+
+    hdr.append(&hdr_left);
+    hdr.append(&badge);
+    hdr.append(&btn_close);
+    card.append(&hdr);
+
+    let cols = Grid::new();
+    cols.set_column_spacing(18);
+    cols.set_row_spacing(12);
+    cols.set_column_homogeneous(true);
+
+    let col_pad = make_drawer_card("Controle Gamepad (evdev) & Biblioteca");
+    let pad_rows = [
+        ("D-Pad / Analógico", "Navegar pelos jogos da biblioteca"),
+        ("A  /  Enter / Espaço", "Jogar / Confirmar seleção"),
+        ("B  /  Esc / Backspace", "Voltar / Fechar painel"),
+        ("X  /  I", "Detalhes do jogo e Verificação SHA-1"),
+        ("Y  /  F", "Adicionar ou remover dos Favoritos"),
+        ("LB / RB  ou  Q / E", "Trocar aba (Todos, Recentes, Favoritos...)"),
+        ("Menu / F1", "Gaveta Sistema (Áudio, Energia, Telemetria)"),
+        ("View / F2", "Gaveta Visual (4 Layouts e 12 Materiais)"),
+    ];
+    append_keybind_rows(&col_pad, &pad_rows);
+
+    let col_sys = make_drawer_card("Teclado & Sessão Dedicada (0% Desktop)");
+    let sys_rows = [
+        ("/ (Barra)", "Filtrar jogos pelo nome ou AppID"),
+        ("?  ou  H", "Abrir / fechar esta lista de atalhos"),
+        ("F11", "Alternar modo tela cheia / janela"),
+        ("Super + K / H", "Abrir HUD de atalhos mesmo sobre o jogo"),
+        ("Super + O", "Abrir Mixer Áudio Soberano (PipeWire)"),
+        ("Super + Enter", "Abrir terminal de emergência"),
+        ("Super + B", "Reabrir / focar Soberano Big Picture"),
+        ("Super + F  /  Q", "Tela cheia / Fechar janela ativa"),
+        ("Super + Shift + Q", "Sair da sessão (volta para a tela de login)"),
+        ("Super + Ctrl + R", "Reiniciar computador"),
+    ];
+    append_keybind_rows(&col_sys, &sys_rows);
+
+    cols.attach(&col_pad, 0, 0, 1, 1);
+    cols.attach(&col_sys, 1, 0, 1, 1);
+    card.append(&cols);
+
+    if with_quick_actions {
+        let act_row = GtkBox::new(Orientation::Horizontal, 8);
+        let b_audio = make_action_btn("Abrir Áudio Soberano", false);
+        let b_exit = make_action_btn("Sair pro Login", false);
+        let b_reboot = make_action_btn("Reiniciar PC", true);
+
+        b_audio.connect_clicked(move |_| open_audio_manager());
+        b_exit.connect_clicked(move |_| exit_dedicated_session());
+        b_reboot.connect_clicked(move |_| run_power_action("reboot"));
+
+        act_row.append(&b_audio);
+        act_row.append(&b_exit);
+        act_row.append(&b_reboot);
+        card.append(&act_row);
+    }
+
+    card
+}
+
+fn append_keybind_rows(parent: &GtkBox, rows: &[(&str, &str)]) {
+    let grid = Grid::new();
+    grid.set_row_spacing(7);
+    grid.set_column_spacing(12);
+    for (idx, (kbd, desc)) in rows.iter().enumerate() {
+        let k = Label::new(Some(kbd));
+        k.add_css_class("bp-keycap");
+        k.set_halign(Align::Start);
+        k.set_valign(Align::Center);
+        let d = Label::new(Some(desc));
+        d.add_css_class("bp-hint");
+        d.set_halign(Align::Start);
+        d.set_wrap(true);
+        d.set_xalign(0.0);
+        d.set_hexpand(true);
+        grid.attach(&k, 0, idx as i32, 1, 1);
+        grid.attach(&d, 1, idx as i32, 1, 1);
+    }
+    parent.append(&grid);
 }
 
 fn reload_styles(st: &Rc<AppState>) {
@@ -1626,9 +2011,12 @@ fn rebuild_library_view(st: &Rc<AppState>) {
     *st.filtered_ids.borrow_mut() = ids;
     if games.is_empty() {
         *st.selected_idx.borrow_mut() = 0;
-        let empty = Label::new(Some(
-            "Nenhum jogo neste filtro — troque a aba com LB/RB ou limpe a busca.",
-        ));
+        let msg = if st.library_loading.get() {
+            "Preparando biblioteca Steam e capas locais..."
+        } else {
+            "Nenhum jogo neste filtro — troque a aba com LB/RB ou limpe a busca."
+        };
+        let empty = Label::new(Some(msg));
         empty.add_css_class("bp-hint");
         empty.set_halign(Align::Start);
         st.library_host.append(&empty);
@@ -1921,7 +2309,11 @@ fn update_selected_tile_and_hero(st: &Rc<AppState>) {
         st.bg_hero_picture.set_paintable(Option::<&gdk::Texture>::None);
         st.hero_logo.set_visible(false);
         st.hero_kicker.set_text("BIBLIOTECA STEAM");
-        st.hero_title.set_text("Nenhum jogo instalado");
+        st.hero_title.set_text(if st.library_loading.get() {
+            "Carregando biblioteca Steam..."
+        } else {
+            "Nenhum jogo instalado"
+        });
         st.hero_title.set_visible(true);
         clear_box(&st.hero_meta_box);
         st.btn_play.set_sensitive(false);

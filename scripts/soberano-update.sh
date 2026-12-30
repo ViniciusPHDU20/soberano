@@ -720,6 +720,10 @@ DESKTOP_EOF
     if [ -x "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" ]; then
         bash "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" apply 2>/dev/null || true
     fi
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" "$HOME/.local/bin/soberano-eac-feature" 2>/dev/null || true
+    if [ -x "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" ]; then
+        bash "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" apply 2>/dev/null || true
+    fi
     ln -sfn "$DOTFILES_DIR/scripts/soberano-livewallpaper.sh" "$HOME/.local/bin/soberano-livewallpaper" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-livewallpaper.sh" "$HOME/.local/bin/livewallpaper" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-hardware-menu-rs" "$HOME/.local/bin/soberano-hardware-menu" 2>/dev/null || true
@@ -840,6 +844,8 @@ LOCAL_BINARIES=(
     "scripts/soberano-welcome-rs"
     "scripts/soberano-bigpicture-rs"
     "scripts/soberano-steam-rs"
+    "scripts/soberano-eac-sandbox"
+    "scripts/soberano-eac-helper"
 )
 BACKED_UP_RUNTIME=()
 
@@ -1182,7 +1188,7 @@ post_pull() {
         esac
     fi
 
-    # 0. Optional Soberano Steam one-time opt-in check (asks/decides ONCE, persisted in features.conf)
+    # 0. Optional modules one-time opt-in check (persisted in features.conf — NEVER asks again)
     local _steam_enabled=false
     if [ -x "$DOTFILES_DIR/scripts/soberano-steam-feature.sh" ]; then
         if [ "$BACKGROUND" = true ]; then
@@ -1195,12 +1201,27 @@ post_pull() {
         fi
     fi
 
+    local _eac_enabled=false
+    if [ -x "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" ]; then
+        if [ "$BACKGROUND" = true ]; then
+            SOBERANO_NONINTERACTIVE=1 bash "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" prompt-once >/dev/null 2>&1 || true
+        else
+            bash "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" prompt-once || true
+        fi
+        if bash "$DOTFILES_DIR/scripts/soberano-eac-feature.sh" is-enabled 2>/dev/null; then
+            _eac_enabled=true
+        fi
+    fi
+
     # 1. Selectively compile changed/missing/broken Rust crates FIRST so newly linked
     # tools and preset HUD daemons already run native code before restarting desktop UI.
     CRATES_TO_BUILD=()
     _CANDIDATE_CRATES=(wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-session-rs soberano-bar-rs soberano-files-rs soberano-welcome-rs soberano-bigpicture-rs)
     if [ "$_steam_enabled" = true ]; then
         _CANDIDATE_CRATES+=(soberano-steam-rs)
+    fi
+    if [ "$_eac_enabled" = true ]; then
+        _CANDIDATE_CRATES+=(soberano-eac-sandbox)
     fi
     for crate in "${_CANDIDATE_CRATES[@]}"; do
         bin_path="$DOTFILES_DIR/scripts/$crate"
@@ -1240,6 +1261,19 @@ post_pull() {
                 _bin_broken=true
             fi
         fi
+        # soberano-eac-sandbox ships a companion privileged helper binary (`scripts/soberano-eac-helper`)
+        if [ "$crate" = "soberano-eac-sandbox" ] && [ "$_bin_broken" = false ]; then
+            _ehelper_bin="$DOTFILES_DIR/scripts/soberano-eac-helper"
+            _erc=0
+            if [ -x "$_ehelper_bin" ]; then
+                WAYLAND_DISPLAY="" DISPLAY="" timeout 1 "$_ehelper_bin" --help >/dev/null 2>&1 || _erc=$?
+            else
+                _erc=127
+            fi
+            if [ "$_erc" -eq 126 ] || [ "$_erc" -eq 127 ] || [ "$_erc" -eq 132 ] || [ "$_erc" -eq 139 ]; then
+                _bin_broken=true
+            fi
+        fi
         _needs_theme_style=false
         if grep -q 'soberano-theme-style' "$DOTFILES_DIR/tools/$crate/Cargo.toml" 2>/dev/null && printf '%s\n' "$CHANGED_FILES" | grep -q "^tools/soberano-theme-style/"; then
             _needs_theme_style=true
@@ -1260,6 +1294,10 @@ post_pull() {
             # Same split-binary rule as soberano-audiod-rs: GUI dialog or headless
             # daemon changing independently is enough when both current files work.
             if printf '%s\n' "$CHANGED_FILES" | grep -qE "^scripts/soberano-polkit(d|-rs)$"; then
+                _prebuilt_arrived=true
+            fi
+        elif [ "$crate" = "soberano-eac-sandbox" ]; then
+            if printf '%s\n' "$CHANGED_FILES" | grep -qE "^scripts/soberano-eac-(sandbox|helper)$"; then
                 _prebuilt_arrived=true
             fi
         elif printf '%s\n' "$CHANGED_FILES" | grep -q "^scripts/$crate$"; then

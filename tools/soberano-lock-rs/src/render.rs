@@ -31,7 +31,7 @@ use wgpu::{
     VertexAttribute, VertexBufferLayout, VertexState, VertexStepMode,
 };
 
-const MAX_RECTS: usize = 96;
+const MAX_RECTS: usize = 128;
 const RECT_STRIDE: usize = 64; // 16 floats
 
 const KIND_RECT: f32 = 0.0;
@@ -52,6 +52,25 @@ pub enum UiTone {
     Warning,
 }
 
+/// Visual login mode / session pill rendered inside Greeter across all 23 layouts.
+#[derive(Clone, Debug)]
+pub struct ProfilePill {
+    pub label: String,
+    pub active: bool,
+    pub hovered: bool,
+}
+
+/// Logical-pixel bounding box of one rendered profile pill (shared 1:1 between
+/// `render_output` and `wl_pointer` click/hover hit-testing).
+#[derive(Clone, Copy, Debug)]
+pub struct ProfileHitRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub index: usize,
+}
+
 /// Per-frame UI text snapshot shared by every output.
 pub struct UiModel {
     pub clock: String,
@@ -63,6 +82,8 @@ pub struct UiModel {
     pub status: Option<(String, UiTone)>,
     pub caps: bool,
     pub hint: Option<String>,
+    /// Optional login profile/session selector pills (non-empty in Greeter mode).
+    pub profile_pills: Vec<ProfilePill>,
     /// Horizontal shake offset in reference px (1080p logical space).
     pub shake_ref_px: f32,
     /// Elapsed wall-clock seconds since lock started (wrapped for float precision).
@@ -1377,6 +1398,162 @@ impl GpuState {
             );
         }
 
+        // ---- greeter profile / session selector pills (layout-aware across all 23 themes) ----
+        if !ui.profile_pills.is_empty() {
+            let labels: Vec<String> = ui.profile_pills.iter().map(|p| p.label.clone()).collect();
+            let hit_rects = compute_profile_dock(style, cfg, logical_w, logical_h, &labels);
+            let pill_kind = match cfg.layout.input_style.as_str() {
+                "glass" => KIND_GLASS,
+                "chamfer" => KIND_CHAMFER,
+                "engraved" => KIND_ENGRAVED,
+                _ => KIND_RECT,
+            };
+            let pill_extra = if pill_kind == KIND_ENGRAVED {
+                3.5 * u * scale
+            } else {
+                0.0
+            };
+            let pill_radius_base = if pcfg.radius >= 999.0 {
+                999.0
+            } else if pcfg.radius <= 2.0 {
+                pcfg.radius * u
+            } else {
+                pcfg.radius.min(12.0) * u
+            };
+
+            // Subtle translucent dock backing behind multi-pill bar on open-background zones
+            if hit_rects.len() > 1 && style != "baphomet-altar" {
+                let first = hit_rects[0];
+                let last = hit_rects[hit_rects.len() - 1];
+                let pad = 6.0 * u;
+                let bx = first.x - pad;
+                let by = first.y - pad;
+                let bw = (last.x + last.w - first.x) + pad * 2.0;
+                let bh = first.h + pad * 2.0;
+                let dock_r = if pill_radius_base >= 999.0 {
+                    bh * 0.5
+                } else {
+                    (pill_radius_base + 3.0 * u).min(bh * 0.5)
+                };
+                push_rect(
+                    &mut rects,
+                    bx * scale,
+                    by * scale,
+                    bw * scale,
+                    bh * scale,
+                    dock_r * scale,
+                    (1.0 * u * scale).max(1.0),
+                    if pill_kind == KIND_CHAMFER { KIND_CHAMFER } else { KIND_GLASS },
+                    0.0,
+                    with_alpha(pal.card_bg.to_linear(), 0.72),
+                    with_alpha(pal.card_border.to_linear(), 0.48),
+                );
+            }
+
+            let pill_font_size = if style == "baphomet-altar" && hit_rects.len() >= 3 {
+                11.5 * u
+            } else {
+                12.5 * u
+            };
+
+            for hr in &hit_rects {
+                let pill = &ui.profile_pills[hr.index];
+                let pr = if pill_radius_base >= 999.0 {
+                    hr.h * 0.5
+                } else {
+                    pill_radius_base.min(hr.h * 0.5)
+                };
+                let (fill, border, bw, txt_color) = if pill.active {
+                    (
+                        with_alpha(pal.accent.to_linear(), 0.28),
+                        pal.accent.to_linear(),
+                        (1.8 * u * scale).max(1.2),
+                        pal.clock,
+                    )
+                } else if pill.hovered {
+                    (
+                        with_alpha(pal.accent.to_linear(), 0.14),
+                        with_alpha(pal.accent.to_linear(), 0.72),
+                        (1.3 * u * scale).max(1.0),
+                        pal.user,
+                    )
+                } else {
+                    (
+                        with_alpha(pal.field_bg.to_linear(), 0.58),
+                        with_alpha(pal.field_border.to_linear(), 0.42),
+                        (1.0 * u * scale).max(1.0),
+                        pal.hint,
+                    )
+                };
+
+                if pill.active {
+                    let gpad = 8.0 * u;
+                    push_rect(
+                        &mut rects,
+                        (hr.x - gpad) * scale,
+                        (hr.y - gpad) * scale,
+                        (hr.w + gpad * 2.0) * scale,
+                        (hr.h + gpad * 2.0) * scale,
+                        0.0,
+                        0.0,
+                        KIND_GLOW,
+                        0.0,
+                        with_alpha(pal.accent.to_linear(), 0.26),
+                        pal.accent.to_linear(),
+                    );
+                }
+
+                push_rect(
+                    &mut rects,
+                    hr.x * scale,
+                    hr.y * scale,
+                    hr.w * scale,
+                    hr.h * scale,
+                    pr * scale,
+                    bw,
+                    pill_kind,
+                    pill_extra,
+                    fill,
+                    border,
+                );
+
+                // Crisp accent indicator bar along bottom of active pill
+                if pill.active {
+                    let ind_w = (hr.w * 0.42).max(20.0 * u);
+                    push_rect(
+                        &mut rects,
+                        (hr.x + (hr.w - ind_w) * 0.5) * scale,
+                        (hr.y + hr.h - 2.6 * u) * scale,
+                        ind_w * scale,
+                        (2.4 * u * scale).max(1.5),
+                        1.5 * scale,
+                        0.0,
+                        KIND_RECT,
+                        0.0,
+                        pal.accent.to_linear(),
+                        pal.accent.to_linear(),
+                    );
+                }
+
+                specs.push(TextSpec {
+                    text: pill.label.to_uppercase(),
+                    font: self.theme.font_ui.clone(),
+                    size: pill_font_size,
+                    weight: if pill.active { 700 } else { 500 },
+                    tracking: 0.08,
+                    color: Color([
+                        txt_color.0[0],
+                        txt_color.0[1],
+                        txt_color.0[2],
+                        ((txt_color.0[3] as f32) * ui.entrance).round().clamp(0.0, 255.0) as u8,
+                    ]),
+                    x: hr.x + hr.w * 0.5,
+                    cy: hr.y + hr.h * 0.5 - (if pill.active { 0.8 * u } else { 0.0 }),
+                    align: Align::Center,
+                });
+            }
+        }
+
         if !rects.is_empty() {
             let count = rects.len().min(MAX_RECTS);
             let bytes: &[u8] = bytemuck::cast_slice(&rects[..count]);
@@ -1735,6 +1912,100 @@ fn push_rect(
 fn with_alpha(mut rgba: [f32; 4], mult: f32) -> [f32; 4] {
     rgba[3] = (rgba[3] * mult).clamp(0.0, 1.0);
     rgba
+}
+
+/// Computes exact logical-pixel rectangles for the Greeter's profile/session pills
+/// tailored to each of the 23 Soberano layout architectures so pills NEVER collide
+/// with clocks, auth cards, pillars, sidebars, radar scopes, or perimeter frames.
+pub fn compute_profile_dock(
+    style: &str,
+    cfg: &crate::theme::Config,
+    lw: f32,
+    lh: f32,
+    labels: &[String],
+) -> Vec<ProfileHitRect> {
+    if labels.is_empty() || lw < 1.0 || lh < 1.0 {
+        return Vec::new();
+    }
+    let u = (lh / 1080.0).clamp(0.5, 3.0);
+    let field_w = cfg.password.width * u;
+
+    // Anchor spec per layout: (anchor_x, center_y, align, max_total_w)
+    // align: -1 = left-anchored at anchor_x, 0 = centered at anchor_x, +1 = right-anchored at anchor_x
+    let (anchor_x, cy, align_mode, max_total_w): (f32, f32, i8, f32) = match style {
+        "velvet-card" => (lw * 0.50, lh * 0.072, 0, lw * 0.72),
+        "aurora-dual" => (lw * 0.50, lh * 0.242, 0, lw * 0.74),
+        "sakura-corner" => (lw * 0.045, lh * 0.072, -1, lw * 0.38),
+        "rog-deck" => (lw * 0.045, lh * 0.855, -1, lw * 0.54),
+        "swiss-sidebar" => {
+            let side_w = (lw * 0.37)
+                .max(cfg.user.x * lw + field_w + 56.0 * u)
+                .min(lw * 0.52);
+            let right_cx = side_w + (lw - side_w) * 0.50;
+            (right_cx, lh * 0.885, 0, (lw - side_w - 64.0 * u).max(260.0 * u))
+        }
+        "archipelago-islands" => (lw * 0.045, lh * 0.855, -1, lw * 0.52),
+        "macos-dock" => (lw * 0.50, lh * 0.655, 0, lw * 0.68),
+        "stealth-strip" => (lw * 0.055, lh * 0.072, -1, lw * 0.56),
+        "blueprint-cad" => (lw - 46.0 * u, lh * 0.095, 1, lw * 0.54),
+        "baphomet-altar" => {
+            // Fits strictly inside the central monumental pillar between divider (0.50) and user (0.68)
+            let pillar_inner_w = (field_w + 92.0 * u).min(lw * 0.44);
+            (lw * 0.50, lh * 0.578, 0, pillar_inner_w)
+        }
+        "sonar-radar" => (lw * 0.045, lh * 0.855, -1, lw * 0.50),
+        "origami-fold" => {
+            let wing_w = (lw * 0.37).max(field_w + 100.0 * u).min(lw * 0.46);
+            let avail_left = (lw - wing_w - 110.0 * u).max(260.0 * u);
+            (cfg.clock.x * lw, lh * 0.805, -1, avail_left)
+        }
+        "biolum-dome" => (lw * 0.50, lh * 0.068, 0, lw * 0.72),
+        "cyber-hud" => (lw * 0.50, lh * 0.882, 0, lw * 0.76),
+        "frost-glass" | "tape-cassette" => (lw * 0.50, lh * 0.855, 0, lw * 0.74),
+        // nordic-card, zen-split, everforest-sanctuary, crimson-eclipse, retro-tty,
+        // portal-ring, chronos-astrolabe, classic
+        _ => (lw * 0.50, lh * 0.870, 0, lw * 0.74),
+    };
+
+    let n = labels.len();
+    let gap = (if style == "baphomet-altar" { 6.0 } else { 9.0 }) * u;
+    let h = (if style == "baphomet-altar" { 34.0 } else { 36.0 }) * u;
+
+    // Proportional widths based on label character length, clamped cleanly
+    let mut widths: Vec<f32> = labels
+        .iter()
+        .map(|lbl| {
+            let chars = lbl.chars().count() as f32;
+            (chars * 8.6 + 34.0).clamp(96.0, 224.0) * u
+        })
+        .collect();
+
+    let total_gaps = gap * (n.saturating_sub(1) as f32);
+    let raw_sum: f32 = widths.iter().sum();
+    let avail_for_pills = (max_total_w - total_gaps).max(60.0 * u * n as f32);
+    if raw_sum > avail_for_pills && raw_sum > 0.0 {
+        let ratio = avail_for_pills / raw_sum;
+        for w in &mut widths {
+            *w = (*w * ratio).max(60.0 * u);
+        }
+    }
+
+    let final_total: f32 = widths.iter().sum::<f32>() + total_gaps;
+    let mut x = match align_mode {
+        -1 => anchor_x,
+        1 => anchor_x - final_total,
+        _ => anchor_x - final_total * 0.5,
+    };
+    let margin = 16.0 * u;
+    x = x.clamp(margin, (lw - margin - final_total).max(margin));
+    let y = (cy - h * 0.5).clamp(margin, (lh - margin - h).max(margin));
+
+    let mut out = Vec::with_capacity(n);
+    for (index, w) in widths.into_iter().enumerate() {
+        out.push(ProfileHitRect { x, y, w, h, index });
+        x += w + gap;
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2565,5 +2836,57 @@ fn build_target(
         logical: (1, 1),
         buffer_scale: 1,
         needs_configure: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_dock_fits_all_23_themes_without_overlap_or_overflow() {
+        let labels = vec![
+            "Desktop".to_string(),
+            "Big Picture".to_string(),
+            "Fortnite · EAC".to_string(),
+        ];
+        for (lw, lh) in [(1920.0_f32, 1080.0_f32), (1280.0_f32, 720.0_f32)] {
+            for id in 1..=23u8 {
+                let cfg = presets::preset_for_builtin(id);
+                let style = cfg.layout.style.as_str();
+                let rects = compute_profile_dock(style, &cfg, lw, lh, &labels);
+                assert_eq!(rects.len(), 3, "theme {id} ({style})");
+                for (i, r) in rects.iter().enumerate() {
+                    assert!(r.x >= 0.0 && r.y >= 0.0, "theme {id} ({style}) pill {i} negative");
+                    assert!(
+                        r.x + r.w <= lw + 0.5 && r.y + r.h <= lh + 0.5,
+                        "theme {id} ({style}) pill {i} overflow: {r:?} on {lw}x{lh}"
+                    );
+                    if i + 1 < rects.len() {
+                        assert!(
+                            r.x + r.w < rects[i + 1].x,
+                            "theme {id} ({style}) pills {i} and {} overlap",
+                            i + 1
+                        );
+                    }
+                    // Ensure zero collision with the password box
+                    let u = (lh / 1080.0).clamp(0.5, 3.0);
+                    let fw = cfg.password.width * u;
+                    let fh = cfg.password.height * u;
+                    let auth_align = parse_align(&cfg.layout.auth_align);
+                    let (_, _, _, _, _, _, fcx, fcy, _, _, _, _, _) =
+                        compute_layout_anchors(style, &cfg, lw, lh, u, fw, 0.0, auth_align);
+                    let fx0 = fcx - fw * 0.5;
+                    let fx1 = fcx + fw * 0.5;
+                    let fy0 = fcy - fh * 0.5;
+                    let fy1 = fcy + fh * 0.5;
+                    let overlaps_pw = r.x < fx1 && r.x + r.w > fx0 && r.y < fy1 && r.y + r.h > fy0;
+                    assert!(
+                        !overlaps_pw,
+                        "theme {id} ({style}) pill {i} ({r:?}) collides with password field ({fx0},{fy0})..({fx1},{fy1})"
+                    );
+                }
+            }
+        }
     }
 }

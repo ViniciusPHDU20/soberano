@@ -1,0 +1,33 @@
+[package]
+name = "soberano-eac-sandbox"
+version = "0.1.0"
+edition = "2021"
+description = "Soberano EAC Sandbox — Ambiente isolado dedicado para Epic Games Launcher AppImage e Easy Anti-Cheat Linux v2 em Arch/CachyOS"
+license = "MIT"
+
+[lib]
+name = "soberano_eac_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "soberano-eac-sandbox"
+path = "src/bin/soberano-eac-sandbox.rs"
+
+[[bin]]
+name = "soberano-eac-helper"
+path = "src/bin/soberano-eac-helper.rs"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_12"] }
+glib = "0.22"
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

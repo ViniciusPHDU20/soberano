@@ -1,6 +1,7 @@
 mod config;
 mod console_mode;
 mod gamepad;
+mod intro;
 mod steam;
 mod style;
 mod system;
@@ -23,6 +24,8 @@ Uso:\n\
   soberano-bigpicture-rs --windowed             Abre em janela sem pausar o desktop (1480x880)\n\
   soberano-bigpicture-rs --no-console-mode      Não pausa barra/HUD/wallpaper ao abrir\n\
   soberano-bigpicture-rs --dedicated-session    Modo sessão Wayland dedicada (0% desktop carregado)\n\
+  soberano-bigpicture-rs --intro                Força a vinheta de abertura vetorial Beastie (60 FPS)\n\
+  soberano-bigpicture-rs --keys                 Abre o HUD flutuante de atalhos do Console (Super+K)\n\
   soberano-bigpicture-rs --restore-desktop      Restaura serviços do desktop se uma sessão foi interrompida\n\
   soberano-bigpicture-rs --layout <modo>        Layout: cinema | showcase | grid | shelf\n\
   soberano-bigpicture-rs --material <slug>      Material: auto | obsidian-cinema | deck-oled | prism-glass |\n\
@@ -92,6 +95,7 @@ fn main() -> ExitCode {
         windowed: false,
         no_console_mode: false,
         dedicated_session: false,
+        force_intro: false,
         layout_override: None,
         material_override: None,
         start_drawer: StartDrawer::None,
@@ -126,6 +130,12 @@ fn main() -> ExitCode {
             }
             "--no-console-mode" => opts.no_console_mode = true,
             "--dedicated-session" => opts.dedicated_session = true,
+            "--intro" => opts.force_intro = true,
+            "--keys" | "--hud-keys" => {
+                soberano_theme_style::init_fast_gtk_env_preserving_glx();
+                let rc = ui::run_keys_hud();
+                return ExitCode::from(rc as u8);
+            }
             "--quick-access" => opts.start_drawer = StartDrawer::QuickAccess,
             "--customize" => opts.start_drawer = StartDrawer::Customize,
             "--layout" => {
