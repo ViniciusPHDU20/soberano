@@ -10,7 +10,7 @@ use crate::config::BigPictureLayout;
 use gtk4::cairo;
 use gtk4::prelude::*;
 use gtk4::DrawingArea;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::rc::Rc;
 
@@ -362,4 +362,160 @@ impl FillMeter {
         self.frac.set(f.clamp(0.0, 1.0));
         self.widget.queue_draw();
     }
+}
+
+/// Crisp vector Cairo QR Code canvas for 10-foot Steam Guard authentication.
+/// Renders integer-snapped dark modules on a high-contrast white quiet zone so
+/// smartphone cameras scan effortlessly on dark or light console themes.
+#[derive(Clone)]
+pub struct QrCanvas {
+    pub widget: DrawingArea,
+    rows: Rc<RefCell<Vec<String>>>,
+}
+
+impl QrCanvas {
+    pub fn new(size_px: i32) -> Self {
+        let rows: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let da = DrawingArea::new();
+        da.set_content_width(size_px);
+        da.set_content_height(size_px);
+        da.set_halign(gtk4::Align::Center);
+        da.set_valign(gtk4::Align::Center);
+        let rows_ref = Rc::clone(&rows);
+        da.set_draw_func(move |_, cr, w, h| {
+            let wf = w as f64;
+            let hf = h as f64;
+            let ((ar, ag, ab), (br, bg, bb), (fr, fg, fb)) = resolve_palette_rgb();
+            let matrix = rows_ref.borrow();
+
+            if matrix.is_empty() {
+                rounded_rect(cr, 2.0, 2.0, wf - 4.0, hf - 4.0, 14.0);
+                cr.set_source_rgba(br + 0.05, bg + 0.05, bb + 0.05, 0.92);
+                cr.fill_preserve().ok();
+                cr.set_source_rgba(ar, ag, ab, 0.45);
+                cr.set_line_width(1.6);
+                cr.stroke().ok();
+
+                // Minimal corner finder marks while connecting to Steam CM
+                let pad = 28.0;
+                let corner = 24.0;
+                cr.set_source_rgba(fr, fg, fb, 0.25);
+                cr.set_line_width(3.0);
+                for (cx, cy, dx, dy) in [
+                    (pad, pad, 1.0, 1.0),
+                    (wf - pad, pad, -1.0, 1.0),
+                    (pad, hf - pad, 1.0, -1.0),
+                    (wf - pad, hf - pad, -1.0, -1.0),
+                ] {
+                    cr.new_path();
+                    cr.move_to(cx, cy + dy * corner);
+                    cr.line_to(cx, cy);
+                    cr.line_to(cx + dx * corner, cy);
+                    cr.stroke().ok();
+                }
+                return;
+            }
+
+            // High-contrast white rounded backing with quiet zone
+            rounded_rect(cr, 1.5, 1.5, wf - 3.0, hf - 3.0, 12.0);
+            cr.set_source_rgb(0.985, 0.985, 0.99);
+            cr.fill_preserve().ok();
+            cr.set_source_rgba(ar, ag, ab, 0.72);
+            cr.set_line_width(2.0);
+            cr.stroke().ok();
+
+            let n = matrix.len();
+            let quiet_modules = 3.0;
+            let total_modules = n as f64 + quiet_modules * 2.0;
+            let avail = wf.min(hf) - 10.0;
+            let cell = (avail / total_modules).floor().max(2.0);
+            let grid_px = cell * (n as f64);
+            let ox = ((wf - grid_px) * 0.5).floor();
+            let oy = ((hf - grid_px) * 0.5).floor();
+
+            cr.set_source_rgb(0.05, 0.06, 0.08);
+            for (y, row) in matrix.iter().enumerate() {
+                for (x, b) in row.bytes().enumerate() {
+                    if b == b'1' {
+                        cr.rectangle(ox + (x as f64) * cell, oy + (y as f64) * cell, cell, cell);
+                    }
+                }
+            }
+            cr.fill().ok();
+        });
+        Self { widget: da, rows }
+    }
+
+    pub fn set_rows(&self, new_rows: Vec<String>) {
+        *self.rows.borrow_mut() = new_rows;
+        self.widget.queue_draw();
+    }
+
+    pub fn clear(&self) {
+        self.rows.borrow_mut().clear();
+        self.widget.queue_draw();
+    }
+}
+
+/// Steam Deck-style segmented Cairo disk breakdown bar:
+/// [ Steam Games (accent) | Cache (soft accent) | Other files (neutral fg) | Free ]
+pub fn make_segmented_storage_bar(
+    games_bytes: u64,
+    cache_bytes: u64,
+    other_bytes: u64,
+    total_bytes: u64,
+) -> DrawingArea {
+    let da = DrawingArea::new();
+    da.set_content_height(14);
+    da.set_hexpand(true);
+    da.set_draw_func(move |_, cr, w, h| {
+        let wf = w as f64;
+        let hf = h as f64;
+        let ((ar, ag, ab), _, (fr, fg, fb)) = resolve_palette_rgb();
+
+        // Rounded outer clip track
+        rounded_rect(cr, 0.0, 0.0, wf, hf, hf * 0.5);
+        cr.save().ok();
+        cr.clip();
+
+        // Free space background track
+        cr.set_source_rgba(fr, fg, fb, 0.12);
+        cr.paint().ok();
+
+        if total_bytes > 0 {
+            let tot = total_bytes as f64;
+            let raw_sum = games_bytes
+                .saturating_add(cache_bytes)
+                .saturating_add(other_bytes) as f64;
+            let scale = if raw_sum > tot { tot / raw_sum } else { 1.0 };
+            let mut x = 0.0;
+
+            let segs = [
+                ((games_bytes as f64 * scale) / tot, (ar, ag, ab, 0.96)),
+                ((cache_bytes as f64 * scale) / tot, (ar, ag, ab, 0.44)),
+                ((other_bytes as f64 * scale) / tot, (fr, fg, fb, 0.28)),
+            ];
+            for (frac, (r, g, b, a)) in segs {
+                if frac <= 0.0005 {
+                    continue;
+                }
+                let sw = (wf * frac).max(3.0).min((wf - x).max(0.0));
+                if sw > 0.5 {
+                    cr.rectangle(x, 0.0, sw, hf);
+                    cr.set_source_rgba(r, g, b, a);
+                    cr.fill().ok();
+                    x += sw + 1.5;
+                }
+            }
+        }
+
+        cr.restore().ok();
+
+        // Subtle outer hairline
+        rounded_rect(cr, 0.5, 0.5, wf - 1.0, hf - 1.0, hf * 0.5);
+        cr.set_source_rgba(fr, fg, fb, 0.16);
+        cr.set_line_width(1.0);
+        cr.stroke().ok();
+    });
+    da
 }

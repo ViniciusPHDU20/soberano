@@ -9,15 +9,22 @@ use crate::gamepad::{
 };
 use crate::intro::{make_beastie_emblem, ConsoleIntro};
 use crate::steam::{
-    format_bytes, format_playtime, launch_steam_game, open_game_folder, open_soberano_steam_client,
-    scan_steam_library, verify_steam_game_in_terminal, GamePlatform, SteamGame, SteamSnapshot,
+    fetch_storage_snapshot, format_bytes, format_playtime, format_speed, launch_steam_game,
+    logout_steam_account, open_game_folder, scan_steam_library_with_backend,
+    spawn_fetch_art_stream, spawn_install_stream, spawn_qr_auth_stream, spawn_storage_move_stream,
+    storage_add_library, storage_clean_cache, storage_mount_partition, storage_remove_library,
+    uninstall_steam_game_headless, verify_steam_game_headless, GamePlatform, InstallEvent,
+    InstallHandle, MoveEvent, QrAuthEvent, QrAuthHandle, SteamDrive, SteamGame, SteamSnapshot,
+    StorageDriveDetail, StorageSnapshot,
 };
 use crate::style::{build_css, material_index, theme_fingerprint, CONSOLE_MATERIALS};
 use crate::system::{
     open_audio_manager, open_theme_manager, play_ui_sound, read_telemetry, run_power_action,
     set_power_profile, set_volume_pct, toggle_mute, TelemetrySnapshot,
 };
-use crate::widgets::{make_layout_schematic, make_material_swatch, FillMeter};
+use crate::widgets::{
+    make_layout_schematic, make_material_swatch, make_segmented_storage_bar, FillMeter, QrCanvas,
+};
 use gtk4::prelude::*;
 use gtk4::{
     gdk, gdk_pixbuf, gio, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button,
@@ -27,12 +34,15 @@ use gtk4::{
 };
 use soberano_theme_style::{ThemeUiStyle, THEME_COUNT};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
+
+const INITIAL_VISIBLE_TILES: usize = 60;
+const VISIBLE_TILES_STEP: usize = 60;
 
 const APP_ID: &str = "org.soberano.bigpicture";
 
@@ -51,12 +61,17 @@ pub struct LaunchOptions {
     pub force_intro: bool,
     pub layout_override: Option<BigPictureLayout>,
     pub material_override: Option<String>,
+    pub start_tab: Option<String>,
+    pub open_qr_login: bool,
+    pub open_storage_manager: bool,
     pub start_drawer: StartDrawer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LibraryTab {
     All,
+    Installed,
+    Cloud,
     Recent,
     Favorites,
     Proton,
@@ -66,6 +81,8 @@ enum LibraryTab {
 impl LibraryTab {
     const ALL: &'static [LibraryTab] = &[
         Self::All,
+        Self::Installed,
+        Self::Cloud,
         Self::Recent,
         Self::Favorites,
         Self::Proton,
@@ -75,6 +92,8 @@ impl LibraryTab {
     fn label(self) -> &'static str {
         match self {
             Self::All => "Todos",
+            Self::Installed => "Instalados",
+            Self::Cloud => "Nuvem",
             Self::Recent => "Recentes",
             Self::Favorites => "Favoritos",
             Self::Proton => "Proton",
@@ -91,6 +110,26 @@ impl LibraryTab {
         let idx = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
         Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
     }
+
+    fn from_slug(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "instalados" | "installed" => Self::Installed,
+            "nuvem" | "cloud" => Self::Cloud,
+            "recentes" | "recent" => Self::Recent,
+            "favoritos" | "favorites" | "fav" => Self::Favorites,
+            "proton" | "windows" => Self::Proton,
+            "nativos" | "native" | "linux" => Self::Native,
+            _ => Self::All,
+        }
+    }
+}
+
+struct ActiveDownload {
+    app_id: u32,
+    game_name: String,
+    percent: f64,
+    is_move: bool,
+    handle: InstallHandle,
 }
 
 struct AppState {
@@ -99,14 +138,21 @@ struct AppState {
     cfg: RefCell<BigPictureConfig>,
     snapshot: RefCell<SteamSnapshot>,
     library_loading: Cell<bool>,
+    online_sync_running: Cell<bool>,
     active_tab: RefCell<LibraryTab>,
     search_query: RefCell<String>,
+    display_limit: Cell<usize>,
     filtered_ids: RefCell<Vec<u32>>,
     selected_idx: RefCell<usize>,
     tile_buttons: RefCell<Vec<(u32, Button)>>,
+    tile_overlays: RefCell<HashMap<u32, (Overlay, i32, i32, bool)>>,
+    art_fetch_in_flight: RefCell<HashSet<u32>>,
     texture_cache: RefCell<HashMap<(PathBuf, i32, i32, bool), gdk::Texture>>,
     last_theme_fp: RefCell<u64>,
     console_guard: RefCell<ConsoleModeGuard>,
+    active_download: RefCell<Option<ActiveDownload>>,
+    qr_handle: RefCell<Option<QrAuthHandle>>,
+    pending_install_after_login: Cell<Option<u32>>,
     // Full-viewport backdrop
     bg_hero_picture: Picture,
     // Floating header widgets
@@ -118,6 +164,7 @@ struct AppState {
     lbl_power_mini: Label,
     lbl_vol_mini: Label,
     lbl_clock: Label,
+    btn_account: Button,
     // Hero foreground block (switches cleanly between tall Cinema and compact Showcase/Grid/Shelf!)
     hero_spacer: GtkBox,
     hero_kicker: Label,
@@ -128,6 +175,12 @@ struct AppState {
     btn_fav: Button,
     btn_details: Button,
     btn_folder: Button,
+    // Integrated live CDN Download progress bar (0 external windows)
+    dl_banner: GtkBox,
+    dl_title_lbl: Label,
+    dl_meta_lbl: Label,
+    dl_status_lbl: Label,
+    dl_meter: FillMeter,
     // Library stage
     library_scroll: ScrolledWindow,
     library_host: GtkBox,
@@ -138,7 +191,10 @@ struct AppState {
     drawer_stack: Stack,
     drawer_tab_qa: Button,
     drawer_tab_ui: Button,
-    // Quick Access meters & Console Pure Mode controls
+    // Quick Access meters, Steam Account & Console Pure Mode controls
+    qa_account_lbl: Label,
+    qa_account_btn: Button,
+    qa_sync_btn: Button,
     qa_console_lbl: Label,
     qa_sess_lbl: Label,
     qa_sess_btn: Button,
@@ -158,10 +214,19 @@ struct AppState {
     layout_btns: Vec<(BigPictureLayout, Button)>,
     mat_btns: Vec<(&'static str, Button)>,
     swatch_areas: Vec<gtk4::DrawingArea>,
-    // Centered Game Details modal & Console Keybinds modal
+    // Centered Modals: Details, Keybinds, Steam Guard QR Auth, SSD Drive Picker & Storage Manager
     details_backdrop: GtkBox,
     details_body: GtkBox,
     keys_backdrop: GtkBox,
+    qr_backdrop: GtkBox,
+    qr_canvas: QrCanvas,
+    qr_status_lbl: Label,
+    drive_backdrop: GtkBox,
+    drive_body: GtkBox,
+    storage_backdrop: GtkBox,
+    storage_body: GtkBox,
+    storage_snapshot: RefCell<Option<StorageSnapshot>>,
+    storage_selected_tab: RefCell<usize>,
     // Full-viewport 60 FPS Console Boot Intro overlay
     console_intro: ConsoleIntro,
     // Footer toast
@@ -276,13 +341,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
 
     // Start empty so the window and 60 FPS Beastie boot intro present immediately
     // while Steam library scanning and initial PipeWire/GPU telemetry run off-thread.
-    let snapshot = SteamSnapshot {
-        steam_root: None,
-        drives: Vec::new(),
-        games: Vec::new(),
-        has_soberano_steam: false,
-        has_steam_cli: false,
-    };
+    let snapshot = SteamSnapshot::default();
 
     let window = ApplicationWindow::builder()
         .application(app)
@@ -407,14 +466,19 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     status_capsule.append(&lbl_vol_mini);
     status_capsule.append(&lbl_clock);
 
+    let btn_account = Button::with_label("⬡ Entrar");
+    btn_account.add_css_class("bp-account-btn");
+    btn_account.set_tooltip_text(Some("Conectar conta Steam via QR Code para ver e baixar toda a biblioteca sem abrir o launcher"));
+
     let btn_open_ui = Button::with_label("✦ Visual");
     btn_open_ui.add_css_class("bp-chrome-btn");
     btn_open_ui.set_tooltip_text(Some("Layouts, 12 Materiais e Tema [F2]"));
     let btn_open_qa = Button::with_label("☰ Sistema");
     btn_open_qa.add_css_class("bp-chrome-btn");
-    btn_open_qa.set_tooltip_text(Some("Console Puro, Energia, Áudio e Telemetria [F1]"));
+    btn_open_qa.set_tooltip_text(Some("Conta Steam, Console Puro, Energia, Áudio e Telemetria [F1]"));
 
     topbar.append(&status_capsule);
+    topbar.append(&btn_account);
     topbar.append(&btn_open_ui);
     topbar.append(&btn_open_qa);
     fg_root.append(&topbar);
@@ -493,6 +557,38 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     hero_fg_box.append(&hero_actions);
     stage_col.append(&hero_fg_box);
 
+    // ── Integrated Live CDN Download HUD Banner (hidden when idle) ──────────
+    let dl_banner = GtkBox::new(Orientation::Vertical, 6);
+    dl_banner.add_css_class("bp-dl-banner");
+    dl_banner.set_margin_start(44);
+    dl_banner.set_margin_end(44);
+    dl_banner.set_margin_bottom(10);
+    dl_banner.set_visible(false);
+
+    let dl_top = GtkBox::new(Orientation::Horizontal, 12);
+    let dl_title_lbl = Label::new(Some("⬇ Baixando..."));
+    dl_title_lbl.add_css_class("bp-swatch-title");
+    dl_title_lbl.set_halign(Align::Start);
+    dl_title_lbl.set_hexpand(true);
+    let dl_meta_lbl = Label::new(Some("0%"));
+    dl_meta_lbl.add_css_class("bp-meta-tag-accent");
+    let btn_dl_cancel = Button::with_label("✕ Cancelar");
+    btn_dl_cancel.add_css_class("bp-danger-row");
+    dl_top.append(&dl_title_lbl);
+    dl_top.append(&dl_meta_lbl);
+    dl_top.append(&btn_dl_cancel);
+
+    let dl_meter = FillMeter::new(0.0);
+    let dl_status_lbl = Label::new(Some("Conectando ao Steam CM..."));
+    dl_status_lbl.add_css_class("bp-hint");
+    dl_status_lbl.set_halign(Align::Start);
+    dl_status_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+    dl_banner.append(&dl_top);
+    dl_banner.append(&dl_meter.widget);
+    dl_banner.append(&dl_status_lbl);
+    stage_col.append(&dl_banner);
+
     let library_host = GtkBox::new(Orientation::Vertical, 14);
     library_host.set_margin_start(44);
     library_host.set_margin_end(44);
@@ -518,6 +614,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         ("LB/RB", "Abas"),
         ("F1", "Sistema"),
         ("F2", "Visual"),
+        ("F3", "Discos"),
         ("Esc", "Voltar"),
     ];
     for (k, desc) in hints {
@@ -582,8 +679,25 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     let drawer_stack = Stack::new();
     drawer_stack.set_vexpand(true);
 
-    // ── Drawer Page A: Sistema (Console Pure Mode + Telemetry + Power + Audio) ──
+    // ── Drawer Page A: Sistema (Conta Steam + Console Pure Mode + Telemetry + Power + Audio) ──
     let qa_col = GtkBox::new(Orientation::Vertical, 12);
+
+    // Steam Account & Headless CDN Card (0 launcher windows!)
+    let qa_acc_card = make_drawer_card("Conta Steam & Nuvem (Direto no Console)");
+    let qa_account_lbl = Label::new(Some("Verificando backend soberano-steam-rs..."));
+    qa_account_lbl.add_css_class("bp-hint");
+    qa_account_lbl.set_wrap(true);
+    qa_account_lbl.set_xalign(0.0);
+    qa_acc_card.append(&qa_account_lbl);
+
+    let qa_acc_btns = GtkBox::new(Orientation::Horizontal, 6);
+    qa_acc_btns.set_homogeneous(true);
+    let qa_account_btn = make_action_btn("Entrar Steam (QR)", false);
+    let qa_sync_btn = make_action_btn("Sincronizar Nuvem", false);
+    qa_acc_btns.append(&qa_account_btn);
+    qa_acc_btns.append(&qa_sync_btn);
+    qa_acc_card.append(&qa_acc_btns);
+    qa_col.append(&qa_acc_card);
 
     // Console Pure Mode Control Card
     let qa_console_card = make_drawer_card("Modo Console Puro (Mínimo Bare-Metal)");
@@ -635,6 +749,8 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     let qa_drv_card = make_drawer_card("Armazenamento Steam");
     let qa_drives_box = GtkBox::new(Orientation::Vertical, 8);
     qa_drv_card.append(&qa_drives_box);
+    let btn_open_storage = make_action_btn("💾 Gerenciar Discos & Mover Jogos [F3]", false);
+    qa_drv_card.append(&btn_open_storage);
     qa_col.append(&qa_drv_card);
 
     // Power Profile Segmented Card
@@ -704,7 +820,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     sys_grid.set_column_spacing(6);
     sys_grid.set_column_homogeneous(true);
     let btn_rescan = make_action_btn("Reescanear Jogos", false);
-    let btn_open_steam = make_action_btn("Soberano Steam", false);
+    let btn_sync_quick = make_action_btn("Sincronizar Nuvem", false);
     let btn_toggle_fs = make_action_btn("Tela Cheia [F11]", false);
     let btn_exit_desktop = make_action_btn(
         if guard.is_dedicated() {
@@ -721,7 +837,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     let btn_drawer_keys = make_action_btn("? Ver Todos os Atalhos [H]", false);
 
     sys_grid.attach(&btn_rescan, 0, 0, 1, 1);
-    sys_grid.attach(&btn_open_steam, 1, 0, 1, 1);
+    sys_grid.attach(&btn_sync_quick, 1, 0, 1, 1);
     sys_grid.attach(&btn_toggle_fs, 0, 1, 1, 1);
     sys_grid.attach(&btn_exit_desktop, 1, 1, 1, 1);
     sys_grid.attach(&btn_suspend, 0, 2, 1, 1);
@@ -874,6 +990,77 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     keys_backdrop.set_visible(false);
     root_overlay.add_overlay(&keys_backdrop);
 
+    // ── Layer 7c: Centered 10-Foot Steam Guard QR Code Login Modal ──────────
+    let qr_backdrop = GtkBox::new(Orientation::Vertical, 0);
+    qr_backdrop.set_halign(Align::Center);
+    qr_backdrop.set_valign(Align::Center);
+    qr_backdrop.set_visible(false);
+    let qr_card = GtkBox::new(Orientation::Vertical, 14);
+    qr_card.add_css_class("bp-modal");
+    qr_card.set_size_request(460, -1);
+
+    let qr_kicker = Label::new(Some("STEAM GUARD · 0 LAUNCHER NA TELA"));
+    qr_kicker.add_css_class("bp-hero-kicker");
+    qr_kicker.set_halign(Align::Center);
+    let qr_title = Label::new(Some("Conectar Conta Steam via QR Code"));
+    qr_title.add_css_class("bp-drawer-card-title");
+    qr_title.set_halign(Align::Center);
+    let qr_help = Label::new(Some(
+        "Abra o app Steam Mobile no celular → Steam Guard → Escanear código QR.",
+    ));
+    qr_help.add_css_class("bp-hint");
+    qr_help.set_wrap(true);
+    qr_help.set_justify(gtk4::Justification::Center);
+
+    let qr_canvas = QrCanvas::new(236);
+    let qr_status_lbl = Label::new(Some("Conectando aos servidores Steam CM..."));
+    qr_status_lbl.add_css_class("bp-metric-val");
+    qr_status_lbl.set_wrap(true);
+    qr_status_lbl.set_justify(gtk4::Justification::Center);
+
+    let qr_btn_row = GtkBox::new(Orientation::Horizontal, 10);
+    qr_btn_row.set_homogeneous(true);
+    let qr_retry_btn = make_action_btn("Gerar Novo QR", false);
+    let qr_cancel_btn = make_action_btn("Cancelar [Esc]", false);
+    qr_btn_row.append(&qr_retry_btn);
+    qr_btn_row.append(&qr_cancel_btn);
+
+    qr_card.append(&qr_kicker);
+    qr_card.append(&qr_title);
+    qr_card.append(&qr_help);
+    qr_card.append(&qr_canvas.widget);
+    qr_card.append(&qr_status_lbl);
+    qr_card.append(&qr_btn_row);
+    qr_backdrop.append(&qr_card);
+    root_overlay.add_overlay(&qr_backdrop);
+
+    // ── Layer 7d: Centered SSD / Drive Picker Modal for Cloud Installs ──────
+    let drive_backdrop = GtkBox::new(Orientation::Vertical, 0);
+    drive_backdrop.set_halign(Align::Center);
+    drive_backdrop.set_valign(Align::Center);
+    drive_backdrop.set_visible(false);
+    let drive_card = GtkBox::new(Orientation::Vertical, 14);
+    drive_card.add_css_class("bp-modal");
+    drive_card.set_size_request(520, -1);
+    let drive_body = GtkBox::new(Orientation::Vertical, 10);
+    drive_card.append(&drive_body);
+    drive_backdrop.append(&drive_card);
+    root_overlay.add_overlay(&drive_backdrop);
+
+    // ── Layer 7e: Centered 10-Foot Steam Storage Manager Modal ──────────────
+    let storage_backdrop = GtkBox::new(Orientation::Vertical, 0);
+    storage_backdrop.set_halign(Align::Center);
+    storage_backdrop.set_valign(Align::Center);
+    storage_backdrop.set_visible(false);
+    let storage_card = GtkBox::new(Orientation::Vertical, 12);
+    storage_card.add_css_class("bp-modal");
+    storage_card.set_size_request(960, 650);
+    let storage_body = GtkBox::new(Orientation::Vertical, 12);
+    storage_body.set_vexpand(true);
+    storage_card.append(&storage_body);
+    storage_backdrop.append(&storage_card);
+    root_overlay.add_overlay(&storage_backdrop);
+
     // ── Layer 8: Full-Viewport 60 FPS Vector Beastie Console Boot Intro ─────
     let console_intro = ConsoleIntro::new();
     root_overlay.add_overlay(&console_intro.widget);
@@ -886,14 +1073,21 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         cfg: RefCell::new(cfg),
         snapshot: RefCell::new(snapshot),
         library_loading: Cell::new(true),
+        online_sync_running: Cell::new(false),
         active_tab: RefCell::new(LibraryTab::All),
         search_query: RefCell::new(String::new()),
+        display_limit: Cell::new(INITIAL_VISIBLE_TILES),
         filtered_ids: RefCell::new(Vec::new()),
         selected_idx: RefCell::new(0),
         tile_buttons: RefCell::new(Vec::new()),
+        tile_overlays: RefCell::new(HashMap::new()),
+        art_fetch_in_flight: RefCell::new(HashSet::new()),
         texture_cache: RefCell::new(HashMap::new()),
         last_theme_fp: RefCell::new(theme_fingerprint()),
         console_guard: RefCell::new(guard),
+        active_download: RefCell::new(None),
+        qr_handle: RefCell::new(None),
+        pending_install_after_login: Cell::new(None),
         bg_hero_picture,
         tab_buttons,
         search_entry,
@@ -903,6 +1097,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         lbl_power_mini,
         lbl_vol_mini,
         lbl_clock,
+        btn_account,
         hero_spacer,
         hero_kicker,
         hero_logo,
@@ -912,6 +1107,11 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         btn_fav,
         btn_details,
         btn_folder,
+        dl_banner,
+        dl_title_lbl,
+        dl_meta_lbl,
+        dl_status_lbl,
+        dl_meter,
         library_scroll,
         library_host,
         active_hscroll: RefCell::new(None),
@@ -920,6 +1120,9 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         drawer_stack,
         drawer_tab_qa,
         drawer_tab_ui,
+        qa_account_lbl,
+        qa_account_btn,
+        qa_sync_btn,
         qa_console_lbl,
         qa_sess_lbl,
         qa_sess_btn,
@@ -941,6 +1144,15 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         details_backdrop,
         details_body,
         keys_backdrop,
+        qr_backdrop,
+        qr_canvas,
+        qr_status_lbl,
+        drive_backdrop,
+        drive_body,
+        storage_backdrop,
+        storage_body,
+        storage_snapshot: RefCell::new(None),
+        storage_selected_tab: RefCell::new(0),
         console_intro,
         toast_lbl,
         _gamepad_guard: RefCell::new(None),
@@ -952,9 +1164,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         let ded = state.console_guard.borrow().is_dedicated();
         let card = build_keybinds_card(ded, false, move || {
             st_close.keys_backdrop.set_visible(false);
-            st_close
-                .dim_scrim
-                .set_visible(st_close.drawer_box.is_visible() || st_close.details_backdrop.is_visible());
+            st_close.dim_scrim.set_visible(any_overlay_visible(&st_close));
             play_ui_sound("close", st_close.cfg.borrow().sounds_enabled);
         });
         card.set_size_request(860, -1);
@@ -967,19 +1177,162 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         StartDrawer::None => set_drawer_page(&state, None),
     }
 
+    if let Some(ref tab_slug) = opts.start_tab {
+        let initial_tab = LibraryTab::from_slug(tab_slug);
+        *state.active_tab.borrow_mut() = initial_tab;
+        for (t, btn) in &state.tab_buttons {
+            if *t == initial_tab {
+                btn.add_css_class("active");
+            } else {
+                btn.remove_css_class("active");
+            }
+        }
+    }
+
     rebuild_library_view(&state);
     refresh_dedicated_session_ui(&state);
+    refresh_account_ui(&state);
 
-    // Guarantee clean desktop restoration when window closes!
+    if opts.open_qr_login {
+        let st_qr = Rc::clone(&state);
+        glib::timeout_add_local_once(Duration::from_millis(350), move || {
+            open_qr_login_modal(&st_qr);
+        });
+    } else if opts.open_storage_manager {
+        let st_st = Rc::clone(&state);
+        glib::timeout_add_local_once(Duration::from_millis(350), move || {
+            open_storage_manager_modal(&st_st);
+        });
+    }
+
+    // Storage Manager trigger inside Sistema drawer
+    {
+        let st = Rc::clone(&state);
+        btn_open_storage.connect_clicked(move |_| {
+            set_drawer_page(&st, None);
+            open_storage_manager_modal(&st);
+        });
+    }
+
+    // Guarantee clean desktop restoration & child process teardown when window closes!
     {
         let st = Rc::clone(&state);
         window.connect_close_request(move |_| {
+            if let Some(h) = st.qr_handle.borrow_mut().take() {
+                h.cancel();
+            }
+            if let Some(dl) = st.active_download.borrow_mut().take() {
+                dl.handle.cancel();
+            }
             let dedicated = st.console_guard.borrow().is_dedicated();
             st.console_guard.borrow_mut().restore_now();
             if dedicated {
                 exit_dedicated_session();
             }
             glib::Propagation::Proceed
+        });
+    }
+
+    // Topbar Steam Account button, QR modal actions, download cancel & Sistema account buttons
+    {
+        let st = Rc::clone(&state);
+        state.btn_account.connect_clicked(move |_| {
+            let (logged_in, has_backend) = {
+                let snap = st.snapshot.borrow();
+                (snap.logged_in, snap.has_soberano_steam)
+            };
+            if !has_backend {
+                show_toast(
+                    &st,
+                    "Módulo opcional soberano-steam-rs necessário para conta Steam e downloads integrados.",
+                );
+                return;
+            }
+            if logged_in {
+                refresh_heavy_apps_ui(&st);
+                set_drawer_page(&st, Some("qa"));
+                play_ui_sound("open", st.cfg.borrow().sounds_enabled);
+            } else {
+                st.pending_install_after_login.set(None);
+                open_qr_login_modal(&st);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        qr_retry_btn.connect_clicked(move |_| open_qr_login_modal(&st));
+    }
+    {
+        let st = Rc::clone(&state);
+        qr_cancel_btn.connect_clicked(move |_| close_qr_login_modal(&st));
+    }
+    {
+        let st = Rc::clone(&state);
+        btn_dl_cancel.connect_clicked(move |_| cancel_active_download(&st));
+    }
+    {
+        let st = Rc::clone(&state);
+        state.qa_account_btn.connect_clicked(move |_| {
+            let (logged_in, has_backend) = {
+                let snap = st.snapshot.borrow();
+                (snap.logged_in, snap.has_soberano_steam)
+            };
+            if !has_backend {
+                show_toast(
+                    &st,
+                    "Módulo opcional soberano-steam-rs não encontrado no sistema.",
+                );
+                return;
+            }
+            if logged_in {
+                let st_out = Rc::clone(&st);
+                st.qa_account_btn.set_sensitive(false);
+                let (tx, rx) = mpsc::channel::<Result<(), String>>();
+                thread::spawn(move || {
+                    let _ = tx.send(logout_steam_account());
+                });
+                glib::timeout_add_local(Duration::from_millis(80), move || match rx.try_recv() {
+                    Ok(Ok(())) => {
+                        st_out.qa_account_btn.set_sensitive(true);
+                        show_toast(&st_out, "Conta Steam desconectada.");
+                        trigger_library_refresh(&st_out, false, false);
+                        glib::ControlFlow::Break
+                    }
+                    Ok(Err(e)) => {
+                        st_out.qa_account_btn.set_sensitive(true);
+                        show_toast(&st_out, &e);
+                        glib::ControlFlow::Break
+                    }
+                    Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        st_out.qa_account_btn.set_sensitive(true);
+                        glib::ControlFlow::Break
+                    }
+                });
+            } else {
+                set_drawer_page(&st, None);
+                st.pending_install_after_login.set(None);
+                open_qr_login_modal(&st);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        state.qa_sync_btn.connect_clicked(move |_| {
+            let (logged_in, has_backend) = {
+                let snap = st.snapshot.borrow();
+                (snap.logged_in, snap.has_soberano_steam)
+            };
+            if !has_backend {
+                show_toast(&st, "Instale o módulo soberano-steam-rs para sincronizar a nuvem.");
+                return;
+            }
+            if !logged_in {
+                set_drawer_page(&st, None);
+                open_qr_login_modal(&st);
+            } else {
+                trigger_library_refresh(&st, true, true);
+            }
         });
     }
 
@@ -1061,13 +1414,12 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         });
     }
 
-    // Click dimmed backdrop to dismiss drawer, details modal or keybinds modal
+    // Click dimmed backdrop to dismiss drawer, details, keybinds, QR or drive modal
     {
         let st = Rc::clone(&state);
         let click = GestureClick::new();
         click.connect_released(move |_, _, _, _| {
-            st.details_backdrop.set_visible(false);
-            st.keys_backdrop.set_visible(false);
+            close_all_modals(&st);
             set_drawer_page(&st, None);
             play_ui_sound("close", st.cfg.borrow().sounds_enabled);
         });
@@ -1104,6 +1456,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         let st = Rc::clone(&state);
         state.search_entry.connect_changed(move |e| {
             *st.search_query.borrow_mut() = e.text().to_string();
+            st.display_limit.set(INITIAL_VISIBLE_TILES);
             *st.selected_idx.borrow_mut() = 0;
             rebuild_library_view(&st);
         });
@@ -1119,7 +1472,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     // Hero actions
     {
         let st = Rc::clone(&state);
-        state.btn_play.connect_clicked(move |_| launch_selected_game(&st));
+        state.btn_play.connect_clicked(move |_| primary_action_selected_game(&st));
     }
     {
         let st = Rc::clone(&state);
@@ -1226,18 +1579,23 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     {
         let st = Rc::clone(&state);
         btn_rescan.connect_clicked(move |_| {
-            *st.snapshot.borrow_mut() = scan_steam_library();
-            rebuild_library_view(&st);
-            refresh_drives_ui(&st);
-            show_toast(&st, "Biblioteca Steam reescaneada.");
+            trigger_library_refresh(&st, false, true);
         });
     }
     {
         let st = Rc::clone(&state);
-        btn_open_steam.connect_clicked(move |_| {
-            play_ui_sound("open", st.cfg.borrow().sounds_enabled);
-            if let Err(e) = open_soberano_steam_client(None) {
-                show_toast(&st, &e);
+        btn_sync_quick.connect_clicked(move |_| {
+            let (logged_in, has_backend) = {
+                let snap = st.snapshot.borrow();
+                (snap.logged_in, snap.has_soberano_steam)
+            };
+            if !has_backend {
+                show_toast(&st, "Instale o módulo soberano-steam-rs para sincronizar a nuvem.");
+            } else if !logged_in {
+                set_drawer_page(&st, None);
+                open_qr_login_modal(&st);
+            } else {
+                trigger_library_refresh(&st, true, true);
             }
         });
     }
@@ -1390,8 +1748,11 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         });
     }
 
-    // Keyboard navigation (1:1 mirror of Gamepad)
+    // Keyboard navigation (1:1 mirror of Gamepad). Capture phase guarantees arrows,
+    // Enter, Space and Tab always drive 10-foot console navigation even when a GTK
+    // button holds focus (while still yielding to search entry & interactive drawers).
     let key_ctl = EventControllerKey::new();
+    key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     {
         let st = Rc::clone(&state);
         key_ctl.connect_key_pressed(move |_, key, _, _| {
@@ -1416,6 +1777,16 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
                     );
                     return glib::Propagation::Stop;
                 }
+                return glib::Propagation::Proceed;
+            }
+            if (st.drawer_box.is_visible()
+                || st.drive_backdrop.is_visible()
+                || st.storage_backdrop.is_visible())
+                && !matches!(
+                    key,
+                    gdk::Key::Escape | gdk::Key::F1 | gdk::Key::F2 | gdk::Key::F3 | gdk::Key::F11
+                )
+            {
                 return glib::Propagation::Proceed;
             }
 
@@ -1469,6 +1840,16 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
                     dispatch_pad_action(&st, PadAction::Appearance);
                     glib::Propagation::Stop
                 }
+                gdk::Key::F3 => {
+                    if st.storage_backdrop.is_visible() {
+                        st.storage_backdrop.set_visible(false);
+                        st.dim_scrim.set_visible(any_overlay_visible(&st));
+                        play_ui_sound("close", st.cfg.borrow().sounds_enabled);
+                    } else {
+                        open_storage_manager_modal(&st);
+                    }
+                    glib::Propagation::Stop
+                }
                 gdk::Key::question | gdk::Key::h | gdk::Key::H => {
                     toggle_keys_modal(&st);
                     glib::Propagation::Stop
@@ -1509,14 +1890,14 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     }
 
     // Async startup preparation: runs PipeWire/GPU telemetry warm-up and full
-    // multi-drive Steam library scan off the main thread while the 60 FPS
+    // multi-drive + cloud Steam library scan off the main thread while the 60 FPS
     // Beastie boot intro plays (zero blank delay, smooth readiness readout).
     let (init_tx, init_rx) = mpsc::channel::<StartupMsg>();
     thread::spawn(move || {
         let _ = init_tx.send(StartupMsg::Status("Preparando áudio PipeWire e telemetria..."));
         let initial_tel = read_telemetry();
-        let _ = init_tx.send(StartupMsg::Status("Escaneando bibliotecas Steam e capas..."));
-        let snap = scan_steam_library();
+        let _ = init_tx.send(StartupMsg::Status("Escaneando biblioteca Steam (local + nuvem)..."));
+        let snap = scan_steam_library_with_backend(false);
         let _ = init_tx.send(StartupMsg::Done(snap, initial_tel));
     });
     {
@@ -1528,19 +1909,25 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
                         st.console_intro.set_status(msg, false);
                     }
                     Ok(StartupMsg::Done(snap, tel)) => {
-                        let count = snap.games.len();
+                        let installed = snap.games.iter().filter(|g| g.installed).count();
+                        let total = snap.games.len();
+                        let should_online_sync = snap.logged_in && !snap.online_synced;
                         st.library_loading.set(false);
                         *st.snapshot.borrow_mut() = snap;
                         rebuild_library_view(&st);
                         refresh_drives_ui(&st);
+                        refresh_account_ui(&st);
                         apply_telemetry(&st, &tel);
                         refresh_heavy_apps_ui(&st);
-                        let ready_msg = if count > 0 {
-                            format!("{count} jogos prontos · Controles evdev ativos")
+                        let ready_msg = if total > 0 {
+                            format!("{installed} instalados · {total} na biblioteca · Controles ativos")
                         } else {
                             "Pronto · Modo Console ativo".to_string()
                         };
                         st.console_intro.set_status(&ready_msg, true);
+                        if should_online_sync {
+                            trigger_library_refresh(&st, true, false);
+                        }
                         return glib::ControlFlow::Break;
                     }
                     Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
@@ -1642,11 +2029,35 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
     }
     let sounds = st.cfg.borrow().sounds_enabled;
 
+    if st.storage_backdrop.is_visible() {
+        if matches!(action, PadAction::Back) {
+            st.storage_backdrop.set_visible(false);
+            st.dim_scrim.set_visible(any_overlay_visible(st));
+            play_ui_sound("close", sounds);
+        }
+        return;
+    }
+
+    if st.qr_backdrop.is_visible() {
+        if matches!(action, PadAction::Back) {
+            close_qr_login_modal(st);
+        }
+        return;
+    }
+
+    if st.drive_backdrop.is_visible() {
+        if matches!(action, PadAction::Back) {
+            st.drive_backdrop.set_visible(false);
+            st.dim_scrim.set_visible(any_overlay_visible(st));
+            play_ui_sound("close", sounds);
+        }
+        return;
+    }
+
     if st.keys_backdrop.is_visible() {
         if matches!(action, PadAction::Back | PadAction::Confirm) {
             st.keys_backdrop.set_visible(false);
-            st.dim_scrim
-                .set_visible(st.drawer_box.is_visible() || st.details_backdrop.is_visible());
+            st.dim_scrim.set_visible(any_overlay_visible(st));
             play_ui_sound("close", sounds);
         }
         return;
@@ -1656,13 +2067,13 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
         match action {
             PadAction::Back | PadAction::Info => {
                 st.details_backdrop.set_visible(false);
-                st.dim_scrim.set_visible(st.drawer_box.is_visible());
+                st.dim_scrim.set_visible(any_overlay_visible(st));
                 play_ui_sound("close", sounds);
             }
             PadAction::Confirm => {
                 st.details_backdrop.set_visible(false);
-                st.dim_scrim.set_visible(false);
-                launch_selected_game(st);
+                st.dim_scrim.set_visible(any_overlay_visible(st));
+                primary_action_selected_game(st);
             }
             _ => {}
         }
@@ -1709,7 +2120,7 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
             let step = grid_stride(st.cfg.borrow().layout);
             move_selection(st, step as isize);
         }
-        PadAction::Confirm => launch_selected_game(st),
+        PadAction::Confirm => primary_action_selected_game(st),
         PadAction::Info => open_selected_details(st),
         PadAction::Favorite => toggle_selected_favorite(st),
         PadAction::PrevTab => {
@@ -1764,6 +2175,7 @@ fn move_selection(st: &Rc<AppState>, delta: isize) {
 
 fn set_active_tab(st: &Rc<AppState>, tab: LibraryTab) {
     *st.active_tab.borrow_mut() = tab;
+    st.display_limit.set(INITIAL_VISIBLE_TILES);
     *st.selected_idx.borrow_mut() = 0;
     for (t, btn) in &st.tab_buttons {
         if *t == tab {
@@ -1805,25 +2217,44 @@ fn set_drawer_page(st: &Rc<AppState>, page: Option<&str>) {
         }
         None => {
             st.drawer_box.set_visible(false);
-            st.dim_scrim
-                .set_visible(st.details_backdrop.is_visible() || st.keys_backdrop.is_visible());
+            st.dim_scrim.set_visible(any_overlay_visible(st));
         }
     }
+}
+
+fn any_overlay_visible(st: &AppState) -> bool {
+    st.drawer_box.is_visible()
+        || st.details_backdrop.is_visible()
+        || st.keys_backdrop.is_visible()
+        || st.qr_backdrop.is_visible()
+        || st.drive_backdrop.is_visible()
+        || st.storage_backdrop.is_visible()
+}
+
+fn close_all_modals(st: &Rc<AppState>) {
+    if let Some(h) = st.qr_handle.borrow_mut().take() {
+        h.cancel();
+    }
+    st.details_backdrop.set_visible(false);
+    st.keys_backdrop.set_visible(false);
+    st.qr_backdrop.set_visible(false);
+    st.drive_backdrop.set_visible(false);
+    st.storage_backdrop.set_visible(false);
+    st.dim_scrim.set_visible(any_overlay_visible(st));
 }
 
 fn toggle_keys_modal(st: &Rc<AppState>) {
     let sounds = st.cfg.borrow().sounds_enabled;
     let show = !st.keys_backdrop.is_visible();
     if show {
-        st.details_backdrop.set_visible(false);
+        close_all_modals(st);
         st.drawer_box.set_visible(false);
         st.keys_backdrop.set_visible(true);
         st.dim_scrim.set_visible(true);
         play_ui_sound("open", sounds);
     } else {
         st.keys_backdrop.set_visible(false);
-        st.dim_scrim
-            .set_visible(st.drawer_box.is_visible() || st.details_backdrop.is_visible());
+        st.dim_scrim.set_visible(any_overlay_visible(st));
         play_ui_sound("close", sounds);
     }
 }
@@ -1883,8 +2314,9 @@ fn build_keybinds_card<F: Fn() + 'static>(
         ("X  /  I", "Detalhes do jogo e Verificação SHA-1"),
         ("Y  /  F", "Adicionar ou remover dos Favoritos"),
         ("LB / RB  ou  Q / E", "Trocar aba (Todos, Recentes, Favoritos...)"),
-        ("Menu / F1", "Gaveta Sistema (Áudio, Energia, Telemetria)"),
+        ("Menu / F1", "Gaveta Sistema (Conta Steam, Áudio, Energia)"),
         ("View / F2", "Gaveta Visual (4 Layouts e 12 Materiais)"),
+        ("F3", "Gestor de Armazenamento (Discos, Mover Jogos, Cache)"),
     ];
     append_keybind_rows(&col_pad, &pad_rows);
 
@@ -1956,6 +2388,8 @@ fn reload_styles(st: &Rc<AppState>) {
     st.cpu_meter.widget.queue_draw();
     st.ram_meter.widget.queue_draw();
     st.gpu_meter.widget.queue_draw();
+    st.dl_meter.widget.queue_draw();
+    st.qr_canvas.widget.queue_draw();
 }
 
 fn sync_appearance_buttons(st: &Rc<AppState>) {
@@ -1979,6 +2413,7 @@ fn sync_appearance_buttons(st: &Rc<AppState>) {
 fn rebuild_library_view(st: &Rc<AppState>) {
     clear_box(&st.library_host);
     st.tile_buttons.borrow_mut().clear();
+    st.tile_overlays.borrow_mut().clear();
     *st.active_hscroll.borrow_mut() = None;
 
     let tab = *st.active_tab.borrow();
@@ -1986,7 +2421,7 @@ fn rebuild_library_view(st: &Rc<AppState>) {
     let favs = st.cfg.borrow().favorites.clone();
     let layout = st.cfg.borrow().layout;
 
-    let games: Vec<SteamGame> = st
+    let all_matching: Vec<SteamGame> = st
         .snapshot
         .borrow()
         .games
@@ -1994,6 +2429,8 @@ fn rebuild_library_view(st: &Rc<AppState>) {
         .filter(|g| {
             let tab_ok = match tab {
                 LibraryTab::All => true,
+                LibraryTab::Installed => g.installed,
+                LibraryTab::Cloud => !g.installed,
                 LibraryTab::Recent => g.last_played > 0 || g.playtime_minutes > 0,
                 LibraryTab::Favorites => favs.contains(&g.app_id),
                 LibraryTab::Proton => g.platform == GamePlatform::WindowsProton,
@@ -2007,12 +2444,23 @@ fn rebuild_library_view(st: &Rc<AppState>) {
         .cloned()
         .collect();
 
+    let total_matching = all_matching.len();
+    let cap = if q.is_empty() {
+        st.display_limit.get().max(INITIAL_VISIBLE_TILES)
+    } else {
+        120
+    };
+    let games: Vec<SteamGame> = all_matching.into_iter().take(cap).collect();
+    let remaining = total_matching.saturating_sub(games.len());
+
     let ids: Vec<u32> = games.iter().map(|g| g.app_id).collect();
     *st.filtered_ids.borrow_mut() = ids;
     if games.is_empty() {
         *st.selected_idx.borrow_mut() = 0;
         let msg = if st.library_loading.get() {
-            "Preparando biblioteca Steam e capas locais..."
+            "Preparando biblioteca Steam (local + nuvem)..."
+        } else if tab == LibraryTab::Cloud && !st.snapshot.borrow().logged_in {
+            "Nenhum jogo na nuvem em cache — clique em '⬡ Entrar' (QR Code) para sincronizar sua conta Steam."
         } else {
             "Nenhum jogo neste filtro — troque a aba com LB/RB ou limpe a busca."
         };
@@ -2033,7 +2481,7 @@ fn rebuild_library_view(st: &Rc<AppState>) {
             let heading = Label::new(Some(&format!(
                 "{}  ·  {} TÍTULOS",
                 tab.label().to_uppercase(),
-                games.len()
+                total_matching
             )));
             heading.add_css_class("bp-section-title");
             heading.set_halign(Align::Start);
@@ -2048,6 +2496,9 @@ fn rebuild_library_view(st: &Rc<AppState>) {
                 let tile = build_edge_poster_tile(st, g, idx, 200, 284, false);
                 strip.append(&tile);
                 st.tile_buttons.borrow_mut().push((g.app_id, tile));
+            }
+            if remaining > 0 {
+                strip.append(&make_load_more_tile(st, remaining, 184, 284));
             }
             let hscroll = ScrolledWindow::builder()
                 .child(&strip)
@@ -2068,7 +2519,7 @@ fn rebuild_library_view(st: &Rc<AppState>) {
             let heading = Label::new(Some(&format!(
                 "{}  ·  {} TÍTULOS",
                 tab.label().to_uppercase(),
-                games.len()
+                total_matching
             )));
             heading.add_css_class("bp-section-title");
             heading.set_halign(Align::Start);
@@ -2090,6 +2541,9 @@ fn rebuild_library_view(st: &Rc<AppState>) {
                 flow.insert(&tile, -1);
                 st.tile_buttons.borrow_mut().push((g.app_id, tile));
             }
+            if remaining > 0 {
+                flow.insert(&make_load_more_tile(st, remaining, pw, ph), -1);
+            }
             st.library_host.append(&flow);
         }
         BigPictureLayout::Shelf => {
@@ -2100,7 +2554,7 @@ fn rebuild_library_view(st: &Rc<AppState>) {
                 .take(8)
                 .collect();
             if !recent.is_empty() {
-                append_shelf_row(st, "CONTINUAR JOGANDO", &recent, false);
+                append_shelf_row(st, "CONTINUAR JOGANDO", &recent, false, 0);
             }
             let fav_list: Vec<(usize, &SteamGame)> = games
                 .iter()
@@ -2108,14 +2562,29 @@ fn rebuild_library_view(st: &Rc<AppState>) {
                 .filter(|(_, g)| favs.contains(&g.app_id))
                 .collect();
             if !fav_list.is_empty() {
-                append_shelf_row(st, "FAVORITOS", &fav_list, false);
+                append_shelf_row(st, "FAVORITOS", &fav_list, false, 0);
             }
             let all_list: Vec<(usize, &SteamGame)> = games.iter().enumerate().collect();
-            append_shelf_row(st, "BIBLIOTECA COMPLETA", &all_list, true);
+            append_shelf_row(st, "BIBLIOTECA COMPLETA", &all_list, true, remaining);
         }
     }
 
     update_selected_tile_and_hero(st);
+    trigger_missing_art_fetch(st, &games);
+}
+
+fn make_load_more_tile(st: &Rc<AppState>, remaining: usize, w: i32, h: i32) -> Button {
+    let btn = Button::with_label(&format!("+ Mostrar mais\n({remaining} restantes)"));
+    btn.add_css_class("bp-load-more-tile");
+    btn.set_size_request(w, h);
+    let st_c = Rc::clone(st);
+    btn.connect_clicked(move |_| {
+        let cur = st_c.display_limit.get();
+        st_c.display_limit.set(cur.saturating_add(VISIBLE_TILES_STEP));
+        play_ui_sound("workspace", st_c.cfg.borrow().sounds_enabled);
+        rebuild_library_view(&st_c);
+    });
+    btn
 }
 
 fn append_shelf_row(
@@ -2123,6 +2592,7 @@ fn append_shelf_row(
     title: &str,
     items: &[(usize, &SteamGame)],
     register_focus: bool,
+    remaining: usize,
 ) {
     let hdr = Label::new(Some(title));
     hdr.add_css_class("bp-section-title");
@@ -2139,6 +2609,9 @@ fn append_shelf_row(
         if register_focus {
             st.tile_buttons.borrow_mut().push((g.app_id, tile));
         }
+    }
+    if register_focus && remaining > 0 {
+        row.append(&make_load_more_tile(st, remaining, 188, 266));
     }
     let sc = ScrolledWindow::builder()
         .child(&row)
@@ -2199,6 +2672,10 @@ fn build_edge_poster_tile(
         ov.set_child(Some(&poster_fallback(&game.name, w, h)));
     }
 
+    st.tile_overlays
+        .borrow_mut()
+        .insert(game.app_id, (ov.clone(), w, h, landscape));
+
     let scrim = GtkBox::new(Orientation::Vertical, 0);
     scrim.add_css_class("bp-tile-scrim");
     scrim.set_hexpand(true);
@@ -2206,13 +2683,32 @@ fn build_edge_poster_tile(
     ov.add_overlay(&scrim);
 
     let is_fav = st.cfg.borrow().favorites.contains(&game.app_id);
-    let badge_text = if is_fav {
-        format!("★ {}", game.platform.badge())
+    let downloading_pct = st
+        .active_download
+        .borrow()
+        .as_ref()
+        .filter(|d| d.app_id == game.app_id)
+        .map(|d| d.percent);
+
+    let (badge_text, badge_css) = if let Some(pct) = downloading_pct {
+        (format!("⬇ {:.0}%", pct), "bp-tile-badge-dl")
+    } else if !game.installed {
+        let t = if is_fav {
+            "★ ☁ NUVEM".to_string()
+        } else {
+            "☁ NUVEM".to_string()
+        };
+        (t, "bp-tile-badge-cloud")
     } else {
-        game.platform.badge().to_string()
+        let t = if is_fav {
+            format!("★ {}", game.platform.badge())
+        } else {
+            game.platform.badge().to_string()
+        };
+        (t, "bp-tile-badge")
     };
     let badge = Label::new(Some(&badge_text));
-    badge.add_css_class("bp-tile-badge");
+    badge.add_css_class(badge_css);
     badge.set_halign(Align::End);
     badge.set_valign(Align::Start);
     badge.set_margin_top(10);
@@ -2234,11 +2730,18 @@ fn build_edge_poster_tile(
     lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     lbl.set_max_width_chars(22);
 
-    let sub = Label::new(Some(&format!(
-        "{}  ·  {}",
-        format_playtime(game.playtime_minutes),
-        format_bytes(game.size_on_disk)
-    )));
+    let sub_text = if game.installed {
+        format!(
+            "{}  ·  {}",
+            format_playtime(game.playtime_minutes),
+            format_bytes(game.size_on_disk)
+        )
+    } else if game.playtime_minutes > 0 {
+        format!("{}  ·  Na nuvem", format_playtime(game.playtime_minutes))
+    } else {
+        "Na nuvem  ·  Pronto p/ baixar".to_string()
+    };
+    let sub = Label::new(Some(&sub_text));
     sub.add_css_class("bp-tile-sub");
     sub.set_halign(Align::Start);
     sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
@@ -2261,7 +2764,7 @@ fn build_edge_poster_tile(
         *st_c.selected_idx.borrow_mut() = idx;
         update_selected_tile_and_hero(&st_c);
         if already {
-            launch_selected_game(&st_c);
+            primary_action_selected_game(&st_c);
         } else {
             play_ui_sound("workspace", st_c.cfg.borrow().sounds_enabled);
         }
@@ -2326,9 +2829,31 @@ fn update_selected_tile_and_hero(st: &Rc<AppState>) {
     st.btn_play.set_sensitive(true);
     st.btn_fav.set_sensitive(true);
     st.btn_details.set_sensitive(true);
-    st.btn_folder.set_sensitive(true);
+    st.btn_folder.set_visible(game.installed);
+    st.btn_folder.set_sensitive(game.installed);
 
-    if let Some(hero_path) = game.art.hero.as_ref().or(game.art.header.as_ref()) {
+    let active_dl_pct = st
+        .active_download
+        .borrow()
+        .as_ref()
+        .filter(|d| d.app_id == game.app_id)
+        .map(|d| d.percent);
+
+    if let Some(pct) = active_dl_pct {
+        st.btn_play.set_label(&format!("⬇   BAIXANDO {:.0}%", pct));
+    } else if game.installed {
+        st.btn_play.set_label("▶   JOGAR");
+    } else {
+        st.btn_play.set_label("⬇   INSTALAR");
+    }
+
+    if let Some(hero_path) = game
+        .art
+        .hero
+        .as_ref()
+        .or(game.art.header.as_ref())
+        .or(game.art.cover.as_ref())
+    {
         if let Some(tex) = load_scaled_texture(st, hero_path, 1920, 1080) {
             st.bg_hero_picture.set_paintable(Some(&tex));
         } else {
@@ -2339,10 +2864,17 @@ fn update_selected_tile_and_hero(st: &Rc<AppState>) {
     }
 
     let is_fav = st.cfg.borrow().favorites.contains(&game.app_id);
-    st.hero_kicker.set_text(&if is_fav {
-        format!("★ FAVORITO  ·  {}", game.platform.badge())
+    let state_tag = if active_dl_pct.is_some() {
+        "BAIXANDO VIA STEAM CDN"
+    } else if game.installed {
+        "INSTALADO"
     } else {
-        format!("EM DESTAQUE  ·  {}", game.platform.badge())
+        "NA NUVEM STEAM"
+    };
+    st.hero_kicker.set_text(&if is_fav {
+        format!("★ FAVORITO  ·  {state_tag}  ·  {}", game.platform.badge())
+    } else {
+        format!("{state_tag}  ·  {}", game.platform.badge())
     });
 
     let (max_lw, max_lh) = match st.cfg.borrow().layout {
@@ -2374,21 +2906,28 @@ fn update_selected_tile_and_hero(st: &Rc<AppState>) {
         .set_label(if is_fav { "★  Favorito" } else { "☆  Favoritar" });
 
     clear_box(&st.hero_meta_box);
-    let drive_label = st
-        .snapshot
-        .borrow()
-        .drives
-        .iter()
-        .find(|d| d.path == game.library_root)
-        .map(|d| d.label.clone())
-        .unwrap_or_else(|| "Steam".into());
-
-    let meta_lbl = Label::new(Some(&format!(
-        "{}   •   {}   •   {}",
-        format_playtime(game.playtime_minutes),
-        format_bytes(game.size_on_disk),
-        drive_label
-    )));
+    let meta_text = if game.installed {
+        let drive_label = st
+            .snapshot
+            .borrow()
+            .drives
+            .iter()
+            .find(|d| d.path == game.library_root)
+            .map(|d| d.label.clone())
+            .unwrap_or_else(|| "Steam".into());
+        format!(
+            "{}   •   {}   •   {}",
+            format_playtime(game.playtime_minutes),
+            format_bytes(game.size_on_disk),
+            drive_label
+        )
+    } else {
+        format!(
+            "{}   •   Pronto para baixar direto no SSD (0 launcher)",
+            format_playtime(game.playtime_minutes),
+        )
+    };
+    let meta_lbl = Label::new(Some(&meta_text));
     meta_lbl.add_css_class("bp-hero-meta");
     st.hero_meta_box.append(&meta_lbl);
 }
@@ -2441,17 +2980,33 @@ fn selected_game(st: &Rc<AppState>) -> Option<SteamGame> {
         .cloned()
 }
 
-fn launch_selected_game(st: &Rc<AppState>) {
+fn primary_action_selected_game(st: &Rc<AppState>) {
     let Some(game) = selected_game(st) else {
         return;
     };
-    play_ui_sound("open", st.cfg.borrow().sounds_enabled);
-    match launch_steam_game(game.app_id) {
-        Ok(msg) => show_toast(st, &format!("▶ {} — {msg}", game.name)),
-        Err(e) => {
-            play_ui_sound("error", st.cfg.borrow().sounds_enabled);
-            show_toast(st, &e);
+    if let Some(dl) = st.active_download.borrow().as_ref() {
+        if dl.app_id == game.app_id {
+            show_toast(
+                st,
+                &format!(
+                    "⬇ {} já está baixando ({:.1}%). Use o banner acima para cancelar.",
+                    dl.game_name, dl.percent
+                ),
+            );
+            return;
         }
+    }
+    if game.installed {
+        play_ui_sound("open", st.cfg.borrow().sounds_enabled);
+        match launch_steam_game(game.app_id) {
+            Ok(msg) => show_toast(st, &format!("▶ {} — {msg}", game.name)),
+            Err(e) => {
+                play_ui_sound("error", st.cfg.borrow().sounds_enabled);
+                show_toast(st, &e);
+            }
+        }
+    } else {
+        start_install_flow(st, game, false);
     }
 }
 
@@ -2481,75 +3036,1846 @@ fn open_selected_details(st: &Rc<AppState>) {
     title.set_halign(Align::Start);
     st.details_body.append(&title);
 
-    let info = Label::new(Some(&format!(
-        "AppID: {}\nPlataforma: {}\nTamanho em disco: {}\nTempo jogado: {}\nBiblioteca: {}\nPasta: {}",
-        game.app_id,
-        game.platform.badge(),
-        format_bytes(game.size_on_disk),
-        format_playtime(game.playtime_minutes),
-        game.library_root.display(),
-        game.install_dir.display(),
-    )));
+    let info_text = if game.installed {
+        format!(
+            "AppID: {}\nStatus: Instalado localmente\nPlataforma: {}\nTamanho em disco: {}\nTempo jogado: {}\nBiblioteca: {}\nPasta: {}",
+            game.app_id,
+            game.platform.badge(),
+            format_bytes(game.size_on_disk),
+            format_playtime(game.playtime_minutes),
+            game.library_root.display(),
+            game.install_dir.display(),
+        )
+    } else {
+        format!(
+            "AppID: {}\nStatus: Na nuvem Steam (download direto via CDN, sem abrir launcher)\nPlataforma: {}\nTempo jogado: {}",
+            game.app_id,
+            game.platform.badge(),
+            format_playtime(game.playtime_minutes),
+        )
+    };
+    let info = Label::new(Some(&info_text));
     info.set_xalign(0.0);
     info.set_wrap(true);
     info.add_css_class("bp-hint");
     st.details_body.append(&info);
 
-    let row1 = GtkBox::new(Orientation::Horizontal, 8);
-    let b_play = Button::with_label("▶  Jogar Agora");
-    b_play.add_css_class("bp-play-btn");
-    let b_verify = make_action_btn("Verificar SHA-1", false);
-    let b_folder = make_action_btn("Abrir Pasta", false);
-    row1.append(&b_play);
-    row1.append(&b_verify);
-    row1.append(&b_folder);
-    st.details_body.append(&row1);
+    let inline_status = Label::new(Some(""));
+    inline_status.add_css_class("bp-metric-val");
+    inline_status.set_halign(Align::Start);
+    inline_status.set_wrap(true);
+    inline_status.set_visible(false);
+    st.details_body.append(&inline_status);
 
-    let row2 = GtkBox::new(Orientation::Horizontal, 8);
-    let b_steam = make_action_btn("Abrir no Soberano Steam", false);
-    let b_close = make_action_btn("Fechar [Esc]", false);
-    row2.append(&b_steam);
-    row2.append(&b_close);
-    st.details_body.append(&row2);
+    let has_backend = st.snapshot.borrow().has_soberano_steam;
+    let drive_count = st.snapshot.borrow().drives.len();
 
-    let st1 = Rc::clone(st);
-    b_play.connect_clicked(move |_| {
-        st1.details_backdrop.set_visible(false);
-        st1.dim_scrim.set_visible(false);
-        launch_selected_game(&st1);
-    });
-    let st2 = Rc::clone(st);
-    let aid = game.app_id;
-    b_verify.connect_clicked(move |_| {
-        if let Err(e) = verify_steam_game_in_terminal(aid) {
-            show_toast(&st2, &e);
-        } else {
-            show_toast(&st2, "Verificação SHA-1 aberta no terminal.");
+    if game.installed {
+        let row1 = GtkBox::new(Orientation::Horizontal, 8);
+        let b_play = Button::with_label("▶  Jogar Agora");
+        b_play.add_css_class("bp-play-btn");
+        let b_update = make_action_btn("↻ Atualizar (CDN)", false);
+        let b_verify = make_action_btn("✓ Verificar SHA-1", false);
+        let b_folder = make_action_btn("Pasta", false);
+        row1.append(&b_play);
+        row1.append(&b_update);
+        row1.append(&b_verify);
+        row1.append(&b_folder);
+        st.details_body.append(&row1);
+
+        let row2 = GtkBox::new(Orientation::Horizontal, 8);
+        if has_backend && drive_count > 1 {
+            let b_move = make_action_btn("⇄ Mover de Disco", false);
+            let st_mv = Rc::clone(st);
+            let game_mv = game.clone();
+            b_move.connect_clicked(move |_| {
+                st_mv.details_backdrop.set_visible(false);
+                st_mv.dim_scrim.set_visible(any_overlay_visible(&st_mv));
+                open_move_drive_picker_modal(
+                    &st_mv,
+                    game_mv.app_id,
+                    game_mv.name.clone(),
+                    game_mv.library_root.clone(),
+                    game_mv.size_on_disk,
+                );
+            });
+            row2.append(&b_move);
         }
-    });
-    let st3 = Rc::clone(st);
-    let dir = game.install_dir.clone();
-    b_folder.connect_clicked(move |_| {
-        if let Err(e) = open_game_folder(&dir) {
-            show_toast(&st3, &e);
+        let b_uninstall = make_action_btn("✕ Desinstalar", true);
+        let b_close = make_action_btn("Fechar [Esc]", false);
+        row2.append(&b_uninstall);
+        row2.append(&b_close);
+        st.details_body.append(&row2);
+
+        let st1 = Rc::clone(st);
+        b_play.connect_clicked(move |_| {
+            st1.details_backdrop.set_visible(false);
+            st1.dim_scrim.set_visible(any_overlay_visible(&st1));
+            primary_action_selected_game(&st1);
+        });
+
+        let st_up = Rc::clone(st);
+        let game_up = game.clone();
+        b_update.connect_clicked(move |_| {
+            st_up.details_backdrop.set_visible(false);
+            st_up.dim_scrim.set_visible(any_overlay_visible(&st_up));
+            start_install_flow(&st_up, game_up.clone(), true);
+        });
+
+        let st2 = Rc::clone(st);
+        let aid = game.app_id;
+        let lbl_ver = inline_status.clone();
+        let b_ver_ref = b_verify.clone();
+        b_verify.connect_clicked(move |_| {
+            if !has_backend {
+                show_toast(&st2, "Verificação SHA-1 integrada requer soberano-steam-rs.");
+                return;
+            }
+            b_ver_ref.set_sensitive(false);
+            lbl_ver.set_text("Verificando hashes SHA-1 dos arquivos do jogo em 2º plano...");
+            lbl_ver.set_visible(true);
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || {
+                let _ = tx.send(verify_steam_game_headless(aid));
+            });
+            let st_poll = Rc::clone(&st2);
+            let lbl_p = lbl_ver.clone();
+            let b_p = b_ver_ref.clone();
+            glib::timeout_add_local(Duration::from_millis(100), move || match rx.try_recv() {
+                Ok(Ok(rep)) => {
+                    b_p.set_sensitive(true);
+                    let msg = if let Some(err) = rep.message {
+                        format!("⚠ {err}")
+                    } else if rep.ok {
+                        format!(
+                            "✓ Íntegro: {}/{} arquivos SHA-1 validados (0 corrompidos).",
+                            rep.ok_files, rep.checked_files
+                        )
+                    } else {
+                        format!(
+                            "⚠ Verificação encontrou {} faltando e {} corrompidos ({}/{} OK) — use 'Atualizar (CDN)' para reparar.",
+                            rep.missing, rep.corrupt, rep.ok_files, rep.checked_files
+                        )
+                    };
+                    lbl_p.set_text(&msg);
+                    lbl_p.set_visible(true);
+                    show_toast(&st_poll, &msg);
+                    glib::ControlFlow::Break
+                }
+                Ok(Err(e)) => {
+                    b_p.set_sensitive(true);
+                    lbl_p.set_text(&format!("⚠ {e}"));
+                    lbl_p.set_visible(true);
+                    show_toast(&st_poll, &e);
+                    glib::ControlFlow::Break
+                }
+                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    b_p.set_sensitive(true);
+                    glib::ControlFlow::Break
+                }
+            });
+        });
+
+        let st3 = Rc::clone(st);
+        let dir = game.install_dir.clone();
+        b_folder.connect_clicked(move |_| {
+            if let Err(e) = open_game_folder(&dir) {
+                show_toast(&st3, &e);
+            }
+        });
+
+        let st4 = Rc::clone(st);
+        let game_un = game.clone();
+        b_uninstall.connect_clicked(move |_| {
+            if !has_backend {
+                show_toast(&st4, "Desinstalação integrada requer soberano-steam-rs.");
+                return;
+            }
+            st4.details_backdrop.set_visible(false);
+            st4.dim_scrim.set_visible(any_overlay_visible(&st4));
+            confirm_uninstall_game(&st4, game_un.clone());
+        });
+
+        let st5 = Rc::clone(st);
+        b_close.connect_clicked(move |_| {
+            st5.details_backdrop.set_visible(false);
+            st5.dim_scrim.set_visible(any_overlay_visible(&st5));
+            play_ui_sound("close", st5.cfg.borrow().sounds_enabled);
+        });
+    } else {
+        let row1 = GtkBox::new(Orientation::Horizontal, 8);
+        let b_install = Button::with_label("⬇  Instalar Agora");
+        b_install.add_css_class("bp-play-btn");
+        row1.append(&b_install);
+        if has_backend && drive_count > 1 {
+            let b_pick_drv = make_action_btn("💾 Escolher SSD", false);
+            let st_pd = Rc::clone(st);
+            let game_pd = game.clone();
+            b_pick_drv.connect_clicked(move |_| {
+                st_pd.details_backdrop.set_visible(false);
+                st_pd.dim_scrim.set_visible(any_overlay_visible(&st_pd));
+                let (logged, drvs) = {
+                    let s = st_pd.snapshot.borrow();
+                    (s.logged_in, s.drives.clone())
+                };
+                if !logged {
+                    st_pd.pending_install_after_login.set(Some(game_pd.app_id));
+                    open_qr_login_modal(&st_pd);
+                } else {
+                    open_drive_picker_modal(&st_pd, game_pd.clone(), drvs);
+                }
+            });
+            row1.append(&b_pick_drv);
         }
-    });
-    let st4 = Rc::clone(st);
-    b_steam.connect_clicked(move |_| {
-        if let Err(e) = open_soberano_steam_client(Some(aid)) {
-            show_toast(&st4, &e);
-        }
-    });
-    let st5 = Rc::clone(st);
-    b_close.connect_clicked(move |_| {
-        st5.details_backdrop.set_visible(false);
-        st5.dim_scrim.set_visible(st5.drawer_box.is_visible());
-        play_ui_sound("close", st5.cfg.borrow().sounds_enabled);
-    });
+        let b_fav = make_action_btn(
+            if st.cfg.borrow().favorites.contains(&game.app_id) {
+                "★ Remover Favorito"
+            } else {
+                "☆ Favoritar"
+            },
+            false,
+        );
+        let b_close = make_action_btn("Fechar [Esc]", false);
+        row1.append(&b_fav);
+        row1.append(&b_close);
+        st.details_body.append(&row1);
+
+        let st1 = Rc::clone(st);
+        let game_c = game.clone();
+        b_install.connect_clicked(move |_| {
+            st1.details_backdrop.set_visible(false);
+            st1.dim_scrim.set_visible(any_overlay_visible(&st1));
+            start_install_flow(&st1, game_c.clone(), false);
+        });
+        let st2 = Rc::clone(st);
+        b_fav.connect_clicked(move |_| {
+            st2.details_backdrop.set_visible(false);
+            st2.dim_scrim.set_visible(any_overlay_visible(&st2));
+            toggle_selected_favorite(&st2);
+        });
+        let st3 = Rc::clone(st);
+        b_close.connect_clicked(move |_| {
+            st3.details_backdrop.set_visible(false);
+            st3.dim_scrim.set_visible(any_overlay_visible(&st3));
+            play_ui_sound("close", st3.cfg.borrow().sounds_enabled);
+        });
+    }
 
     st.dim_scrim.set_visible(true);
     st.details_backdrop.set_visible(true);
     play_ui_sound("open", st.cfg.borrow().sounds_enabled);
+}
+
+fn refresh_account_ui(st: &Rc<AppState>) {
+    let (has_backend, logged_in, account, installed, cloud) = {
+        let snap = st.snapshot.borrow();
+        let inst = snap.games.iter().filter(|g| g.installed).count();
+        let cld = snap.games.len().saturating_sub(inst);
+        (
+            snap.has_soberano_steam,
+            snap.logged_in,
+            snap.account_name.clone(),
+            inst,
+            cld,
+        )
+    };
+
+    if !has_backend {
+        st.btn_account.set_label("⬡ Modo Local");
+        st.btn_account.remove_css_class("connected");
+        st.qa_account_lbl.set_text(&format!(
+            "Backend soberano-steam-rs não instalado (modo local ativo: {installed} jogos). Instale o módulo opcional para login QR e downloads direto no Big Picture."
+        ));
+        st.qa_account_btn.set_label("Módulo Opcional");
+        st.qa_account_btn.remove_css_class("bp-danger-row");
+        st.qa_account_btn.add_css_class("bp-action-row");
+        st.qa_sync_btn.set_sensitive(false);
+    } else if logged_in {
+        let short_name: String = if account.is_empty() {
+            "Steam".into()
+        } else {
+            account.chars().take(14).collect()
+        };
+        st.btn_account.set_label(&format!("● {short_name}"));
+        st.btn_account.add_css_class("connected");
+        st.qa_account_lbl.set_text(&format!(
+            "Conectado como '{account}' · {installed} instalados · {cloud} na nuvem (downloads diretos via CDN sem abrir launcher)."
+        ));
+        st.qa_account_btn.set_label("Desconectar Conta");
+        st.qa_account_btn.remove_css_class("bp-action-row");
+        st.qa_account_btn.add_css_class("bp-danger-row");
+        st.qa_sync_btn.set_sensitive(!st.online_sync_running.get());
+    } else {
+        st.btn_account.set_label("⬡ Entrar Steam");
+        st.btn_account.remove_css_class("connected");
+        st.qa_account_lbl.set_text(&format!(
+            "Não conectado · {installed} instalados · {cloud} títulos em cache local. Conecte via Steam Guard QR Code para sincronizar toda a conta e baixar direto no SSD."
+        ));
+        st.qa_account_btn.set_label("Entrar Steam (QR)");
+        st.qa_account_btn.remove_css_class("bp-danger-row");
+        st.qa_account_btn.add_css_class("bp-action-row");
+        st.qa_sync_btn.set_sensitive(true);
+    }
+}
+
+fn open_qr_login_modal(st: &Rc<AppState>) {
+    if let Some(prev) = st.qr_handle.borrow_mut().take() {
+        prev.cancel();
+    }
+    st.details_backdrop.set_visible(false);
+    st.keys_backdrop.set_visible(false);
+    st.drive_backdrop.set_visible(false);
+    st.drawer_box.set_visible(false);
+
+    st.qr_canvas.clear();
+    st.qr_status_lbl.set_text("Conectando aos servidores Steam CM...");
+    st.dim_scrim.set_visible(true);
+    st.qr_backdrop.set_visible(true);
+    play_ui_sound("open", st.cfg.borrow().sounds_enabled);
+
+    let (handle, rx) = match spawn_qr_auth_stream() {
+        Ok(pair) => pair,
+        Err(e) => {
+            st.qr_status_lbl.set_text(&e);
+            show_toast(st, &e);
+            return;
+        }
+    };
+    *st.qr_handle.borrow_mut() = Some(handle);
+
+    let st_poll = Rc::clone(st);
+    glib::timeout_add_local(Duration::from_millis(80), move || {
+        if !st_poll.qr_backdrop.is_visible() {
+            return glib::ControlFlow::Break;
+        }
+        loop {
+            match rx.try_recv() {
+                Ok(QrAuthEvent::Status(msg)) => {
+                    st_poll.qr_status_lbl.set_text(&msg);
+                }
+                Ok(QrAuthEvent::Qr { rows, .. }) => {
+                    st_poll.qr_canvas.set_rows(rows);
+                    st_poll
+                        .qr_status_lbl
+                        .set_text("Escaneie o QR Code com o app Steam Mobile no celular...");
+                }
+                Ok(QrAuthEvent::Tapped(msg)) => {
+                    st_poll.qr_status_lbl.set_text(&msg);
+                    play_ui_sound("workspace", st_poll.cfg.borrow().sounds_enabled);
+                }
+                Ok(QrAuthEvent::Authenticated { account_name, .. }) => {
+                    st_poll.qr_handle.borrow_mut().take();
+                    st_poll.qr_backdrop.set_visible(false);
+                    st_poll.dim_scrim.set_visible(any_overlay_visible(&st_poll));
+                    play_ui_sound("theme", st_poll.cfg.borrow().sounds_enabled);
+                    show_toast(
+                        &st_poll,
+                        &format!("✓ Conectado à Steam como '{account_name}'! Sincronizando biblioteca..."),
+                    );
+                    {
+                        let mut snap = st_poll.snapshot.borrow_mut();
+                        snap.logged_in = true;
+                        snap.account_name = account_name;
+                    }
+                    refresh_account_ui(&st_poll);
+                    trigger_library_refresh(&st_poll, true, false);
+                    if let Some(pending_id) = st_poll.pending_install_after_login.take() {
+                        let maybe_game = st_poll
+                            .snapshot
+                            .borrow()
+                            .games
+                            .iter()
+                            .find(|g| g.app_id == pending_id)
+                            .cloned();
+                        if let Some(g) = maybe_game {
+                            start_install_flow(&st_poll, g, false);
+                        }
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                Ok(QrAuthEvent::Error(msg)) => {
+                    st_poll.qr_handle.borrow_mut().take();
+                    st_poll.qr_status_lbl.set_text(&format!("⚠ {msg}"));
+                    play_ui_sound("error", st_poll.cfg.borrow().sounds_enabled);
+                    return glib::ControlFlow::Break;
+                }
+                Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    st_poll.qr_handle.borrow_mut().take();
+                    return glib::ControlFlow::Break;
+                }
+            }
+        }
+    });
+}
+
+fn close_qr_login_modal(st: &Rc<AppState>) {
+    if let Some(h) = st.qr_handle.borrow_mut().take() {
+        h.cancel();
+    }
+    st.pending_install_after_login.set(None);
+    st.qr_backdrop.set_visible(false);
+    st.dim_scrim.set_visible(any_overlay_visible(st));
+    play_ui_sound("close", st.cfg.borrow().sounds_enabled);
+}
+
+fn start_install_flow(st: &Rc<AppState>, game: SteamGame, is_update: bool) {
+    let (has_backend, logged_in, drives) = {
+        let snap = st.snapshot.borrow();
+        (snap.has_soberano_steam, snap.logged_in, snap.drives.clone())
+    };
+    if !has_backend {
+        show_toast(
+            st,
+            "Downloads integrados requerem o módulo opcional soberano-steam-rs.",
+        );
+        return;
+    }
+    if st.active_download.borrow().is_some() {
+        show_toast(
+            st,
+            "Já existe um download em andamento. Aguarde concluir ou cancele no banner acima.",
+        );
+        return;
+    }
+    if !logged_in {
+        st.pending_install_after_login.set(Some(game.app_id));
+        show_toast(
+            st,
+            "Conecte sua conta Steam via QR Code para baixar este jogo direto no SSD.",
+        );
+        open_qr_login_modal(st);
+        return;
+    }
+    if is_update && !game.library_root.as_os_str().is_empty() {
+        start_download_now(st, game.app_id, game.name, Some(game.library_root));
+        return;
+    }
+    if let Some(ref def_path) = st.cfg.borrow().default_install_drive.clone() {
+        if let Some(found) = drives.iter().find(|d| d.path.to_string_lossy() == *def_path) {
+            show_toast(
+                st,
+                &format!("★ Usando disco padrão '{}' para '{}'.", found.label, game.name),
+            );
+            start_download_now(st, game.app_id, game.name, Some(found.path.clone()));
+            return;
+        }
+    }
+    if drives.len() > 1 {
+        open_drive_picker_modal(st, game, drives);
+    } else {
+        let target = drives.first().map(|d| d.path.clone());
+        start_download_now(st, game.app_id, game.name, target);
+    }
+}
+
+fn open_drive_picker_modal(st: &Rc<AppState>, game: SteamGame, drives: Vec<SteamDrive>) {
+    clear_box(&st.drive_body);
+
+    let kicker = Label::new(Some("ESCOLHER DISCO / SSD DE INSTALAÇÃO"));
+    kicker.add_css_class("bp-hero-kicker");
+    kicker.set_halign(Align::Start);
+    let title = Label::new(Some(&format!("Onde instalar '{}'?", game.name)));
+    title.add_css_class("bp-drawer-card-title");
+    title.set_halign(Align::Start);
+    title.set_wrap(true);
+
+    st.drive_body.append(&kicker);
+    st.drive_body.append(&title);
+
+    let default_drv = st.cfg.borrow().default_install_drive.clone();
+    for drv in drives {
+        let is_default = default_drv
+            .as_deref()
+            .map(|p| p == drv.path.to_string_lossy())
+            .unwrap_or(false);
+        let used = drv.total_bytes.saturating_sub(drv.free_bytes);
+        let frac = if drv.total_bytes > 0 {
+            used as f64 / drv.total_bytes as f64
+        } else {
+            0.0
+        };
+        let btn = Button::new();
+        btn.add_css_class("bp-swatch-btn");
+        if is_default {
+            btn.add_css_class("active");
+        }
+        let col = GtkBox::new(Orientation::Vertical, 4);
+        let top = GtkBox::new(Orientation::Horizontal, 8);
+        let label_txt = if is_default {
+            format!("★ {} (Padrão)", drv.label)
+        } else {
+            drv.label.clone()
+        };
+        let lbl = Label::new(Some(&label_txt));
+        lbl.add_css_class("bp-swatch-title");
+        lbl.set_halign(Align::Start);
+        lbl.set_hexpand(true);
+        let free_lbl = Label::new(Some(&format!(
+            "{} livres · {} jogos",
+            format_bytes(drv.free_bytes),
+            drv.game_count
+        )));
+        free_lbl.add_css_class("bp-meta-tag-accent");
+        top.append(&lbl);
+        top.append(&free_lbl);
+
+        let path_lbl = Label::new(Some(&drv.path.display().to_string()));
+        path_lbl.add_css_class("bp-swatch-sub");
+        path_lbl.set_halign(Align::Start);
+        path_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+
+        let meter = FillMeter::new(frac);
+        col.append(&top);
+        col.append(&meter.widget);
+        col.append(&path_lbl);
+        btn.set_child(Some(&col));
+
+        let st_c = Rc::clone(st);
+        let aid = game.app_id;
+        let gname = game.name.clone();
+        let target_path = drv.path.clone();
+        btn.connect_clicked(move |_| {
+            st_c.drive_backdrop.set_visible(false);
+            st_c.dim_scrim.set_visible(any_overlay_visible(&st_c));
+            start_download_now(&st_c, aid, gname.clone(), Some(target_path.clone()));
+        });
+        st.drive_body.append(&btn);
+    }
+
+    let btn_cancel = make_action_btn("Cancelar [Esc]", false);
+    let st_c = Rc::clone(st);
+    btn_cancel.connect_clicked(move |_| {
+        st_c.drive_backdrop.set_visible(false);
+        st_c.dim_scrim.set_visible(any_overlay_visible(&st_c));
+        play_ui_sound("close", st_c.cfg.borrow().sounds_enabled);
+    });
+    st.drive_body.append(&btn_cancel);
+
+    st.dim_scrim.set_visible(true);
+    st.drive_backdrop.set_visible(true);
+    play_ui_sound("open", st.cfg.borrow().sounds_enabled);
+}
+
+fn start_download_now(
+    st: &Rc<AppState>,
+    app_id: u32,
+    game_name: String,
+    drive: Option<PathBuf>,
+) {
+    let (handle, rx) = match spawn_install_stream(app_id, drive.as_deref()) {
+        Ok(pair) => pair,
+        Err(e) => {
+            play_ui_sound("error", st.cfg.borrow().sounds_enabled);
+            show_toast(st, &e);
+            return;
+        }
+    };
+
+    *st.active_download.borrow_mut() = Some(ActiveDownload {
+        app_id,
+        game_name: game_name.clone(),
+        percent: 0.0,
+        is_move: false,
+        handle,
+    });
+    st.dl_title_lbl.set_text(&format!("⬇ Baixando: {game_name}"));
+    st.dl_meta_lbl.set_text("0.0%");
+    st.dl_status_lbl.set_text("Conectando ao Steam CM e consultando PICS/CDN...");
+    st.dl_meter.set_fraction(0.0);
+    st.dl_banner.set_visible(true);
+    update_selected_tile_and_hero(st);
+    play_ui_sound("open", st.cfg.borrow().sounds_enabled);
+
+    let st_poll = Rc::clone(st);
+    glib::timeout_add_local(Duration::from_millis(120), move || {
+        let still_ours = st_poll
+            .active_download
+            .borrow()
+            .as_ref()
+            .map(|d| d.app_id == app_id)
+            .unwrap_or(false);
+        if !still_ours {
+            return glib::ControlFlow::Break;
+        }
+        loop {
+            match rx.try_recv() {
+                Ok(InstallEvent::Progress {
+                    game_name: gn,
+                    bytes_done,
+                    bytes_total,
+                    speed_bps,
+                    percent,
+                    status,
+                    ..
+                }) => {
+                    if let Some(dl) = st_poll.active_download.borrow_mut().as_mut() {
+                        if !gn.is_empty() && !gn.starts_with("App ") {
+                            dl.game_name = gn.clone();
+                        }
+                        dl.percent = percent;
+                    }
+                    let shown_name = st_poll
+                        .active_download
+                        .borrow()
+                        .as_ref()
+                        .map(|d| d.game_name.clone())
+                        .unwrap_or_else(|| game_name.clone());
+                    st_poll.dl_title_lbl.set_text(&format!("⬇ Baixando: {shown_name}"));
+                    let meta = if bytes_total > 0 {
+                        format!(
+                            "{:.1}%  ·  {}  ·  {} / {}",
+                            percent,
+                            format_speed(speed_bps),
+                            format_bytes(bytes_done),
+                            format_bytes(bytes_total)
+                        )
+                    } else {
+                        format!("{:.1}%", percent)
+                    };
+                    st_poll.dl_meta_lbl.set_text(&meta);
+                    st_poll.dl_status_lbl.set_text(&status);
+                    st_poll.dl_meter.set_fraction(percent / 100.0);
+                    if selected_game(&st_poll).map(|g| g.app_id) == Some(app_id) {
+                        st_poll
+                            .btn_play
+                            .set_label(&format!("⬇   BAIXANDO {:.0}%", percent));
+                    }
+                }
+                Ok(InstallEvent::Finished {
+                    game_name: gn,
+                    library_root,
+                    ..
+                }) => {
+                    st_poll.active_download.borrow_mut().take();
+                    st_poll.dl_banner.set_visible(false);
+                    play_ui_sound("theme", st_poll.cfg.borrow().sounds_enabled);
+                    let label = if gn.is_empty() { game_name.clone() } else { gn };
+                    show_toast(
+                        &st_poll,
+                        &format!(
+                            "✓ '{}' instalado em {}! Pronto para jogar.",
+                            label,
+                            library_root.display()
+                        ),
+                    );
+                    trigger_library_refresh(&st_poll, false, false);
+                    return glib::ControlFlow::Break;
+                }
+                Ok(InstallEvent::AuthRequired { message, .. }) => {
+                    st_poll.active_download.borrow_mut().take();
+                    st_poll.dl_banner.set_visible(false);
+                    st_poll.pending_install_after_login.set(Some(app_id));
+                    show_toast(&st_poll, &message);
+                    open_qr_login_modal(&st_poll);
+                    return glib::ControlFlow::Break;
+                }
+                Ok(InstallEvent::Error { message, .. }) => {
+                    st_poll.active_download.borrow_mut().take();
+                    st_poll.dl_banner.set_visible(false);
+                    play_ui_sound("error", st_poll.cfg.borrow().sounds_enabled);
+                    show_toast(&st_poll, &format!("⚠ Download interrompido: {message}"));
+                    update_selected_tile_and_hero(&st_poll);
+                    return glib::ControlFlow::Break;
+                }
+                Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    st_poll.active_download.borrow_mut().take();
+                    st_poll.dl_banner.set_visible(false);
+                    update_selected_tile_and_hero(&st_poll);
+                    return glib::ControlFlow::Break;
+                }
+            }
+        }
+    });
+}
+
+fn cancel_active_download(st: &Rc<AppState>) {
+    if let Some(dl) = st.active_download.borrow_mut().take() {
+        let name = dl.game_name.clone();
+        let was_move = dl.is_move;
+        dl.handle.cancel();
+        st.dl_banner.set_visible(false);
+        play_ui_sound("close", st.cfg.borrow().sounds_enabled);
+        if was_move {
+            show_toast(
+                st,
+                &format!("Movimentação de '{name}' cancelada (instalação original intacta)."),
+            );
+        } else {
+            show_toast(st, &format!("Download de '{name}' cancelado."));
+        }
+        rebuild_library_view(st);
+    }
+}
+
+// ── 10-Foot Steam Storage Manager & Cross-Drive Mover ───────────────────────
+
+fn open_storage_manager_modal(st: &Rc<AppState>) {
+    if crate::steam::resolve_soberano_steam_bin().is_none() {
+        show_toast(
+            st,
+            "Gestor de Armazenamento requer o módulo backend soberano-steam-rs.",
+        );
+        return;
+    }
+    close_all_modals(st);
+    st.drawer_box.set_visible(false);
+    clear_box(&st.storage_body);
+
+    let loading_k = Label::new(Some("GESTOR DE ARMAZENAMENTO STEAM · 0 LAUNCHER"));
+    loading_k.add_css_class("bp-hero-kicker");
+    loading_k.set_halign(Align::Start);
+    let loading_l = Label::new(Some("Analisando discos, bibliotecas Steam, cache e partições..."));
+    loading_l.add_css_class("bp-hint");
+    loading_l.set_halign(Align::Start);
+    st.storage_body.append(&loading_k);
+    st.storage_body.append(&loading_l);
+
+    st.dim_scrim.set_visible(true);
+    st.storage_backdrop.set_visible(true);
+    play_ui_sound("open", st.cfg.borrow().sounds_enabled);
+
+    reload_storage_snapshot_async(st, None);
+}
+
+fn reload_storage_snapshot_async(st: &Rc<AppState>, select_path: Option<String>) {
+    let (tx, rx) = mpsc::channel::<Result<StorageSnapshot, String>>();
+    thread::spawn(move || {
+        let _ = tx.send(fetch_storage_snapshot());
+    });
+    let st_poll = Rc::clone(st);
+    glib::timeout_add_local(Duration::from_millis(70), move || match rx.try_recv() {
+        Ok(Ok(snap)) => {
+            if let Some(ref wanted) = select_path {
+                if let Some(pos) = snap.drives.iter().position(|d| d.path == *wanted) {
+                    *st_poll.storage_selected_tab.borrow_mut() = pos;
+                }
+            }
+            let max_tab = snap.drives.len();
+            if *st_poll.storage_selected_tab.borrow() > max_tab {
+                *st_poll.storage_selected_tab.borrow_mut() = 0;
+            }
+            *st_poll.storage_snapshot.borrow_mut() = Some(snap);
+            if st_poll.storage_backdrop.is_visible() {
+                render_storage_manager_modal(&st_poll);
+            }
+            glib::ControlFlow::Break
+        }
+        Ok(Err(e)) => {
+            show_toast(&st_poll, &e);
+            if st_poll.storage_backdrop.is_visible() {
+                clear_box(&st_poll.storage_body);
+                let err_l = Label::new(Some(&format!("⚠ {e}")));
+                err_l.add_css_class("bp-hint");
+                st_poll.storage_body.append(&err_l);
+            }
+            glib::ControlFlow::Break
+        }
+        Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+    });
+}
+
+fn render_storage_manager_modal(st: &Rc<AppState>) {
+    clear_box(&st.storage_body);
+    let Some(snap) = st.storage_snapshot.borrow().clone() else {
+        return;
+    };
+    let sel_tab = *st.storage_selected_tab.borrow();
+    let default_drv = st.cfg.borrow().default_install_drive.clone();
+
+    let total_free: u64 = snap.drives.iter().map(|d| d.free_bytes).sum();
+    let total_games: usize = snap.drives.iter().map(|d| d.games.len()).sum();
+
+    // Header
+    let hdr = GtkBox::new(Orientation::Horizontal, 10);
+    let hdr_left = GtkBox::new(Orientation::Vertical, 2);
+    hdr_left.set_hexpand(true);
+    let kicker = Label::new(Some("GESTOR DE ARMAZENAMENTO STEAM · 0 LAUNCHER"));
+    kicker.add_css_class("bp-hero-kicker");
+    kicker.set_halign(Align::Start);
+    let title = Label::new(Some(&format!(
+        "{} Bibliotecas  ·  {} Jogos Instalados  ·  {} Livres no Total",
+        snap.drives.len(),
+        total_games,
+        format_bytes(total_free)
+    )));
+    title.add_css_class("bp-drawer-card-title");
+    title.set_halign(Align::Start);
+    hdr_left.append(&kicker);
+    hdr_left.append(&title);
+
+    let btn_refresh = Button::with_label("↻ Atualizar");
+    btn_refresh.add_css_class("bp-chrome-btn");
+    btn_refresh.set_valign(Align::Center);
+    let st_ref = Rc::clone(st);
+    btn_refresh.connect_clicked(move |_| reload_storage_snapshot_async(&st_ref, None));
+
+    let btn_close = Button::with_label("Fechar [Esc]");
+    btn_close.add_css_class("bp-chrome-btn");
+    btn_close.set_valign(Align::Center);
+    let st_cl = Rc::clone(st);
+    btn_close.connect_clicked(move |_| {
+        st_cl.storage_backdrop.set_visible(false);
+        st_cl.dim_scrim.set_visible(any_overlay_visible(&st_cl));
+        play_ui_sound("close", st_cl.cfg.borrow().sounds_enabled);
+    });
+
+    hdr.append(&hdr_left);
+    hdr.append(&btn_refresh);
+    hdr.append(&btn_close);
+    st.storage_body.append(&hdr);
+
+    // Horizontal Drive Tabs Strip + "+ Adicionar / Montar" tab
+    let tabs_row = GtkBox::new(Orientation::Horizontal, 10);
+    tabs_row.set_margin_bottom(2);
+    for (idx, drv) in snap.drives.iter().enumerate() {
+        let is_default = default_drv.as_deref() == Some(drv.path.as_str());
+        let btn = Button::new();
+        btn.add_css_class("bp-drive-tab");
+        if sel_tab == idx {
+            btn.add_css_class("active");
+        }
+        btn.set_size_request(198, -1);
+
+        let col = GtkBox::new(Orientation::Vertical, 4);
+        let top = GtkBox::new(Orientation::Horizontal, 6);
+        let name = Label::new(Some(&if is_default {
+            format!("★ {}", drv.label)
+        } else {
+            drv.label.clone()
+        }));
+        name.add_css_class("bp-swatch-title");
+        name.set_halign(Align::Start);
+        name.set_hexpand(true);
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        top.append(&name);
+
+        let fs_tag = Label::new(Some(&drv.fstype.to_uppercase()));
+        fs_tag.add_css_class(if drv.is_ntfs_or_fat {
+            "bp-warn-badge"
+        } else {
+            "bp-meta-tag"
+        });
+        top.append(&fs_tag);
+
+        let sub = Label::new(Some(&format!(
+            "{} livres · {} jogos",
+            format_bytes(drv.free_bytes),
+            drv.games.len()
+        )));
+        sub.add_css_class("bp-swatch-sub");
+        sub.set_halign(Align::Start);
+
+        let used = drv.total_bytes.saturating_sub(drv.free_bytes);
+        let frac = if drv.total_bytes > 0 {
+            used as f64 / drv.total_bytes as f64
+        } else {
+            0.0
+        };
+        let meter = FillMeter::new(frac);
+        col.append(&top);
+        col.append(&sub);
+        col.append(&meter.widget);
+        btn.set_child(Some(&col));
+
+        let st_t = Rc::clone(st);
+        btn.connect_clicked(move |_| {
+            *st_t.storage_selected_tab.borrow_mut() = idx;
+            play_ui_sound("workspace", st_t.cfg.borrow().sounds_enabled);
+            render_storage_manager_modal(&st_t);
+        });
+        tabs_row.append(&btn);
+    }
+
+    // Add / Mount tab
+    let add_tab_idx = snap.drives.len();
+    let add_count = snap.available_mounts.len() + snap.unmounted_partitions.len();
+    let add_btn = Button::new();
+    add_btn.add_css_class("bp-drive-tab");
+    if sel_tab == add_tab_idx {
+        add_btn.add_css_class("active");
+    }
+    let add_col = GtkBox::new(Orientation::Vertical, 4);
+    add_col.set_valign(Align::Center);
+    let add_t = Label::new(Some(&if add_count > 0 {
+        format!("+ Discos ({add_count})")
+    } else {
+        "+ Adicionar Disco".into()
+    }));
+    add_t.add_css_class("bp-swatch-title");
+    add_t.set_halign(Align::Start);
+    let add_s = Label::new(Some("Montar / Criar Biblioteca"));
+    add_s.add_css_class("bp-swatch-sub");
+    add_s.set_halign(Align::Start);
+    add_col.append(&add_t);
+    add_col.append(&add_s);
+    add_btn.set_child(Some(&add_col));
+    let st_add = Rc::clone(st);
+    add_btn.connect_clicked(move |_| {
+        *st_add.storage_selected_tab.borrow_mut() = add_tab_idx;
+        play_ui_sound("workspace", st_add.cfg.borrow().sounds_enabled);
+        render_storage_manager_modal(&st_add);
+    });
+    tabs_row.append(&add_btn);
+
+    let tabs_scroll = ScrolledWindow::builder()
+        .child(&tabs_row)
+        .vscrollbar_policy(gtk4::PolicyType::Never)
+        .hscrollbar_policy(gtk4::PolicyType::Automatic)
+        .min_content_height(78)
+        .build();
+    st.storage_body.append(&tabs_scroll);
+
+    // Body area: either Selected Drive Detail OR Add/Mount Partitions Panel
+    if sel_tab < snap.drives.len() {
+        let drv = snap.drives[sel_tab].clone();
+        render_storage_drive_detail(st, &drv, &snap.drives);
+    } else {
+        render_storage_add_mount_panel(st, &snap);
+    }
+}
+
+fn make_legend_item(dot_css: &str, text: &str) -> GtkBox {
+    let bx = GtkBox::new(Orientation::Horizontal, 6);
+    bx.set_valign(Align::Center);
+    let dot = GtkBox::new(Orientation::Horizontal, 0);
+    dot.add_css_class(dot_css);
+    dot.set_valign(Align::Center);
+    let lbl = Label::new(Some(text));
+    lbl.add_css_class("bp-hint");
+    bx.append(&dot);
+    bx.append(&lbl);
+    bx
+}
+
+fn render_storage_drive_detail(
+    st: &Rc<AppState>,
+    drv: &StorageDriveDetail,
+    all_drives: &[StorageDriveDetail],
+) {
+    let is_default = st
+        .cfg
+        .borrow()
+        .default_install_drive
+        .as_deref()
+        == Some(drv.path.as_str());
+
+    // Capacity breakdown card
+    let cap_card = make_drawer_card(&format!(
+        "{}  ·  {}  ·  {}",
+        drv.label,
+        drv.fstype.to_uppercase(),
+        drv.path
+    ));
+
+    let seg_bar = make_segmented_storage_bar(
+        drv.steam_games_bytes,
+        drv.cache_bytes,
+        drv.other_used_bytes,
+        drv.total_bytes,
+    );
+    cap_card.append(&seg_bar);
+
+    let leg = GtkBox::new(Orientation::Horizontal, 16);
+    leg.append(&make_legend_item(
+        "bp-legend-dot-games",
+        &format!("Jogos: {}", format_bytes(drv.steam_games_bytes)),
+    ));
+    leg.append(&make_legend_item(
+        "bp-legend-dot-cache",
+        &format!("Cache/Shaders: {}", format_bytes(drv.cache_bytes)),
+    ));
+    leg.append(&make_legend_item(
+        "bp-legend-dot-other",
+        &format!("Outros: {}", format_bytes(drv.other_used_bytes)),
+    ));
+    leg.append(&make_legend_item(
+        "bp-legend-dot-free",
+        &format!(
+            "Livre: {} / {}",
+            format_bytes(drv.free_bytes),
+            format_bytes(drv.total_bytes)
+        ),
+    ));
+    cap_card.append(&leg);
+
+    if drv.is_ntfs_or_fat {
+        let warn = Label::new(Some(
+            "⚠ Partição NTFS/FAT: jogos rodam normalmente, mas para máxima velocidade e symlinks nativos do Proton prefira mover jogos para um SSD/NVMe ext4/btrfs.",
+        ));
+        warn.add_css_class("bp-hint");
+        warn.set_wrap(true);
+        warn.set_xalign(0.0);
+        cap_card.append(&warn);
+    }
+
+    // Drive Action Bar
+    let act_row = GtkBox::new(Orientation::Horizontal, 8);
+    let btn_default = make_action_btn(
+        if is_default {
+            "★ Disco Padrão (Desmarcar)"
+        } else {
+            "☆ Definir como Disco Padrão"
+        },
+        false,
+    );
+    let st_def = Rc::clone(st);
+    let drv_path_def = drv.path.clone();
+    let drv_lbl_def = drv.label.clone();
+    btn_default.connect_clicked(move |_| {
+        {
+            let mut cfg = st_def.cfg.borrow_mut();
+            if cfg.default_install_drive.as_deref() == Some(drv_path_def.as_str()) {
+                cfg.default_install_drive = None;
+                show_toast(&st_def, "Disco padrão removido (perguntar ao instalar).");
+            } else {
+                cfg.default_install_drive = Some(drv_path_def.clone());
+                show_toast(
+                    &st_def,
+                    &format!("★ '{drv_lbl_def}' definido como disco padrão para instalações."),
+                );
+            }
+            cfg.save();
+        }
+        play_ui_sound("theme", st_def.cfg.borrow().sounds_enabled);
+        refresh_drives_ui(&st_def);
+        render_storage_manager_modal(&st_def);
+    });
+    act_row.append(&btn_default);
+
+    let btn_clean = make_action_btn(
+        &format!("🧹 Limpar Cache ({})", format_bytes(drv.cache_bytes)),
+        false,
+    );
+    btn_clean.set_sensitive(drv.cache_bytes > 0);
+    let st_cln = Rc::clone(st);
+    let cln_path = PathBuf::from(&drv.path);
+    let cln_path_str = drv.path.clone();
+    btn_clean.connect_clicked(move |b| {
+        b.set_sensitive(false);
+        let p = cln_path.clone();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(storage_clean_cache(&p));
+        });
+        let st_p = Rc::clone(&st_cln);
+        let keep_sel = cln_path_str.clone();
+        glib::timeout_add_local(Duration::from_millis(70), move || match rx.try_recv() {
+            Ok(Ok(res)) => {
+                if res.ok {
+                    play_ui_sound("theme", st_p.cfg.borrow().sounds_enabled);
+                    show_toast(
+                        &st_p,
+                        &format!("✓ Cache limpo ({} liberados).", format_bytes(res.freed_bytes)),
+                    );
+                    reload_storage_snapshot_async(&st_p, Some(keep_sel.clone()));
+                    trigger_library_refresh(&st_p, false, false);
+                } else {
+                    show_toast(&st_p, &res.message);
+                }
+                glib::ControlFlow::Break
+            }
+            Ok(Err(e)) => {
+                show_toast(&st_p, &e);
+                glib::ControlFlow::Break
+            }
+            Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+        });
+    });
+    act_row.append(&btn_clean);
+
+    if !drv.is_primary {
+        let btn_rem = make_action_btn("✕ Remover Biblioteca", true);
+        if !drv.games.is_empty() {
+            btn_rem.set_sensitive(false);
+            btn_rem.set_tooltip_text(Some(
+                "Mova ou desinstale os jogos deste disco antes de remover a biblioteca.",
+            ));
+        }
+        let st_rm = Rc::clone(st);
+        let rm_path = PathBuf::from(&drv.path);
+        btn_rem.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let p = rm_path.clone();
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || {
+                let _ = tx.send(storage_remove_library(&p));
+            });
+            let st_p = Rc::clone(&st_rm);
+            let rm_str = rm_path.to_string_lossy().to_string();
+            glib::timeout_add_local(Duration::from_millis(70), move || match rx.try_recv() {
+                Ok(Ok(res)) => {
+                    if res.ok {
+                        {
+                            let mut cfg = st_p.cfg.borrow_mut();
+                            if cfg.default_install_drive.as_deref() == Some(rm_str.as_str()) {
+                                cfg.default_install_drive = None;
+                                cfg.save();
+                            }
+                        }
+                        play_ui_sound("theme", st_p.cfg.borrow().sounds_enabled);
+                        show_toast(&st_p, &res.message);
+                        *st_p.storage_selected_tab.borrow_mut() = 0;
+                        reload_storage_snapshot_async(&st_p, None);
+                        trigger_library_refresh(&st_p, false, false);
+                    } else {
+                        show_toast(&st_p, &res.message);
+                    }
+                    glib::ControlFlow::Break
+                }
+                Ok(Err(e)) => {
+                    show_toast(&st_p, &e);
+                    glib::ControlFlow::Break
+                }
+                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+            });
+        });
+        act_row.append(&btn_rem);
+    }
+
+    cap_card.append(&act_row);
+    st.storage_body.append(&cap_card);
+
+    // Installed games list on this drive (sorted largest -> smallest)
+    let list_hdr = Label::new(Some(&format!(
+        "JOGOS NESTE DISCO ({}) — ORDENADOS POR TAMANHO",
+        drv.games.len()
+    )));
+    list_hdr.add_css_class("bp-section-title");
+    list_hdr.set_halign(Align::Start);
+    st.storage_body.append(&list_hdr);
+
+    let list_box = GtkBox::new(Orientation::Vertical, 7);
+    if drv.games.is_empty() {
+        let empty = Label::new(Some(
+            "Nenhum jogo instalado neste disco. Você pode mover jogos de outros discos para cá ou defini-lo como Disco Padrão.",
+        ));
+        empty.add_css_class("bp-hint");
+        empty.set_wrap(true);
+        empty.set_xalign(0.0);
+        list_box.append(&empty);
+    } else {
+        let can_move = all_drives.len() > 1;
+        for g in &drv.games {
+            let row = GtkBox::new(Orientation::Horizontal, 10);
+            row.add_css_class("bp-storage-row");
+
+            let left = GtkBox::new(Orientation::Vertical, 2);
+            left.set_hexpand(true);
+            let name_l = Label::new(Some(&g.name));
+            name_l.add_css_class("bp-swatch-title");
+            name_l.set_halign(Align::Start);
+            name_l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            let plat_txt = match g.platform.as_str() {
+                "native" => "LINUX NATIVO",
+                "proton" => "PROTON",
+                _ => "STEAM",
+            };
+            let sub_l = Label::new(Some(&format!("AppID {}  ·  {}", g.app_id, plat_txt)));
+            sub_l.add_css_class("bp-swatch-sub");
+            sub_l.set_halign(Align::Start);
+            left.append(&name_l);
+            left.append(&sub_l);
+
+            let sz_l = Label::new(Some(&format_bytes(g.size_on_disk)));
+            sz_l.add_css_class("bp-meta-tag-accent");
+            sz_l.set_valign(Align::Center);
+
+            row.append(&left);
+            row.append(&sz_l);
+
+            if can_move {
+                let b_mv = Button::with_label("⇄ Mover");
+                b_mv.add_css_class("bp-action-row");
+                b_mv.set_valign(Align::Center);
+                let st_m = Rc::clone(st);
+                let aid = g.app_id;
+                let gname = g.name.clone();
+                let cur_lib = PathBuf::from(&drv.path);
+                let gsize = g.size_on_disk;
+                b_mv.connect_clicked(move |_| {
+                    st_m.storage_backdrop.set_visible(false);
+                    st_m.dim_scrim.set_visible(any_overlay_visible(&st_m));
+                    open_move_drive_picker_modal(&st_m, aid, gname.clone(), cur_lib.clone(), gsize);
+                });
+                row.append(&b_mv);
+            }
+
+            let b_un = Button::with_label("✕ Desinstalar");
+            b_un.add_css_class("bp-danger-row");
+            b_un.set_valign(Align::Center);
+            let st_u = Rc::clone(st);
+            let mock_game = SteamGame {
+                app_id: g.app_id,
+                name: g.name.clone(),
+                installed: true,
+                install_dir: PathBuf::from(&g.install_dir),
+                library_root: PathBuf::from(&drv.path),
+                size_on_disk: g.size_on_disk,
+                last_played: 0,
+                playtime_minutes: 0,
+                platform: GamePlatform::Unknown,
+                art: Default::default(),
+            };
+            b_un.connect_clicked(move |_| confirm_uninstall_game(&st_u, mock_game.clone()));
+            row.append(&b_un);
+
+            list_box.append(&row);
+        }
+    }
+
+    let list_scroll = ScrolledWindow::builder()
+        .child(&list_box)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+    st.storage_body.append(&list_scroll);
+}
+
+fn render_storage_add_mount_panel(st: &Rc<AppState>, snap: &StorageSnapshot) {
+    let col = GtkBox::new(Orientation::Vertical, 12);
+
+    // 1) Mounted writable partitions not yet registered in Steam
+    let c1 = make_drawer_card("Discos / Partições Montadas Disponíveis (/mnt, /run/media)");
+    if snap.available_mounts.is_empty() {
+        let l = Label::new(Some(
+            "Todas as partições montadas com permissão de escrita já estão registradas como bibliotecas Steam.",
+        ));
+        l.add_css_class("bp-hint");
+        l.set_wrap(true);
+        l.set_xalign(0.0);
+        c1.append(&l);
+    } else {
+        for m in &snap.available_mounts {
+            let row = GtkBox::new(Orientation::Horizontal, 10);
+            row.add_css_class("bp-storage-row");
+            let left = GtkBox::new(Orientation::Vertical, 2);
+            left.set_hexpand(true);
+            let t_row = GtkBox::new(Orientation::Horizontal, 8);
+            let t = Label::new(Some(&format!(
+                "{}  ({})",
+                m.mount_point,
+                m.fstype.to_uppercase()
+            )));
+            t.add_css_class("bp-swatch-title");
+            t.set_halign(Align::Start);
+            t_row.append(&t);
+            if m.is_ntfs_or_fat {
+                let nb = Label::new(Some("NTFS/FAT"));
+                nb.add_css_class("bp-warn-badge");
+                t_row.append(&nb);
+            }
+            let s = Label::new(Some(&format!(
+                "{}  ·  {} livres / {}",
+                m.device,
+                format_bytes(m.free_bytes),
+                format_bytes(m.total_bytes)
+            )));
+            s.add_css_class("bp-swatch-sub");
+            s.set_halign(Align::Start);
+            left.append(&t_row);
+            left.append(&s);
+
+            let btn = Button::with_label("+ Criar Biblioteca Steam");
+            btn.add_css_class("bp-play-btn");
+            btn.set_valign(Align::Center);
+            let st_a = Rc::clone(st);
+            let mp = PathBuf::from(&m.mount_point);
+            btn.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let p = mp.clone();
+                let (tx, rx) = mpsc::channel();
+                thread::spawn(move || {
+                    let _ = tx.send(storage_add_library(&p));
+                });
+                let st_p = Rc::clone(&st_a);
+                glib::timeout_add_local(Duration::from_millis(70), move || match rx.try_recv() {
+                    Ok(Ok(res)) => {
+                        if res.ok {
+                            play_ui_sound("theme", st_p.cfg.borrow().sounds_enabled);
+                            show_toast(&st_p, &res.message);
+                            reload_storage_snapshot_async(&st_p, res.library_root);
+                            trigger_library_refresh(&st_p, false, false);
+                        } else {
+                            show_toast(&st_p, &res.message);
+                        }
+                        glib::ControlFlow::Break
+                    }
+                    Ok(Err(e)) => {
+                        show_toast(&st_p, &e);
+                        glib::ControlFlow::Break
+                    }
+                    Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                    Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                });
+            });
+            row.append(&left);
+            row.append(&btn);
+            c1.append(&row);
+        }
+    }
+    col.append(&c1);
+
+    // 2) Unmounted partitions mountable safely via udisksctl (never destructive formatting!)
+    let c2 = make_drawer_card("Partições Desmontadas Detectadas (Montagem Segura via udisksctl)");
+    if snap.unmounted_partitions.is_empty() {
+        let l = Label::new(Some("Nenhuma partição extra desmontada encontrada no sistema."));
+        l.add_css_class("bp-hint");
+        l.set_xalign(0.0);
+        c2.append(&l);
+    } else {
+        for p in &snap.unmounted_partitions {
+            let row = GtkBox::new(Orientation::Horizontal, 10);
+            row.add_css_class("bp-storage-row");
+            let left = GtkBox::new(Orientation::Vertical, 2);
+            left.set_hexpand(true);
+            let t = Label::new(Some(&format!(
+                "{}  ({})",
+                p.label,
+                p.fstype.to_uppercase()
+            )));
+            t.add_css_class("bp-swatch-title");
+            t.set_halign(Align::Start);
+            let s = Label::new(Some(&format!(
+                "{}  ·  {}",
+                p.device,
+                format_bytes(p.size_bytes)
+            )));
+            s.add_css_class("bp-swatch-sub");
+            s.set_halign(Align::Start);
+            left.append(&t);
+            left.append(&s);
+
+            let btn = Button::with_label("⏏ Montar Disco");
+            btn.add_css_class("bp-action-row");
+            btn.set_valign(Align::Center);
+            let st_m = Rc::clone(st);
+            let dev = p.device.clone();
+            btn.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                b.set_label("Montando...");
+                let d = dev.clone();
+                let (tx, rx) = mpsc::channel();
+                thread::spawn(move || {
+                    let _ = tx.send(storage_mount_partition(&d));
+                });
+                let st_p = Rc::clone(&st_m);
+                glib::timeout_add_local(Duration::from_millis(80), move || match rx.try_recv() {
+                    Ok(Ok(res)) => {
+                        if res.ok {
+                            play_ui_sound("theme", st_p.cfg.borrow().sounds_enabled);
+                            show_toast(&st_p, &res.message);
+                            reload_storage_snapshot_async(&st_p, None);
+                        } else {
+                            show_toast(&st_p, &res.message);
+                        }
+                        glib::ControlFlow::Break
+                    }
+                    Ok(Err(e)) => {
+                        show_toast(&st_p, &e);
+                        glib::ControlFlow::Break
+                    }
+                    Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                    Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                });
+            });
+            row.append(&left);
+            row.append(&btn);
+            c2.append(&row);
+        }
+    }
+    col.append(&c2);
+
+    let scroll = ScrolledWindow::builder()
+        .child(&col)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+    st.storage_body.append(&scroll);
+}
+
+fn open_move_drive_picker_modal(
+    st: &Rc<AppState>,
+    app_id: u32,
+    game_name: String,
+    current_lib_root: PathBuf,
+    game_size: u64,
+) {
+    if st.active_download.borrow().is_some() {
+        show_toast(
+            st,
+            "Já existe um download ou movimentação em andamento. Aguarde ou cancele no banner acima.",
+        );
+        return;
+    }
+    let drives: Vec<SteamDrive> = st
+        .snapshot
+        .borrow()
+        .drives
+        .iter()
+        .filter(|d| d.path != current_lib_root)
+        .cloned()
+        .collect();
+    if drives.is_empty() {
+        show_toast(st, "Adicione outro SSD/NVMe no Gestor de Discos [F3] para mover jogos.");
+        return;
+    }
+
+    clear_box(&st.drive_body);
+    let kicker = Label::new(Some("MOVER JOGO ENTRE DISCOS (CÓPIA VERIFICADA + ROLLBACK)"));
+    kicker.add_css_class("bp-hero-kicker");
+    kicker.set_halign(Align::Start);
+    let title = Label::new(Some(&format!(
+        "Mover '{}' ({}) para qual disco?",
+        game_name,
+        format_bytes(game_size)
+    )));
+    title.add_css_class("bp-drawer-card-title");
+    title.set_halign(Align::Start);
+    title.set_wrap(true);
+    let note = Label::new(Some(
+        "A instalação original só é removida depois que a cópia e o manifesto no novo disco estiverem 100% prontos.",
+    ));
+    note.add_css_class("bp-hint");
+    note.set_wrap(true);
+    note.set_xalign(0.0);
+
+    st.drive_body.append(&kicker);
+    st.drive_body.append(&title);
+    st.drive_body.append(&note);
+
+    let need_bytes = game_size.saturating_add(512 * 1024 * 1024);
+    for drv in drives {
+        let enough = drv.free_bytes >= need_bytes;
+        let used = drv.total_bytes.saturating_sub(drv.free_bytes);
+        let frac = if drv.total_bytes > 0 {
+            used as f64 / drv.total_bytes as f64
+        } else {
+            0.0
+        };
+        let btn = Button::new();
+        btn.add_css_class("bp-swatch-btn");
+        btn.set_sensitive(enough);
+
+        let col = GtkBox::new(Orientation::Vertical, 4);
+        let top = GtkBox::new(Orientation::Horizontal, 8);
+        let lbl = Label::new(Some(&drv.label));
+        lbl.add_css_class("bp-swatch-title");
+        lbl.set_halign(Align::Start);
+        lbl.set_hexpand(true);
+        let free_lbl = Label::new(Some(&if enough {
+            format!("{} livres", format_bytes(drv.free_bytes))
+        } else {
+            format!("Insuficiente ({} livres)", format_bytes(drv.free_bytes))
+        }));
+        free_lbl.add_css_class(if enough {
+            "bp-meta-tag-accent"
+        } else {
+            "bp-warn-badge"
+        });
+        top.append(&lbl);
+        top.append(&free_lbl);
+
+        let path_lbl = Label::new(Some(&drv.path.display().to_string()));
+        path_lbl.add_css_class("bp-swatch-sub");
+        path_lbl.set_halign(Align::Start);
+        path_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+
+        let meter = FillMeter::new(frac);
+        col.append(&top);
+        col.append(&meter.widget);
+        col.append(&path_lbl);
+        btn.set_child(Some(&col));
+
+        let st_c = Rc::clone(st);
+        let gn = game_name.clone();
+        let target_path = drv.path.clone();
+        let target_lbl = drv.label.clone();
+        btn.connect_clicked(move |_| {
+            st_c.drive_backdrop.set_visible(false);
+            st_c.dim_scrim.set_visible(any_overlay_visible(&st_c));
+            start_move_now(&st_c, app_id, gn.clone(), target_path.clone(), target_lbl.clone());
+        });
+        st.drive_body.append(&btn);
+    }
+
+    let btn_cancel = make_action_btn("Cancelar [Esc]", false);
+    let st_c = Rc::clone(st);
+    btn_cancel.connect_clicked(move |_| {
+        st_c.drive_backdrop.set_visible(false);
+        st_c.dim_scrim.set_visible(any_overlay_visible(&st_c));
+        play_ui_sound("close", st_c.cfg.borrow().sounds_enabled);
+    });
+    st.drive_body.append(&btn_cancel);
+
+    st.dim_scrim.set_visible(true);
+    st.drive_backdrop.set_visible(true);
+    play_ui_sound("open", st.cfg.borrow().sounds_enabled);
+}
+
+fn start_move_now(
+    st: &Rc<AppState>,
+    app_id: u32,
+    game_name: String,
+    dest_lib: PathBuf,
+    dest_label: String,
+) {
+    let (handle, rx) = match spawn_storage_move_stream(app_id, &dest_lib) {
+        Ok(pair) => pair,
+        Err(e) => {
+            play_ui_sound("error", st.cfg.borrow().sounds_enabled);
+            show_toast(st, &e);
+            return;
+        }
+    };
+
+    *st.active_download.borrow_mut() = Some(ActiveDownload {
+        app_id,
+        game_name: game_name.clone(),
+        percent: 0.0,
+        is_move: true,
+        handle,
+    });
+    st.dl_title_lbl
+        .set_text(&format!("⇄ Movendo: {game_name} → {dest_label}"));
+    st.dl_meta_lbl.set_text("0.0%");
+    st.dl_status_lbl
+        .set_text("Calculando tamanho e validando espaço no destino...");
+    st.dl_meter.set_fraction(0.0);
+    st.dl_banner.set_visible(true);
+    play_ui_sound("open", st.cfg.borrow().sounds_enabled);
+
+    let st_poll = Rc::clone(st);
+    glib::timeout_add_local(Duration::from_millis(120), move || {
+        let still_ours = st_poll
+            .active_download
+            .borrow()
+            .as_ref()
+            .map(|d| d.app_id == app_id && d.is_move)
+            .unwrap_or(false);
+        if !still_ours {
+            return glib::ControlFlow::Break;
+        }
+        loop {
+            match rx.try_recv() {
+                Ok(MoveEvent::Progress {
+                    game_name: gn,
+                    dest_label: dl,
+                    bytes_done,
+                    bytes_total,
+                    speed_bps,
+                    percent,
+                    status,
+                    ..
+                }) => {
+                    if let Some(act) = st_poll.active_download.borrow_mut().as_mut() {
+                        act.percent = percent;
+                    }
+                    let shown = if gn.is_empty() { &game_name } else { &gn };
+                    let dst_s = if dl.is_empty() { &dest_label } else { &dl };
+                    st_poll
+                        .dl_title_lbl
+                        .set_text(&format!("⇄ Movendo: {shown} → {dst_s}"));
+                    let meta = if bytes_total > 0 {
+                        format!(
+                            "{:.1}%  ·  {}  ·  {} / {}",
+                            percent,
+                            format_speed(speed_bps),
+                            format_bytes(bytes_done),
+                            format_bytes(bytes_total)
+                        )
+                    } else {
+                        format!("{:.1}%", percent)
+                    };
+                    st_poll.dl_meta_lbl.set_text(&meta);
+                    st_poll.dl_status_lbl.set_text(&status);
+                    st_poll.dl_meter.set_fraction(percent / 100.0);
+                }
+                Ok(MoveEvent::Finished {
+                    game_name: gn,
+                    to,
+                    bytes,
+                    ..
+                }) => {
+                    st_poll.active_download.borrow_mut().take();
+                    st_poll.dl_banner.set_visible(false);
+                    play_ui_sound("theme", st_poll.cfg.borrow().sounds_enabled);
+                    let label = if gn.is_empty() { game_name.clone() } else { gn };
+                    show_toast(
+                        &st_poll,
+                        &format!(
+                            "✓ '{}' ({}) movido para {}!",
+                            label,
+                            format_bytes(bytes),
+                            to.display()
+                        ),
+                    );
+                    trigger_library_refresh(&st_poll, false, false);
+                    if st_poll.storage_backdrop.is_visible() {
+                        reload_storage_snapshot_async(
+                            &st_poll,
+                            Some(to.to_string_lossy().to_string()),
+                        );
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                Ok(MoveEvent::Error { message, .. }) => {
+                    st_poll.active_download.borrow_mut().take();
+                    st_poll.dl_banner.set_visible(false);
+                    play_ui_sound("error", st_poll.cfg.borrow().sounds_enabled);
+                    show_toast(&st_poll, &format!("⚠ Movimentação interrompida: {message}"));
+                    return glib::ControlFlow::Break;
+                }
+                Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    st_poll.active_download.borrow_mut().take();
+                    st_poll.dl_banner.set_visible(false);
+                    return glib::ControlFlow::Break;
+                }
+            }
+        }
+    });
+}
+
+fn confirm_uninstall_game(st: &Rc<AppState>, game: SteamGame) {
+    let modal = Window::builder()
+        .transient_for(&st.window)
+        .modal(true)
+        .title("Desinstalar jogo")
+        .default_width(430)
+        .resizable(false)
+        .build();
+    modal.add_css_class("bp-window");
+
+    let bx = GtkBox::new(Orientation::Vertical, 12);
+    bx.add_css_class("bp-modal");
+    let t = Label::new(Some(&format!("Desinstalar '{}'?", game.name)));
+    t.add_css_class("bp-drawer-card-title");
+    t.set_halign(Align::Start);
+    t.set_wrap(true);
+    let h = Label::new(Some(&format!(
+        "Libera {} em {}. O jogo continua na sua aba Nuvem para reinstalar quando quiser.",
+        format_bytes(game.size_on_disk),
+        game.library_root.display()
+    )));
+    h.add_css_class("bp-hint");
+    h.set_wrap(true);
+    h.set_xalign(0.0);
+
+    let row = GtkBox::new(Orientation::Horizontal, 8);
+    row.set_halign(Align::End);
+    let b_no = make_action_btn("Cancelar", false);
+    let b_yes = make_action_btn("Desinstalar Agora", true);
+    row.append(&b_no);
+    row.append(&b_yes);
+
+    bx.append(&t);
+    bx.append(&h);
+    bx.append(&row);
+    modal.set_child(Some(&bx));
+
+    let m1 = modal.clone();
+    b_no.connect_clicked(move |_| m1.close());
+    let m2 = modal.clone();
+    let st_c = Rc::clone(st);
+    let aid = game.app_id;
+    let gname = game.name.clone();
+    b_yes.connect_clicked(move |_| {
+        m2.close();
+        show_toast(&st_c, &format!("Desinstalando '{gname}'..."));
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(uninstall_steam_game_headless(aid));
+        });
+        let st_p = Rc::clone(&st_c);
+        let gn = gname.clone();
+        glib::timeout_add_local(Duration::from_millis(80), move || match rx.try_recv() {
+            Ok(Ok(res)) => {
+                if res.ok {
+                    play_ui_sound("theme", st_p.cfg.borrow().sounds_enabled);
+                    show_toast(
+                        &st_p,
+                        &format!(
+                            "✓ '{}' desinstalado ({} liberados).",
+                            if res.name.is_empty() { gn.clone() } else { res.name },
+                            format_bytes(res.freed_bytes)
+                        ),
+                    );
+                    trigger_library_refresh(&st_p, false, false);
+                    if st_p.storage_backdrop.is_visible() {
+                        reload_storage_snapshot_async(&st_p, None);
+                    }
+                } else {
+                    play_ui_sound("error", st_p.cfg.borrow().sounds_enabled);
+                    show_toast(
+                        &st_p,
+                        res.message
+                            .as_deref()
+                            .unwrap_or("Falha ao desinstalar o jogo."),
+                    );
+                }
+                glib::ControlFlow::Break
+            }
+            Ok(Err(e)) => {
+                play_ui_sound("error", st_p.cfg.borrow().sounds_enabled);
+                show_toast(&st_p, &e);
+                glib::ControlFlow::Break
+            }
+            Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+        });
+    });
+    modal.present();
+}
+
+fn trigger_library_refresh(st: &Rc<AppState>, online: bool, verbose_toast: bool) {
+    if st.online_sync_running.get() {
+        return;
+    }
+    st.online_sync_running.set(true);
+    st.qa_sync_btn.set_sensitive(false);
+    if verbose_toast {
+        show_toast(
+            st,
+            if online {
+                "Sincronizando biblioteca Steam online (jogos + compartilhados)..."
+            } else {
+                "Reescaneando biblioteca Steam..."
+            },
+        );
+    }
+    let prev_selected_id = selected_game(st).map(|g| g.app_id);
+    let (tx, rx) = mpsc::channel::<SteamSnapshot>();
+    thread::spawn(move || {
+        let _ = tx.send(scan_steam_library_with_backend(online));
+    });
+    let st_poll = Rc::clone(st);
+    glib::timeout_add_local(Duration::from_millis(80), move || match rx.try_recv() {
+        Ok(snap) => {
+            st_poll.online_sync_running.set(false);
+            let note = snap.sync_note.clone();
+            let inst = snap.games.iter().filter(|g| g.installed).count();
+            let total = snap.games.len();
+            *st_poll.snapshot.borrow_mut() = snap;
+            rebuild_library_view(&st_poll);
+            if let Some(pid) = prev_selected_id {
+                let maybe_pos = st_poll
+                    .filtered_ids
+                    .borrow()
+                    .iter()
+                    .position(|id| *id == pid);
+                if let Some(pos) = maybe_pos {
+                    *st_poll.selected_idx.borrow_mut() = pos;
+                    update_selected_tile_and_hero(&st_poll);
+                }
+            }
+            refresh_drives_ui(&st_poll);
+            refresh_account_ui(&st_poll);
+            if let Some(n) = note {
+                if verbose_toast {
+                    show_toast(&st_poll, &n);
+                }
+            } else if verbose_toast {
+                show_toast(
+                    &st_poll,
+                    &format!("Biblioteca atualizada: {inst} instalados · {total} no total."),
+                );
+            }
+            glib::ControlFlow::Break
+        }
+        Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            st_poll.online_sync_running.set(false);
+            refresh_account_ui(&st_poll);
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+/// Lazily caches missing Steam CDN Cover & Hero artwork for visible cloud games
+/// and swaps poster images in-place without rebuilding or jumping focus.
+fn trigger_missing_art_fetch(st: &Rc<AppState>, visible_games: &[SteamGame]) {
+    if !st.snapshot.borrow().has_soberano_steam {
+        return;
+    }
+    let mut missing = Vec::new();
+    {
+        let mut inflight = st.art_fetch_in_flight.borrow_mut();
+        for g in visible_games {
+            if (g.art.cover.is_none() || g.art.hero.is_none()) && inflight.insert(g.app_id) {
+                missing.push(g.app_id);
+                if missing.len() >= 36 {
+                    break;
+                }
+            }
+        }
+    }
+    let Some(rx) = spawn_fetch_art_stream(missing) else {
+        return;
+    };
+    let st_poll = Rc::clone(st);
+    glib::timeout_add_local(Duration::from_millis(140), move || {
+        let mut got_any = false;
+        let mut selected_touched = false;
+        let cur_sel_id = selected_game(&st_poll).map(|g| g.app_id);
+        loop {
+            match rx.try_recv() {
+                Ok(upd) => {
+                    got_any = true;
+                    {
+                        let mut snap = st_poll.snapshot.borrow_mut();
+                        if let Some(g) = snap.games.iter_mut().find(|x| x.app_id == upd.app_id) {
+                            if g.art.cover.is_none() && upd.cover.is_some() {
+                                g.art.cover = upd.cover.clone();
+                            }
+                            if g.art.hero.is_none() && upd.hero.is_some() {
+                                g.art.hero = upd.hero.clone();
+                            }
+                        }
+                    }
+                    let tile_entry = st_poll.tile_overlays.borrow().get(&upd.app_id).cloned();
+                    if let Some((ov, w, h, landscape)) = tile_entry {
+                        let chosen = if landscape {
+                            upd.hero.as_ref().or(upd.cover.as_ref())
+                        } else {
+                            upd.cover.as_ref().or(upd.hero.as_ref())
+                        };
+                        if let Some(path) = chosen {
+                            if let Some(tex) = load_scaled_texture(&st_poll, path, w * 2, h * 2) {
+                                let pic = Picture::for_paintable(&tex);
+                                pic.set_content_fit(ContentFit::Cover);
+                                pic.set_can_shrink(true);
+                                pic.set_size_request(w, h);
+                                ov.set_child(Some(&pic));
+                            }
+                        }
+                    }
+                    if cur_sel_id == Some(upd.app_id) {
+                        selected_touched = true;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if got_any && selected_touched {
+                        update_selected_tile_and_hero(&st_poll);
+                    }
+                    return glib::ControlFlow::Continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if got_any && selected_touched {
+                        update_selected_tile_and_hero(&st_poll);
+                    }
+                    return glib::ControlFlow::Break;
+                }
+            }
+        }
+    });
 }
 
 fn confirm_power_action(st: &Rc<AppState>, label: &str, action: &'static str) {
@@ -2738,7 +5064,12 @@ fn apply_telemetry(st: &Rc<AppState>, snap: &TelemetrySnapshot) {
 
 fn refresh_drives_ui(st: &Rc<AppState>) {
     clear_box(&st.qa_drives_box);
+    let default_drv = st.cfg.borrow().default_install_drive.clone();
     for d in &st.snapshot.borrow().drives {
+        let is_default = default_drv
+            .as_deref()
+            .map(|p| p == d.path.to_string_lossy())
+            .unwrap_or(false);
         let used = d.total_bytes.saturating_sub(d.free_bytes);
         let frac = if d.total_bytes > 0 {
             used as f64 / d.total_bytes as f64
@@ -2752,7 +5083,12 @@ fn refresh_drives_ui(st: &Rc<AppState>) {
             d.game_count
         )));
         val.add_css_class("bp-hint");
-        st.qa_drives_box.append(&meter_row(&d.label, &val, &meter));
+        let lbl = if is_default {
+            format!("★ {}", d.label)
+        } else {
+            d.label.clone()
+        };
+        st.qa_drives_box.append(&meter_row(&lbl, &val, &meter));
     }
 }
 

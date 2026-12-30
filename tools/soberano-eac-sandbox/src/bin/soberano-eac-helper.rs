@@ -408,12 +408,17 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
     let hud_keys_cmd =
         resolve_and_install_hud_bin(&cfg, &mut installed_helper_bins, &mut installed_bin_hashes)?;
 
-    // 7. Generate isolated session scripts & Hyprland config
+    // 7. Generate isolated session scripts, audio rules & Hyprland config
     for sub in [
         ".config/hypr",
+        ".config/pipewire/pipewire.conf.d",
+        ".config/wireplumber/wireplumber.conf.d",
+        ".config/systemd/user",
+        ".config/soberano/audio",
         ".local/share",
+        ".local/state/wireplumber",
+        ".local/state/soberano/audio",
         ".cache",
-        ".local/state",
         "Games",
         "Downloads",
     ] {
@@ -424,6 +429,78 @@ fn cmd_apply(args: &[String]) -> Result<(), String> {
         set_mode(&p, 0o700)?;
     }
 
+    let (pref_sink, pref_source) = read_admin_wireplumber_defaults(&cfg.admin_user);
+
+    write_owned_file(
+        &sandbox_home.join(".config/pipewire/pipewire.conf.d/10-soberano-low-latency.conf"),
+        &generate_pipewire_low_latency_conf(),
+        0o600,
+        sb_uid,
+        sb_gid,
+    )?;
+    write_owned_file(
+        &sandbox_home.join(".config/wireplumber/wireplumber.conf.d/50-soberano-sandbox-audio.conf"),
+        &generate_wireplumber_audio_conf(pref_sink.as_deref(), pref_source.as_deref()),
+        0o600,
+        sb_uid,
+        sb_gid,
+    )?;
+    if let Some(ref daemon_cmd) = audio_daemon_cmd {
+        write_owned_file(
+            &sandbox_home.join(".config/systemd/user/soberano-audiod.service"),
+            &generate_audiod_systemd_unit(daemon_cmd),
+            0o644,
+            sb_uid,
+            sb_gid,
+        )?;
+        write_owned_file(
+            &sandbox_home.join(".config/soberano/audio/config.toml"),
+            &generate_audiod_config_toml(),
+            0o600,
+            sb_uid,
+            sb_gid,
+        )?;
+        write_owned_file(
+            &sandbox_home.join(".local/state/soberano/audio/state.json"),
+            &generate_audiod_state_json(pref_sink.as_deref()),
+            0o600,
+            sb_uid,
+            sb_gid,
+        )?;
+    }
+    if pref_sink.is_some() || pref_source.is_some() {
+        // Clear stale WirePlumber cached routes/stream pins on re-apply so a previously
+        // misrouted output or 40% volume never shadows the inherited desktop audio setup.
+        let _ = fs::remove_file(sandbox_home.join(".local/state/wireplumber/stream-properties"));
+        let _ = fs::remove_file(sandbox_home.join(".local/state/wireplumber/default-routes"));
+        let mut dn = String::from("[default-nodes]\n");
+        if let Some(ref s) = pref_sink {
+            dn.push_str(&format!("default.configured.audio.sink={s}\n"));
+        }
+        if let Some(ref s) = pref_source {
+            dn.push_str(&format!("default.configured.audio.source={s}\n"));
+        }
+        write_owned_file(
+            &sandbox_home.join(".local/state/wireplumber/default-nodes"),
+            &dn,
+            0o600,
+            sb_uid,
+            sb_gid,
+        )?;
+    }
+
+    write_owned_file(
+        &sandbox_home.join("init-audio.sh"),
+        &generate_init_audio_sh(
+            &cfg,
+            audio_daemon_cmd.as_deref(),
+            pref_sink.as_deref(),
+            pref_source.as_deref(),
+        ),
+        0o700,
+        sb_uid,
+        sb_gid,
+    )?;
     write_owned_file(
         &sandbox_home.join("launch-epic.sh"),
         &generate_launch_epic_sh(&cfg),
@@ -1201,6 +1278,32 @@ fn resolve_and_install_hud_bin(
         return Ok(Some("/usr/local/bin/soberano-eac-sandbox --hud-keys".into()));
     }
     Ok(None)
+}
+
+fn read_admin_wireplumber_defaults(admin_user: &str) -> (Option<String>, Option<String>) {
+    let path = PathBuf::from(format!(
+        "/home/{admin_user}/.local/state/wireplumber/default-nodes"
+    ));
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return (None, None);
+    };
+    let mut sink = None;
+    let mut source = None;
+    for line in raw.lines() {
+        let line = line.trim();
+        if let Some(val) = line.strip_prefix("default.configured.audio.sink=") {
+            let v = val.trim();
+            if !v.is_empty() && !v.starts_with("soberano.") {
+                sink = Some(v.to_string());
+            }
+        } else if let Some(val) = line.strip_prefix("default.configured.audio.source=") {
+            let v = val.trim();
+            if !v.is_empty() && !v.starts_with("soberano.") {
+                source = Some(v.to_string());
+            }
+        }
+    }
+    (sink, source)
 }
 
 fn verify_hyprland_config(cfg_path: &Path) {

@@ -146,7 +146,7 @@ impl<'a> Lexer<'a> {
     fn skip_ws_and_comments(&mut self) {
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
-            if b.is_ascii_whitespace() {
+            if b.is_ascii_whitespace() || b == 0 {
                 self.pos += 1;
             } else if b == b'/' && self.pos + 1 < self.bytes.len() && self.bytes[self.pos + 1] == b'/' {
                 self.pos += 2;
@@ -333,6 +333,17 @@ mod tests {
         assert_eq!(
             app.get_obj("InstallScripts").and_then(|o| o.get_str("431961")),
             Some(r"distribution\bin\installscript.vdf")
+        );
+    }
+
+    #[test]
+    fn tolerates_nul_terminated_valve_pics_buffers() {
+        let raw = "\"appinfo\"\n{\n\t\"appid\"\t\"105600\"\n\t\"common\"\n\t{\n\t\t\"name\"\t\"Terraria\"\n\t}\n}\n\0\0";
+        let doc = parse(raw).expect("parse nul-terminated PICS VDF");
+        let app = doc.get_obj("appinfo").expect("appinfo");
+        assert_eq!(
+            app.get_obj("common").and_then(|c| c.get_str("name")),
+            Some("Terraria")
         );
     }
 }

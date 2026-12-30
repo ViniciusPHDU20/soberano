@@ -1041,7 +1041,7 @@ fn populate_from_probe(ui: &UiRefs) {
 
     // Tab 3: Hardware details
     let env_preview = match probe.gpu_vendor {
-        GpuVendor::Nvidia => "LIBVA_DRIVER_NAME=nvidia, __GLX_VENDOR_LIBRARY_NAME=nvidia, NVD_BACKEND=direct",
+        GpuVendor::Nvidia => "NVIDIA DX12 anti-hang (no_upload_hvv, sem VK_NV_low_latency2, cache 4 GiB) · Dica: use DirectX 12 no Fortnite (evite Modo Desempenho/DX11 no Linux)",
         GpuVendor::Amd => "LIBVA_DRIVER_NAME=radeonsi, AMD_VULKAN_ICD=RADV",
         GpuVendor::Intel => "LIBVA_DRIVER_NAME=iHD",
         GpuVendor::Unknown => "Mesa padrão",
@@ -1067,7 +1067,7 @@ fn populate_from_probe(ui: &UiRefs) {
     *ui.monitor_list.borrow_mut() = probe.monitors.clone();
 
     ui.cb_gamemode.set_label(Some(if probe.companions.has_gamemode {
-        "GameMode (gamemoderun detectado)"
+        "GameMode (opcional — desativado por padrão na sandbox sem sudo)"
     } else {
         "GameMode (não instalado no sistema)"
     }));
@@ -1742,8 +1742,8 @@ fn build_hud_keys_ui(app: &Application) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Atalhos — Sessão Isolada EAC")
-        .default_width(780)
-        .default_height(470)
+        .default_width(840)
+        .default_height(500)
         .resizable(false)
         .build();
     window.add_css_class("eac-window");
@@ -1760,7 +1760,7 @@ fn build_hud_keys_ui(app: &Application) {
     title.add_css_class("eac-title");
     title.set_halign(Align::Start);
     let sub = Label::new(Some(
-        "Ao fechar a Epic Games e o jogo, a sessão retorna sozinha para a tela de login (~3s).",
+        "Ao fechar a Epic Games e o jogo, a sessão volta sozinha pro login (~3s) · Em GPU NVIDIA prefira DirectX 12.",
     ));
     sub.add_css_class("eac-subtitle");
     sub.set_halign(Align::Start);
@@ -1803,13 +1803,15 @@ fn build_hud_keys_ui(app: &Application) {
         ("Super + E", "Reabrir Epic Games Launcher"),
         ("Super + D", "Abrir Discord isolado"),
         ("Super + O", "Abrir Gestor de Áudio Soberano"),
+        ("Super + Shift + O", "Reaplicar áudio do monitor / saída padrão"),
+        ("Super + = / - / M", "Volume +5% / -5% / Mute (Shift+M mic)"),
         ("Super + Enter", "Abrir terminal isolado"),
-        ("Super + K / H / F1", "Abrir ou fechar este painel"),
     ];
     let right_keys = [
         ("Super + 1..4", "Workspaces (1=Jogo, 2=Discord, 3=Áudio, 4=Term)"),
         ("Super + Space / F", "Alternar janela flutuante / Tela cheia"),
         ("Super + Q", "Fechar janela ativa"),
+        ("Super + K / H / F1", "Abrir ou fechar este painel"),
         ("Super + Shift + Q", "Sair da sessão agora (volta pro login)"),
         ("Super + Ctrl + R", "Reiniciar PC (volta pro Linux normal)"),
     ];
@@ -1844,6 +1846,8 @@ fn build_hud_keys_ui(app: &Application) {
 
     let btn_audio = Button::with_label("Abrir Áudio");
     btn_audio.add_css_class("eac-secondary");
+    let btn_fix_audio = Button::with_label("Áudio Monitor");
+    btn_fix_audio.add_css_class("eac-secondary");
     let btn_epic = Button::with_label("Reabrir Epic");
     btn_epic.add_css_class("eac-secondary");
     let btn_discord = Button::with_label("Abrir Discord");
@@ -1865,6 +1869,18 @@ fn build_hud_keys_ui(app: &Application) {
                 w.close();
             } else {
                 st.set_text("Nenhum gestor de áudio encontrado (/usr/local/bin/soberano-audiod-rs ou pavucontrol).");
+            }
+        });
+    }
+    {
+        let st = status_lbl.clone();
+        let h = home.clone();
+        btn_fix_audio.connect_clicked(move |_| {
+            let script = PathBuf::from(&h).join("init-audio.sh");
+            if script.is_file() && Command::new(&script).arg("--reset").spawn().is_ok() {
+                st.set_text("Áudio do monitor / saída padrão reaplicado.");
+            } else {
+                st.set_text("Script init-audio.sh disponível apenas dentro da conta isolada.");
             }
         });
     }
@@ -1917,6 +1933,7 @@ fn build_hud_keys_ui(app: &Application) {
     }
 
     act_row.append(&btn_audio);
+    act_row.append(&btn_fix_audio);
     act_row.append(&btn_epic);
     act_row.append(&btn_discord);
     act_row.append(&btn_exit);

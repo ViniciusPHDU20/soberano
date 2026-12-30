@@ -1,8 +1,10 @@
 mod cm;
 mod depot;
+mod headless;
 mod library;
 mod proto;
 mod runner;
+mod storage;
 mod store_api;
 mod style;
 mod ui;
@@ -27,6 +29,20 @@ fn print_help() {
            soberano-steam-rs --scan                 Exibe diagnóstico das bibliotecas, Protons, Runtimes e ABI\n\
            soberano-steam-rs --launch <appid>       Inicia um jogo instalado usando a estratégia híbrida\n\
            soberano-steam-rs --verify <appid>       Verifica integridade SHA-1 local dos arquivos do jogo\n\
+           soberano-steam-rs --verify-json <appid>  Verifica SHA-1 em modo headless JSON (para Big Picture)\n\
+           soberano-steam-rs --auth-status-json     Exibe status da sessão Steam salva em JSON\n\
+           soberano-steam-rs --auth-qr-json         Fluxo headless NDJSON de login por QR Code Steam Guard\n\
+           soberano-steam-rs --auth-logout-json     Encerra a sessão Steam salva em JSON\n\
+           soberano-steam-rs --library-json [--online] Lista drives + jogos instalados e da conta em JSON\n\
+           soberano-steam-rs --install <id> [--drive <dir>] --progress-json Baixa/instala via CDN em NDJSON\n\
+           soberano-steam-rs --uninstall <id> --json Desinstala jogo confinado à biblioteca Steam em JSON\n\
+           soberano-steam-rs --fetch-art-json <ids..> Pré-baixa capas/heroes CDN da Steam em NDJSON\n\
+           soberano-steam-rs --storage-json         Diagnóstico completo de discos, jogos, cache e partições em JSON\n\
+           soberano-steam-rs --storage-add-library <dir> Cria e registra biblioteca Steam em libraryfolders.vdf\n\
+           soberano-steam-rs --storage-remove-library <dir> Remove biblioteca vazia de libraryfolders.vdf\n\
+           soberano-steam-rs --storage-mount <dev>  Monta partição desmontada via udisksctl em JSON\n\
+           soberano-steam-rs --storage-clean-cache <dir> Limpa downloading/temp/shadercache de uma biblioteca\n\
+           soberano-steam-rs --storage-move <id> --to <dir> --progress-json Move jogo entre discos com rollback\n\
            soberano-steam-rs --watch-bridge <id>    Monitor headless (/proc, 0 GTK) para auto-shutdown da Steam\n\
            soberano-steam-rs -h, --help             Exibe esta ajuda\n\
            soberano-steam-rs -V, --version          Exibe a versão",
@@ -218,6 +234,130 @@ fn main() {
                     });
                 cmd_verify(id);
                 return;
+            }
+            "--verify-json" => {
+                let id = args
+                    .get(idx + 1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or_else(|| {
+                        eprintln!("Uso: soberano-steam-rs --verify-json <appid>");
+                        process::exit(2);
+                    });
+                process::exit(headless::cmd_verify_json(id));
+            }
+            "--auth-status-json" => {
+                process::exit(headless::cmd_auth_status_json());
+            }
+            "--auth-logout-json" => {
+                process::exit(headless::cmd_auth_logout_json());
+            }
+            "--auth-qr-json" => {
+                process::exit(headless::cmd_auth_qr_json());
+            }
+            "--library-json" => {
+                let online = args.iter().skip(idx + 1).any(|a| a == "--online");
+                process::exit(headless::cmd_library_json(online));
+            }
+            "--install" => {
+                let id = args
+                    .get(idx + 1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or_else(|| {
+                        eprintln!("Uso: soberano-steam-rs --install <appid> [--drive <path>] [--progress-json]");
+                        process::exit(2);
+                    });
+                let mut drive: Option<std::path::PathBuf> = None;
+                let mut cancel_on_stdin = false;
+                let mut j = idx + 2;
+                while j < args.len() {
+                    if args[j] == "--drive" {
+                        drive = args.get(j + 1).map(std::path::PathBuf::from);
+                        j += 2;
+                    } else if args[j] == "--cancel-on-stdin" {
+                        cancel_on_stdin = true;
+                        j += 1;
+                    } else {
+                        j += 1;
+                    }
+                }
+                process::exit(headless::cmd_install_json(id, drive, cancel_on_stdin));
+            }
+            "--uninstall" => {
+                let id = args
+                    .get(idx + 1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or_else(|| {
+                        eprintln!("Uso: soberano-steam-rs --uninstall <appid> [--json]");
+                        process::exit(2);
+                    });
+                process::exit(headless::cmd_uninstall_json(id));
+            }
+            "--fetch-art-json" => {
+                let ids: Vec<u32> = args
+                    .iter()
+                    .skip(idx + 1)
+                    .filter_map(|s| s.parse::<u32>().ok())
+                    .collect();
+                process::exit(headless::cmd_fetch_art_json(&ids));
+            }
+            "--storage-json" => {
+                process::exit(storage::cmd_storage_json());
+            }
+            "--storage-add-library" => {
+                let Some(p) = args.get(idx + 1) else {
+                    eprintln!("Uso: soberano-steam-rs --storage-add-library <dir> [--json]");
+                    process::exit(2);
+                };
+                process::exit(storage::cmd_storage_add_library(std::path::Path::new(p)));
+            }
+            "--storage-remove-library" => {
+                let Some(p) = args.get(idx + 1) else {
+                    eprintln!("Uso: soberano-steam-rs --storage-remove-library <dir> [--json]");
+                    process::exit(2);
+                };
+                process::exit(storage::cmd_storage_remove_library(std::path::Path::new(p)));
+            }
+            "--storage-mount" => {
+                let Some(dev) = args.get(idx + 1) else {
+                    eprintln!("Uso: soberano-steam-rs --storage-mount </dev/part> [--json]");
+                    process::exit(2);
+                };
+                process::exit(storage::cmd_storage_mount(dev));
+            }
+            "--storage-clean-cache" => {
+                let Some(p) = args.get(idx + 1) else {
+                    eprintln!("Uso: soberano-steam-rs --storage-clean-cache <library_dir> [--json]");
+                    process::exit(2);
+                };
+                process::exit(storage::cmd_storage_clean_cache(std::path::Path::new(p)));
+            }
+            "--storage-move" => {
+                let id = args
+                    .get(idx + 1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or_else(|| {
+                        eprintln!("Uso: soberano-steam-rs --storage-move <appid> --to <library_dir> [--progress-json]");
+                        process::exit(2);
+                    });
+                let mut dest: Option<std::path::PathBuf> = None;
+                let mut cancel_on_stdin = false;
+                let mut j = idx + 2;
+                while j < args.len() {
+                    if args[j] == "--to" {
+                        dest = args.get(j + 1).map(std::path::PathBuf::from);
+                        j += 2;
+                    } else if args[j] == "--cancel-on-stdin" {
+                        cancel_on_stdin = true;
+                        j += 1;
+                    } else {
+                        j += 1;
+                    }
+                }
+                let Some(dst) = dest else {
+                    eprintln!("Uso: soberano-steam-rs --storage-move <appid> --to <library_dir> [--progress-json]");
+                    process::exit(2);
+                };
+                process::exit(storage::cmd_storage_move_json(id, &dst, cancel_on_stdin));
             }
             "--launch" => {
                 let id = args

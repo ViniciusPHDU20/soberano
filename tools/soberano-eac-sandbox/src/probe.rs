@@ -149,7 +149,9 @@ pub fn default_config_from_probe(probe: &HostProbe) -> SandboxConfig {
         enable_vrr: false,
         kb_layout: probe.kb_layout.clone(),
         hyprland_dialect: HyprlandDialect::Auto,
-        enable_gamemode: probe.companions.has_gamemode,
+        // Opt-in only: sandbox user has zero sudo/wheel privileges, so gamemoded's
+        // privileged cpugovctl/procsysctl pkexec hooks fail on every Wine helper.
+        enable_gamemode: false,
         enable_mangohud: false,
         enable_audio_manager: probe.companions.soberano_audio_dir.is_some()
             || probe.companions.system_audio_app.is_some(),

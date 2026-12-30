@@ -269,6 +269,7 @@ pub async fn fetch_cm_servers(http: &reqwest::Client) -> Vec<String> {
 pub struct CmClient {
     tx: mpsc::UnboundedSender<Vec<u8>>,
     pending_jobs: Arc<Mutex<HashMap<u64, oneshot::Sender<Packet>>>>,
+    pending_emsgs: Arc<Mutex<HashMap<u32, oneshot::Sender<Packet>>>>,
     next_job: Arc<AtomicU64>,
     steam_id: Arc<AtomicU64>,
     session_id: Arc<AtomicI32>,
@@ -307,6 +308,7 @@ impl CmClient {
         let client = Arc::new(Self {
             tx,
             pending_jobs: Arc::new(Mutex::new(HashMap::new())),
+            pending_emsgs: Arc::new(Mutex::new(HashMap::new())),
             next_job: Arc::new(AtomicU64::new(1)),
             steam_id: Arc::new(AtomicU64::new(0)),
             session_id: Arc::new(AtomicI32::new(0)),
@@ -393,16 +395,44 @@ impl CmClient {
         let _ = self.tx.send(wire);
     }
 
-    async fn call_job(&self, msg_id: u32, body: &impl Message, target_name: Option<&str>) -> Result<Packet, String> {
+    async fn call_job(
+        &self,
+        msg_id: u32,
+        body: &impl Message,
+        target_name: Option<&str>,
+    ) -> Result<Packet, String> {
+        self.call_job_expecting(msg_id, None, body, target_name)
+            .await
+    }
+
+    /// Sends a Steam CM protobuf request and awaits the response matched either
+    /// by `jobid_target` (Service Methods) OR by `expected_resp_emsg` (legacy
+    /// Client* RPCs like `ClientLogOnResponse`, which Valve returns with
+    /// `jobid_target = u64::MAX / NO_JOB`).
+    async fn call_job_expecting(
+        &self,
+        msg_id: u32,
+        expected_resp_emsg: Option<u32>,
+        body: &impl Message,
+        target_name: Option<&str>,
+    ) -> Result<Packet, String> {
         let job = self.next_job.fetch_add(1, Ordering::Relaxed);
         let (otx, orx) = oneshot::channel();
-        self.pending_jobs.lock().await.insert(job, otx);
+        if let Some(resp_emsg) = expected_resp_emsg {
+            self.pending_emsgs.lock().await.insert(resp_emsg, otx);
+        } else {
+            self.pending_jobs.lock().await.insert(job, otx);
+        }
         self.send_raw(msg_id, body, Some(job), target_name.map(str::to_string));
         match tokio::time::timeout(Duration::from_secs(15), orx).await {
             Ok(Ok(pkt)) => Ok(pkt),
             Ok(Err(_)) => Err("Conexão CM encerrada durante RPC".to_string()),
             Err(_) => {
-                self.pending_jobs.lock().await.remove(&job);
+                if let Some(resp_emsg) = expected_resp_emsg {
+                    self.pending_emsgs.lock().await.remove(&resp_emsg);
+                } else {
+                    self.pending_jobs.lock().await.remove(&job);
+                }
                 Err(format!(
                     "Timeout aguardando resposta Steam ({})",
                     target_name.unwrap_or("job")
@@ -458,11 +488,19 @@ impl CmClient {
                 self.steam_id.store(st, Ordering::Relaxed);
             }
         }
-        if let Some(target_job) = pkt.header.jobid_target {
+        if let Some(target_job) = pkt
+            .header
+            .jobid_target
+            .filter(|&j| j != 0 && j != u64::MAX)
+        {
             if let Some(tx) = self.pending_jobs.lock().await.remove(&target_job) {
                 let _ = tx.send(pkt);
                 return;
             }
+        }
+        if let Some(tx) = self.pending_emsgs.lock().await.remove(&pkt.emsg) {
+            let _ = tx.send(pkt);
+            return;
         }
 
         match pkt.emsg {
@@ -784,7 +822,14 @@ impl CmClient {
             access_token: Some(sess.refresh_token.clone()),
             machine_id: None,
         };
-        let pkt = self.call_job(emsg::CLIENT_LOGON, &req, None).await?;
+        let pkt = self
+            .call_job_expecting(
+                emsg::CLIENT_LOGON,
+                Some(emsg::CLIENT_LOGON_RESPONSE),
+                &req,
+                Some("ClientLogon"),
+            )
+            .await?;
         let resp: CMsgClientLogonResponse = pkt.body()?;
         let er = resp.eresult.unwrap_or(eresult::FAIL);
         if er != eresult::OK {
@@ -1067,13 +1112,14 @@ impl CmClient {
 
     pub async fn fetch_depot_key(&self, app_id: u32, depot_id: u32) -> Result<Vec<u8>, String> {
         let pkt = self
-            .call_job(
+            .call_job_expecting(
                 emsg::CLIENT_GET_DEPOT_DECRYPTION_KEY,
+                Some(emsg::CLIENT_GET_DEPOT_DECRYPTION_KEY_RESPONSE),
                 &CMsgClientGetDepotDecryptionKey {
                     depot_id: Some(depot_id),
                     app_id: Some(app_id),
                 },
-                None,
+                Some("ClientGetDepotDecryptionKey"),
             )
             .await?;
         let resp: CMsgClientGetDepotDecryptionKeyResponse = pkt.body()?;
@@ -1111,13 +1157,14 @@ impl CmClient {
     /// Queries Valve PICS for app depots, public branch buildid, installdir, and executables.
     pub async fn fetch_pics_app_meta(&self, app_id: u32) -> Result<PicsAppMeta, String> {
         let tok_pkt = self
-            .call_job(
+            .call_job_expecting(
                 emsg::CLIENT_PICS_ACCESS_TOKEN_REQUEST,
+                Some(emsg::CLIENT_PICS_ACCESS_TOKEN_RESPONSE),
                 &CMsgClientPicsAccessTokenRequest {
                     packageids: Vec::new(),
                     appids: vec![app_id],
                 },
-                None,
+                Some("ClientPICSAccessToken"),
             )
             .await?;
         let tok_resp: CMsgClientPicsAccessTokenResponse = tok_pkt.body()?;
@@ -1129,8 +1176,9 @@ impl CmClient {
             .unwrap_or(0);
 
         let pkt = self
-            .call_job(
+            .call_job_expecting(
                 emsg::CLIENT_PICS_PRODUCT_INFO_REQUEST,
+                Some(emsg::CLIENT_PICS_PRODUCT_INFO_RESPONSE),
                 &CMsgClientPicsProductInfoRequest {
                     apps: vec![PicsAppReq {
                         appid: Some(app_id),
@@ -1139,7 +1187,7 @@ impl CmClient {
                     meta_data_only: Some(false),
                     single_response: Some(true),
                 },
-                None,
+                Some("ClientPICSProductInfo"),
             )
             .await?;
         let resp: CMsgClientPicsProductInfoResponse = pkt.body()?;
@@ -1148,7 +1196,13 @@ impl CmClient {
             .into_iter()
             .find(|a| a.appid == Some(app_id))
             .ok_or_else(|| format!("PICS não retornou metadados do AppID {app_id}"))?;
-        let raw_vdf = String::from_utf8_lossy(app.buffer.as_deref().unwrap_or(&[])).into_owned();
+        let raw_bytes = app.buffer.as_deref().unwrap_or(&[]);
+        let nul_trimmed = raw_bytes
+            .iter()
+            .position(|&b| b == 0)
+            .map(|end| &raw_bytes[..end])
+            .unwrap_or(raw_bytes);
+        let raw_vdf = String::from_utf8_lossy(nul_trimmed);
         let doc = vdf::parse(&raw_vdf)?;
         let root = doc.get_obj("appinfo").unwrap_or(&doc);
         let common = root.get_obj("common");
@@ -1171,10 +1225,15 @@ impl CmClient {
 
         let mut linux_depots = Vec::new();
         let mut windows_depots = Vec::new();
+        let mut has_explicit_linux_depot = false;
         if let Some(d_obj) = depots {
             for (k, v) in &d_obj.entries {
                 let Ok(dep_id) = k.parse::<u32>() else { continue };
                 let Some(dep_o) = v.as_obj() else { continue };
+                // Skip optional DLC / shared redistributable depots so unowned DLC keys never abort base game install
+                if dep_o.get_str("dlcappid").is_some() || dep_o.get_str("depotfromapp").is_some() {
+                    continue;
+                }
                 let Some(gid) = dep_o
                     .get_obj("manifests")
                     .and_then(|m| m.get_obj("public"))
@@ -1188,6 +1247,9 @@ impl CmClient {
                     .and_then(|c| c.get_str("oslist"))
                     .unwrap_or("")
                     .to_ascii_lowercase();
+                if oslist.contains("linux") {
+                    has_explicit_linux_depot = true;
+                }
                 if oslist.is_empty() || oslist.contains("linux") {
                     linux_depots.push((dep_id, gid));
                 }
@@ -1195,6 +1257,11 @@ impl CmClient {
                     windows_depots.push((dep_id, gid));
                 }
             }
+        }
+        // If no depot explicitly declares Linux support, clear linux_depots so Windows/Proton
+        // games with shared (oslist="") + Windows (oslist="windows") depots always install the .exe too!
+        if !has_explicit_linux_depot && !windows_depots.is_empty() {
+            linux_depots.clear();
         }
 
         let mut linux_exec = None;
@@ -1283,8 +1350,8 @@ mod tests {
     fn extracts_steam_id_from_jwt_payload() {
         let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA"}"#);
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(br#"{"iss":"steam","sub":"76561198833837650"}"#);
+            .encode(br#"{"iss":"steam","sub":"76561198000000042"}"#);
         let jwt = format!("{header}.{payload}.sig");
-        assert_eq!(steam_id_from_jwt(&jwt), Some(76561198833837650));
+        assert_eq!(steam_id_from_jwt(&jwt), Some(76561198000000042));
     }
 }

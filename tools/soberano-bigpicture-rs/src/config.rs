@@ -144,6 +144,7 @@ pub struct BigPictureConfig {
     pub backdrop_mood: HeroBackdropMood,
     pub start_fullscreen: bool,
     pub console_pure_mode: bool,
+    pub default_install_drive: Option<String>,
     pub favorites: BTreeSet<u32>,
 }
 
@@ -161,6 +162,7 @@ impl Default for BigPictureConfig {
             backdrop_mood: HeroBackdropMood::Balanced,
             start_fullscreen: true,
             console_pure_mode: true,
+            default_install_drive: None,
             favorites: BTreeSet::new(),
         }
     }

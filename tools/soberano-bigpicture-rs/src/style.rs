@@ -246,7 +246,7 @@ pub fn build_css(cfg: &BigPictureConfig) -> String {
             border: none;\n\
             border-bottom: 2px solid transparent;\n\
             border-radius: 0px;\n\
-            padding: 6px 12px 8px 12px;\n\
+            padding: 6px 9px 8px 9px;\n\
             font-size: {nav_px}px;\n\
             font-weight: 700;\n\
             transition: all 150ms ease;\n\
@@ -436,6 +436,69 @@ pub fn build_css(cfg: &BigPictureConfig) -> String {
             font-weight: 800;\n\
             letter-spacing: 0.5px;\n\
         }}\n\
+        .bp-tile-badge-cloud {{\n\
+            background-color: alpha(@window_bg_color, 0.78);\n\
+            border: 1px solid alpha(@accent_color, 0.55);\n\
+            border-radius: {ctrl_r}px;\n\
+            color: @accent_color;\n\
+            padding: 2px 7px;\n\
+            font-size: 9.5px;\n\
+            font-weight: 800;\n\
+            letter-spacing: 0.5px;\n\
+        }}\n\
+        .bp-tile-badge-dl {{\n\
+            background-color: @accent_bg_color;\n\
+            border: 1px solid @accent_color;\n\
+            border-radius: {ctrl_r}px;\n\
+            color: @accent_fg_color;\n\
+            padding: 2px 8px;\n\
+            font-size: 9.5px;\n\
+            font-weight: 900;\n\
+            letter-spacing: 0.5px;\n\
+        }}\n\
+        .bp-dl-banner {{\n\
+            background-color: alpha(@card_bg_color, 0.88);\n\
+            border: 1px solid alpha(@accent_color, 0.56);\n\
+            border-radius: {card_r}px;\n\
+            padding: 10px 16px;\n\
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);\n\
+        }}\n\
+        button.bp-account-btn {{\n\
+            background-image: none;\n\
+            background-color: alpha(@window_bg_color, {glass_pill_op:.2});\n\
+            color: alpha(@window_fg_color, 0.90);\n\
+            border: 1px solid alpha(@window_fg_color, 0.18);\n\
+            border-radius: {pill_r}px;\n\
+            padding: 6px 12px;\n\
+            font-size: 12px;\n\
+            font-weight: 800;\n\
+            transition: all 150ms ease;\n\
+            outline-style: none;\n\
+        }}\n\
+        button.bp-account-btn:hover {{\n\
+            background-color: alpha(@accent_color, 0.18);\n\
+            border-color: alpha(@accent_color, 0.72);\n\
+            color: @accent_color;\n\
+        }}\n\
+        button.bp-account-btn.connected {{\n\
+            border-color: alpha(@accent_color, 0.58);\n\
+            color: @accent_color;\n\
+        }}\n\
+        button.bp-load-more-tile {{\n\
+            background-image: none;\n\
+            background-color: alpha(@card_bg_color, 0.74);\n\
+            color: @accent_color;\n\
+            border: 1px dashed alpha(@accent_color, 0.52);\n\
+            border-radius: {card_r}px;\n\
+            padding: 14px;\n\
+            font-size: 13px;\n\
+            font-weight: 800;\n\
+            outline-style: none;\n\
+        }}\n\
+        button.bp-load-more-tile:hover {{\n\
+            background-color: alpha(@accent_color, 0.16);\n\
+            border-color: @accent_color;\n\
+        }}\n\
         .bp-poster-fallback {{\n\
             background-image: linear-gradient(155deg, alpha(@accent_color, 0.30), @card_bg_color 68%);\n\
         }}\n\
@@ -552,6 +615,65 @@ pub fn build_css(cfg: &BigPictureConfig) -> String {
             border-radius: {shell_r}px;\n\
             box-shadow: 0 28px 80px rgba(0, 0, 0, 0.78);\n\
             padding: 24px 26px;\n\
+        }}\n\
+        /* 10-foot Storage Manager */\n\
+        button.bp-drive-tab {{\n\
+            background-image: none;\n\
+            background-color: alpha(@view_bg_color, 0.62);\n\
+            color: @window_fg_color;\n\
+            border: 1px solid alpha(@window_fg_color, 0.12);\n\
+            border-radius: {card_r}px;\n\
+            padding: 10px 14px;\n\
+            transition: all 140ms ease;\n\
+            outline-style: none;\n\
+        }}\n\
+        button.bp-drive-tab:hover {{\n\
+            background-color: alpha(@accent_color, 0.12);\n\
+            border-color: alpha(@accent_color, 0.52);\n\
+        }}\n\
+        button.bp-drive-tab.active {{\n\
+            background-color: alpha(@accent_color, 0.18);\n\
+            border: 2px solid @accent_color;\n\
+        }}\n\
+        .bp-storage-row {{\n\
+            background-color: alpha(@view_bg_color, 0.52);\n\
+            border: 1px solid alpha(@window_fg_color, 0.08);\n\
+            border-radius: {ctrl_r}px;\n\
+            padding: 10px 12px;\n\
+        }}\n\
+        .bp-warn-badge {{\n\
+            background-color: alpha(@warning_bg_color, 0.28);\n\
+            color: @warning_color;\n\
+            border: 1px solid alpha(@warning_color, 0.48);\n\
+            border-radius: {pill_r}px;\n\
+            padding: 2px 8px;\n\
+            font-size: 10px;\n\
+            font-weight: 800;\n\
+        }}\n\
+        .bp-legend-dot-games {{\n\
+            background-color: @accent_color;\n\
+            border-radius: 999px;\n\
+            min-width: 9px;\n\
+            min-height: 9px;\n\
+        }}\n\
+        .bp-legend-dot-cache {{\n\
+            background-color: alpha(@accent_color, 0.44);\n\
+            border-radius: 999px;\n\
+            min-width: 9px;\n\
+            min-height: 9px;\n\
+        }}\n\
+        .bp-legend-dot-other {{\n\
+            background-color: alpha(@window_fg_color, 0.28);\n\
+            border-radius: 999px;\n\
+            min-width: 9px;\n\
+            min-height: 9px;\n\
+        }}\n\
+        .bp-legend-dot-free {{\n\
+            background-color: alpha(@window_fg_color, 0.12);\n\
+            border: 1px solid alpha(@window_fg_color, 0.24);\n\
+            border-radius: 999px;\n\
+            min-width: 9px;\n\
+            min-height: 9px;\n\
         }}\n\
         /* Whisper-clean floating bottom prompt strip */\n\
         .bp-footer {{\n\

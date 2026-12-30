@@ -2,13 +2,18 @@
 //! (supporting both flat and hashed-subdir `librarycache` layouts plus custom
 //! Soberano artwork), playtime reader, and Soberano Steam hybrid game launcher.
 
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::CString;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 /// Steam runtimes and Proton compatibility tools excluded from the game carousel.
 const RUNTIME_TOOL_IDS: &[u32] = &[
@@ -64,6 +69,7 @@ pub struct GameArt {
 pub struct SteamGame {
     pub app_id: u32,
     pub name: String,
+    pub installed: bool,
     pub install_dir: PathBuf,
     pub library_root: PathBuf,
     pub size_on_disk: u64,
@@ -80,6 +86,28 @@ pub struct SteamSnapshot {
     pub games: Vec<SteamGame>,
     pub has_soberano_steam: bool,
     pub has_steam_cli: bool,
+    pub logged_in: bool,
+    pub account_name: String,
+    pub steam_id: u64,
+    pub online_synced: bool,
+    pub sync_note: Option<String>,
+}
+
+impl Default for SteamSnapshot {
+    fn default() -> Self {
+        Self {
+            steam_root: None,
+            drives: Vec::new(),
+            games: Vec::new(),
+            has_soberano_steam: false,
+            has_steam_cli: false,
+            logged_in: false,
+            account_name: String::new(),
+            steam_id: 0,
+            online_synced: false,
+            sync_note: None,
+        }
+    }
 }
 
 pub fn scan_steam_library() -> SteamSnapshot {
@@ -94,6 +122,7 @@ pub fn scan_steam_library() -> SteamSnapshot {
             games: Vec::new(),
             has_soberano_steam,
             has_steam_cli,
+            ..Default::default()
         };
     };
 
@@ -138,6 +167,7 @@ pub fn scan_steam_library() -> SteamSnapshot {
                 games.push(SteamGame {
                     app_id: parsed.app_id,
                     name: parsed.name,
+                    installed: true,
                     install_dir,
                     library_root: lib_root.clone(),
                     size_on_disk: parsed.size_on_disk,
@@ -174,7 +204,998 @@ pub fn scan_steam_library() -> SteamSnapshot {
         games,
         has_soberano_steam,
         has_steam_cli,
+        ..Default::default()
     }
+}
+
+// ── Headless `soberano-steam-rs` NDJSON Backend Client ──────────────────────
+
+#[derive(Debug, Deserialize)]
+struct BackendDriveJson {
+    path: String,
+    label: String,
+    total_bytes: u64,
+    free_bytes: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct BackendGameJson {
+    app_id: u32,
+    name: String,
+    installed: bool,
+    #[serde(default)]
+    install_dir: String,
+    #[serde(default)]
+    library_root: String,
+    #[serde(default)]
+    size_on_disk: u64,
+    #[serde(default)]
+    last_played: u64,
+    #[serde(default)]
+    playtime_minutes: u32,
+    #[serde(default)]
+    platform: String,
+    #[serde(default)]
+    cover: Option<String>,
+    #[serde(default)]
+    hero: Option<String>,
+    #[serde(default)]
+    header: Option<String>,
+    #[serde(default)]
+    logo: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BackendLibraryJson {
+    #[serde(default)]
+    logged_in: bool,
+    #[serde(default)]
+    account_name: String,
+    #[serde(default)]
+    steam_id: u64,
+    #[serde(default)]
+    online_synced: bool,
+    #[serde(default)]
+    sync_note: Option<String>,
+    #[serde(default)]
+    drives: Vec<BackendDriveJson>,
+    #[serde(default)]
+    games: Vec<BackendGameJson>,
+}
+
+fn platform_from_slug(slug: &str) -> GamePlatform {
+    match slug.trim().to_ascii_lowercase().as_str() {
+        "native" | "linux" => GamePlatform::LinuxNative,
+        "proton" | "windows" => GamePlatform::WindowsProton,
+        _ => GamePlatform::Unknown,
+    }
+}
+
+fn non_empty_path(s: Option<String>) -> Option<PathBuf> {
+    s.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Pure parser turning `soberano-steam-rs --library-json` output into a `SteamSnapshot`.
+pub fn parse_library_json(
+    raw: &str,
+    steam_root: Option<PathBuf>,
+    has_steam_cli: bool,
+) -> Result<SteamSnapshot, String> {
+    let line = raw
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with('{'))
+        .ok_or_else(|| "Resposta JSON vazia do backend soberano-steam-rs.".to_string())?;
+    let parsed: BackendLibraryJson =
+        serde_json::from_str(line).map_err(|e| format!("JSON inválido de biblioteca: {e}"))?;
+
+    let games: Vec<SteamGame> = parsed
+        .games
+        .into_iter()
+        .filter(|g| !is_runtime_or_tool(g.app_id, &g.name))
+        .map(|g| SteamGame {
+            app_id: g.app_id,
+            name: g.name,
+            installed: g.installed,
+            install_dir: PathBuf::from(g.install_dir),
+            library_root: PathBuf::from(g.library_root),
+            size_on_disk: g.size_on_disk,
+            last_played: g.last_played,
+            playtime_minutes: g.playtime_minutes,
+            platform: platform_from_slug(&g.platform),
+            art: GameArt {
+                cover: non_empty_path(g.cover),
+                hero: non_empty_path(g.hero),
+                header: non_empty_path(g.header),
+                logo: non_empty_path(g.logo),
+            },
+        })
+        .collect();
+
+    let drives = parsed
+        .drives
+        .into_iter()
+        .map(|d| {
+            let path = PathBuf::from(d.path);
+            let real_count = games
+                .iter()
+                .filter(|g| g.installed && g.library_root == path)
+                .count();
+            SteamDrive {
+                path,
+                label: d.label,
+                total_bytes: d.total_bytes,
+                free_bytes: d.free_bytes,
+                game_count: real_count,
+            }
+        })
+        .collect();
+
+    Ok(SteamSnapshot {
+        steam_root,
+        drives,
+        games,
+        has_soberano_steam: true,
+        has_steam_cli,
+        logged_in: parsed.logged_in,
+        account_name: parsed.account_name,
+        steam_id: parsed.steam_id,
+        online_synced: parsed.online_synced,
+        sync_note: parsed.sync_note,
+    })
+}
+
+/// Scans the unified Steam library via headless `soberano-steam-rs --library-json [--online]`
+/// when installed (discovering BOTH installed games and cloud/owned titles with 0 GUI),
+/// falling back seamlessly to the local `.acf` scanner when `soberano-steam-rs` is absent.
+pub fn scan_steam_library_with_backend(online: bool) -> SteamSnapshot {
+    let steam_root = find_steam_root();
+    let has_steam_cli = command_exists("steam");
+    if let Some(bin) = resolve_soberano_steam_bin() {
+        let mut cmd = Command::new(&bin);
+        cmd.arg("--library-json");
+        if online {
+            cmd.arg("--online");
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Ok(snap) = parse_library_json(&text, steam_root, has_steam_cli) {
+                    return snap;
+                }
+            }
+        }
+    }
+    scan_steam_library()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QrAuthEvent {
+    Status(String),
+    Qr {
+        url: String,
+        size: usize,
+        rows: Vec<String>,
+    },
+    Tapped(String),
+    Authenticated {
+        account_name: String,
+        steam_id: u64,
+    },
+    Error(String),
+}
+
+pub fn parse_qr_event(line: &str) -> Option<QrAuthEvent> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let ev = v.get("event")?.as_str()?;
+    match ev {
+        "status" => Some(QrAuthEvent::Status(
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("Conectando...")
+                .to_string(),
+        )),
+        "qr" => {
+            let url = v.get("url")?.as_str()?.to_string();
+            let size = v.get("size")?.as_u64()? as usize;
+            let rows: Vec<String> = v
+                .get("rows")?
+                .as_array()?
+                .iter()
+                .filter_map(|r| r.as_str().map(String::from))
+                .collect();
+            if size == 0 || rows.len() != size {
+                return None;
+            }
+            Some(QrAuthEvent::Qr { url, size, rows })
+        }
+        "tapped" => Some(QrAuthEvent::Tapped(
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("Celular detectado — confirme no app Steam Mobile!")
+                .to_string(),
+        )),
+        "authenticated" => Some(QrAuthEvent::Authenticated {
+            account_name: v
+                .get("account_name")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string(),
+            steam_id: v.get("steam_id").and_then(|s| s.as_u64()).unwrap_or(0),
+        }),
+        "error" => Some(QrAuthEvent::Error(
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("Falha na autenticação QR.")
+                .to_string(),
+        )),
+        _ => None,
+    }
+}
+
+pub struct QrAuthHandle {
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+impl QrAuthHandle {
+    pub fn cancel(&self) {
+        let taken = self.child.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut c) = taken {
+            thread::spawn(move || {
+                let _ = c.kill();
+                let _ = c.wait();
+            });
+        }
+    }
+}
+
+impl Drop for QrAuthHandle {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+pub fn spawn_qr_auth_stream() -> Result<(QrAuthHandle, mpsc::Receiver<QrAuthEvent>), String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err(
+            "Instale o módulo opcional soberano-steam-rs para autenticar via QR Code no Big Picture."
+                .into(),
+        );
+    };
+    let mut child = Command::new(&bin)
+        .arg("--auth-qr-json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Falha ao iniciar autenticação QR: {e}"))?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Pipe stdout indisponível para QR Auth.".to_string())?;
+    let child_arc = Arc::new(Mutex::new(Some(child)));
+    let child_wait = Arc::clone(&child_arc);
+    let (tx, rx) = mpsc::channel::<QrAuthEvent>();
+
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(ev) = parse_qr_event(&line) {
+                if tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        }
+        if let Ok(mut g) = child_wait.lock() {
+            if let Some(mut c) = g.take() {
+                let _ = c.wait();
+            }
+        }
+    });
+
+    Ok((QrAuthHandle { child: child_arc }, rx))
+}
+
+pub fn logout_steam_account() -> Result<(), String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err("soberano-steam-rs não está instalado.".into());
+    };
+    let out = Command::new(&bin)
+        .arg("--auth-logout-json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Falha ao desconectar conta Steam: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err("Backend retornou erro ao desconectar sessão Steam.".into())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum InstallEvent {
+    Progress {
+        app_id: u32,
+        game_name: String,
+        bytes_done: u64,
+        bytes_total: u64,
+        speed_bps: f64,
+        percent: f64,
+        status: String,
+    },
+    Finished {
+        app_id: u32,
+        game_name: String,
+        library_root: PathBuf,
+    },
+    AuthRequired {
+        app_id: u32,
+        message: String,
+    },
+    Error {
+        app_id: u32,
+        message: String,
+    },
+}
+
+pub fn parse_install_event(line: &str) -> Option<InstallEvent> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let ev = v.get("event")?.as_str()?;
+    let app_id = v.get("app_id").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    match ev {
+        "progress" => Some(InstallEvent::Progress {
+            app_id,
+            game_name: v
+                .get("game_name")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string(),
+            bytes_done: v.get("bytes_done").and_then(|x| x.as_u64()).unwrap_or(0),
+            bytes_total: v.get("bytes_total").and_then(|x| x.as_u64()).unwrap_or(0),
+            speed_bps: v.get("speed_bps").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            percent: v
+                .get("percent")
+                .and_then(|x| x.as_f64())
+                .unwrap_or(0.0)
+                .clamp(0.0, 100.0),
+            status: v
+                .get("status")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string(),
+        }),
+        "finished" => Some(InstallEvent::Finished {
+            app_id,
+            game_name: v
+                .get("game_name")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string(),
+            library_root: PathBuf::from(
+                v.get("library_root")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or(""),
+            ),
+        }),
+        "error" => {
+            let msg = v
+                .get("message")
+                .and_then(|s| s.as_str())
+                .unwrap_or("Falha no download Steam CDN.")
+                .to_string();
+            if v.get("code").and_then(|s| s.as_str()) == Some("auth_required") {
+                Some(InstallEvent::AuthRequired {
+                    app_id,
+                    message: msg,
+                })
+            } else {
+                Some(InstallEvent::Error {
+                    app_id,
+                    message: msg,
+                })
+            }
+        }
+        _ => None,
+    }
+}
+
+pub struct InstallHandle {
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+impl InstallHandle {
+    /// Signals graceful cancellation via stdin ("cancel" + EOF) so `soberano-steam-rs`
+    /// stops in-flight depot workers cleanly, with a fallback kill if still alive after 1.5s.
+    pub fn cancel(&self) {
+        if let Ok(mut sin_g) = self.stdin.lock() {
+            if let Some(mut sin) = sin_g.take() {
+                let _ = sin.write_all(b"cancel\n");
+                let _ = sin.flush();
+                drop(sin);
+            }
+        }
+        let child_arc = Arc::clone(&self.child);
+        thread::spawn(move || {
+            for _ in 0..15 {
+                if let Ok(mut g) = child_arc.lock() {
+                    match g.as_mut() {
+                        Some(c) => {
+                            if let Ok(Some(_)) = c.try_wait() {
+                                *g = None;
+                                return;
+                            }
+                        }
+                        None => return,
+                    }
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            if let Ok(mut g) = child_arc.lock() {
+                if let Some(mut c) = g.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+        });
+    }
+}
+
+impl Drop for InstallHandle {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+pub fn spawn_install_stream(
+    app_id: u32,
+    drive: Option<&Path>,
+) -> Result<(InstallHandle, mpsc::Receiver<InstallEvent>), String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err(
+            "Instale o módulo opcional soberano-steam-rs para baixar e instalar jogos pelo Big Picture."
+                .into(),
+        );
+    };
+    let mut cmd = Command::new(&bin);
+    cmd.args(["--install", &app_id.to_string(), "--progress-json", "--cancel-on-stdin"]);
+    if let Some(drv) = drive {
+        cmd.arg("--drive").arg(drv);
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Falha ao iniciar download do AppID {app_id}: {e}"))?;
+    let stdin = child.stdin.take();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Pipe stdout indisponível para download.".to_string())?;
+
+    let stdin_arc = Arc::new(Mutex::new(stdin));
+    let child_arc = Arc::new(Mutex::new(Some(child)));
+    let child_wait = Arc::clone(&child_arc);
+    let (tx, rx) = mpsc::channel::<InstallEvent>();
+
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(ev) = parse_install_event(&line) {
+                if tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        }
+        if let Ok(mut g) = child_wait.lock() {
+            if let Some(mut c) = g.take() {
+                let _ = c.wait();
+            }
+        }
+    });
+
+    Ok((
+        InstallHandle {
+            stdin: stdin_arc,
+            child: child_arc,
+        },
+        rx,
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UninstallResult {
+    pub ok: bool,
+    pub app_id: u32,
+    pub name: String,
+    pub freed_bytes: u64,
+    pub message: Option<String>,
+}
+
+pub fn parse_uninstall_json(raw: &str) -> Result<UninstallResult, String> {
+    let line = raw
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with('{'))
+        .ok_or_else(|| "Resposta JSON vazia ao desinstalar.".to_string())?;
+    let v: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("JSON inválido ao desinstalar: {e}"))?;
+    Ok(UninstallResult {
+        ok: v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
+        app_id: v.get("app_id").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+        name: v
+            .get("name")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        freed_bytes: v.get("freed_bytes").and_then(|x| x.as_u64()).unwrap_or(0),
+        message: v
+            .get("message")
+            .and_then(|x| x.as_str())
+            .map(String::from),
+    })
+}
+
+pub fn uninstall_steam_game_headless(app_id: u32) -> Result<UninstallResult, String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err("Desinstalação integrada requer soberano-steam-rs.".into());
+    };
+    let out = Command::new(&bin)
+        .args(["--uninstall", &app_id.to_string(), "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Falha ao executar desinstalação: {e}"))?;
+    parse_uninstall_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifyResult {
+    pub ok: bool,
+    pub app_id: u32,
+    pub name: String,
+    pub checked_files: usize,
+    pub ok_files: usize,
+    pub missing: usize,
+    pub corrupt: usize,
+    pub message: Option<String>,
+}
+
+pub fn parse_verify_json(raw: &str) -> Result<VerifyResult, String> {
+    let line = raw
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with('{'))
+        .ok_or_else(|| "Resposta JSON vazia na verificação SHA-1.".to_string())?;
+    let v: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("JSON inválido na verificação: {e}"))?;
+    Ok(VerifyResult {
+        ok: v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
+        app_id: v.get("app_id").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+        name: v
+            .get("name")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        checked_files: v.get("checked_files").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
+        ok_files: v.get("ok_files").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
+        missing: v.get("missing").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
+        corrupt: v.get("corrupt").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
+        message: v
+            .get("message")
+            .and_then(|x| x.as_str())
+            .map(String::from),
+    })
+}
+
+pub fn verify_steam_game_headless(app_id: u32) -> Result<VerifyResult, String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err("Verificação SHA-1 integrada requer soberano-steam-rs.".into());
+    };
+    let out = Command::new(&bin)
+        .args(["--verify-json", &app_id.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Falha ao executar verificação SHA-1: {e}"))?;
+    parse_verify_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtUpdate {
+    pub app_id: u32,
+    pub cover: Option<PathBuf>,
+    pub hero: Option<PathBuf>,
+}
+
+pub fn parse_art_event(line: &str) -> Option<ArtUpdate> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if v.get("event")?.as_str()? != "art" {
+        return None;
+    }
+    let app_id = v.get("app_id")?.as_u64()? as u32;
+    let cover = non_empty_path(v.get("cover").and_then(|s| s.as_str()).map(String::from));
+    let hero = non_empty_path(v.get("hero").and_then(|s| s.as_str()).map(String::from));
+    Some(ArtUpdate {
+        app_id,
+        cover,
+        hero,
+    })
+}
+
+pub fn spawn_fetch_art_stream(app_ids: Vec<u32>) -> Option<mpsc::Receiver<ArtUpdate>> {
+    if app_ids.is_empty() {
+        return None;
+    }
+    let bin = resolve_soberano_steam_bin()?;
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--fetch-art-json");
+    for id in app_ids.iter().take(48) {
+        cmd.arg(id.to_string());
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel::<ArtUpdate>();
+
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(ev) = parse_art_event(&line) {
+                if tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = child.wait();
+    });
+    Some(rx)
+}
+
+pub fn format_speed(bps: f64) -> String {
+    if !bps.is_finite() || bps <= 0.0 {
+        return "0 MB/s".into();
+    }
+    const MB: f64 = 1024.0 * 1024.0;
+    const KB: f64 = 1024.0;
+    if bps >= MB {
+        format!("{:.1} MB/s", bps / MB)
+    } else if bps >= KB {
+        format!("{:.0} KB/s", bps / KB)
+    } else {
+        format!("{:.0} B/s", bps)
+    }
+}
+
+// ── Headless Steam Storage Manager Client ───────────────────────────────────
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct StorageGame {
+    pub app_id: u32,
+    pub name: String,
+    #[serde(default)]
+    pub size_on_disk: u64,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub install_dir: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct StorageDriveDetail {
+    pub path: String,
+    pub label: String,
+    #[serde(default)]
+    pub fstype: String,
+    #[serde(default)]
+    pub is_ntfs_or_fat: bool,
+    #[serde(default)]
+    pub is_primary: bool,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub free_bytes: u64,
+    #[serde(default)]
+    pub steam_games_bytes: u64,
+    #[serde(default)]
+    pub cache_bytes: u64,
+    #[serde(default)]
+    pub other_used_bytes: u64,
+    #[serde(default)]
+    pub games: Vec<StorageGame>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CandidateMount {
+    pub mount_point: String,
+    pub device: String,
+    pub fstype: String,
+    #[serde(default)]
+    pub is_ntfs_or_fat: bool,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub free_bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct UnmountedPartition {
+    pub device: String,
+    pub label: String,
+    pub fstype: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct StorageSnapshot {
+    #[serde(default)]
+    pub drives: Vec<StorageDriveDetail>,
+    #[serde(default)]
+    pub available_mounts: Vec<CandidateMount>,
+    #[serde(default)]
+    pub unmounted_partitions: Vec<UnmountedPartition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageActionResult {
+    pub ok: bool,
+    pub freed_bytes: u64,
+    pub library_root: Option<String>,
+    pub mount_point: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MoveEvent {
+    Progress {
+        app_id: u32,
+        game_name: String,
+        dest_label: String,
+        bytes_done: u64,
+        bytes_total: u64,
+        speed_bps: f64,
+        percent: f64,
+        status: String,
+    },
+    Finished {
+        app_id: u32,
+        game_name: String,
+        to: PathBuf,
+        bytes: u64,
+    },
+    Error {
+        app_id: u32,
+        message: String,
+    },
+}
+
+pub fn parse_storage_snapshot_json(raw: &str) -> Result<StorageSnapshot, String> {
+    let line = raw
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with('{'))
+        .ok_or_else(|| "Resposta JSON vazia do gestor de discos.".to_string())?;
+    serde_json::from_str::<StorageSnapshot>(line)
+        .map_err(|e| format!("JSON inválido do gestor de discos: {e}"))
+}
+
+pub fn parse_storage_action_json(raw: &str) -> Result<StorageActionResult, String> {
+    let line = raw
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with('{'))
+        .ok_or_else(|| "Resposta JSON vazia na ação de disco.".to_string())?;
+    let v: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("JSON inválido na ação de disco: {e}"))?;
+    Ok(StorageActionResult {
+        ok: v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
+        freed_bytes: v.get("freed_bytes").and_then(|x| x.as_u64()).unwrap_or(0),
+        library_root: v
+            .get("library_root")
+            .and_then(|x| x.as_str())
+            .map(String::from),
+        mount_point: v
+            .get("mount_point")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        message: v
+            .get("message")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+pub fn parse_move_event(line: &str) -> Option<MoveEvent> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let ev = v.get("event")?.as_str()?;
+    let app_id = v.get("app_id").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    match ev {
+        "progress" => Some(MoveEvent::Progress {
+            app_id,
+            game_name: v
+                .get("game_name")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string(),
+            dest_label: v
+                .get("dest_label")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string(),
+            bytes_done: v.get("bytes_done").and_then(|x| x.as_u64()).unwrap_or(0),
+            bytes_total: v.get("bytes_total").and_then(|x| x.as_u64()).unwrap_or(0),
+            speed_bps: v.get("speed_bps").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            percent: v
+                .get("percent")
+                .and_then(|x| x.as_f64())
+                .unwrap_or(0.0)
+                .clamp(0.0, 100.0),
+            status: v
+                .get("status")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string(),
+        }),
+        "finished" => Some(MoveEvent::Finished {
+            app_id,
+            game_name: v
+                .get("game_name")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string(),
+            to: PathBuf::from(v.get("to").and_then(|s| s.as_str()).unwrap_or("")),
+            bytes: v.get("bytes").and_then(|x| x.as_u64()).unwrap_or(0),
+        }),
+        "error" => Some(MoveEvent::Error {
+            app_id,
+            message: v
+                .get("message")
+                .and_then(|s| s.as_str())
+                .unwrap_or("Falha ao mover jogo entre discos.")
+                .to_string(),
+        }),
+        _ => None,
+    }
+}
+
+pub fn fetch_storage_snapshot() -> Result<StorageSnapshot, String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err("Gestor de Armazenamento requer o backend soberano-steam-rs.".into());
+    };
+    let out = Command::new(&bin)
+        .arg("--storage-json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Falha ao consultar discos: {e}"))?;
+    parse_storage_snapshot_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn storage_add_library(path: &Path) -> Result<StorageActionResult, String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err("Backend soberano-steam-rs indisponível.".into());
+    };
+    let out = Command::new(&bin)
+        .arg("--storage-add-library")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Falha ao adicionar biblioteca: {e}"))?;
+    parse_storage_action_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn storage_remove_library(path: &Path) -> Result<StorageActionResult, String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err("Backend soberano-steam-rs indisponível.".into());
+    };
+    let out = Command::new(&bin)
+        .arg("--storage-remove-library")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Falha ao remover biblioteca: {e}"))?;
+    parse_storage_action_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn storage_mount_partition(device: &str) -> Result<StorageActionResult, String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err("Backend soberano-steam-rs indisponível.".into());
+    };
+    let out = Command::new(&bin)
+        .args(["--storage-mount", device])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Falha ao montar disco: {e}"))?;
+    parse_storage_action_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn storage_clean_cache(lib_path: &Path) -> Result<StorageActionResult, String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err("Backend soberano-steam-rs indisponível.".into());
+    };
+    let out = Command::new(&bin)
+        .arg("--storage-clean-cache")
+        .arg(lib_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Falha ao limpar cache: {e}"))?;
+    parse_storage_action_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn spawn_storage_move_stream(
+    app_id: u32,
+    dest_lib: &Path,
+) -> Result<(InstallHandle, mpsc::Receiver<MoveEvent>), String> {
+    let Some(bin) = resolve_soberano_steam_bin() else {
+        return Err("Mover jogos entre discos requer o backend soberano-steam-rs.".into());
+    };
+    let mut child = Command::new(&bin)
+        .args(["--storage-move", &app_id.to_string(), "--to"])
+        .arg(dest_lib)
+        .args(["--progress-json", "--cancel-on-stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Falha ao iniciar movimentação do AppID {app_id}: {e}"))?;
+
+    let stdin = child.stdin.take();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Pipe stdout indisponível para movimentação.".to_string())?;
+    let stdin_arc = Arc::new(Mutex::new(stdin));
+    let child_arc = Arc::new(Mutex::new(Some(child)));
+    let child_wait = Arc::clone(&child_arc);
+    let (tx, rx) = mpsc::channel::<MoveEvent>();
+
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(ev) = parse_move_event(&line) {
+                if tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        }
+        if let Ok(mut g) = child_wait.lock() {
+            if let Some(mut c) = g.take() {
+                let _ = c.wait();
+            }
+        }
+    });
+
+    Ok((
+        InstallHandle {
+            stdin: stdin_arc,
+            child: child_arc,
+        },
+        rx,
+    ))
 }
 
 /// Launches a Steam game via `soberano-steam-rs --launch <appid>` (full Soberano
@@ -201,67 +1222,6 @@ pub fn launch_steam_game(app_id: u32) -> Result<String, String> {
         return Ok(format!("Iniciando AppID {app_id} via Steam..."));
     }
     Err("Nem soberano-steam-rs nem steam foram encontrados no PATH.".into())
-}
-
-pub fn open_soberano_steam_client(app_id: Option<u32>) -> Result<(), String> {
-    if let Some(bin) = resolve_soberano_steam_bin() {
-        let mut cmd = Command::new(bin);
-        if let Some(id) = app_id {
-            cmd.args(["--store-app", &id.to_string()]);
-        }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Falha ao abrir soberano-steam-rs: {e}"))?;
-        return Ok(());
-    }
-    Err("soberano-steam-rs não está instalado.".into())
-}
-
-const VERIFY_TERMINAL_SCRIPT: &str =
-    r#""$1" --verify "$2"; echo; read -rp 'Pressione Enter para fechar...'"#;
-
-/// Builds terminal argv passing the executable path and app_id strictly as positional
-/// parameters (`$1`, `$2`), eliminating any shell interpolation risk (spaces, `'`, `$`, `;`).
-pub(crate) fn build_verify_terminal_args(term: &str, bin: &Path, app_id: u32) -> Vec<std::ffi::OsString> {
-    let mut args: Vec<std::ffi::OsString> = Vec::new();
-    match term {
-        "kitty" | "foot" => {}
-        "wezterm" => {
-            args.push("start".into());
-            args.push("--".into());
-        }
-        _ => {
-            args.push("-e".into());
-        }
-    }
-    args.push("bash".into());
-    args.push("-c".into());
-    args.push(VERIFY_TERMINAL_SCRIPT.into());
-    args.push("_".into());
-    args.push(bin.as_os_str().to_os_string());
-    args.push(app_id.to_string().into());
-    args
-}
-
-pub fn verify_steam_game_in_terminal(app_id: u32) -> Result<(), String> {
-    let Some(bin) = resolve_soberano_steam_bin() else {
-        return Err("Verificação SHA-1 local requer soberano-steam-rs.".into());
-    };
-    for term in ["kitty", "alacritty", "foot", "ghostty", "wezterm"] {
-        if command_exists(term) {
-            let mut c = Command::new(term);
-            c.args(build_verify_terminal_args(term, &bin, app_id));
-            c.stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Falha ao abrir terminal '{term}': {e}"))?;
-            return Ok(());
-        }
-    }
-    Err("Nenhum terminal compatível encontrado para exibir a verificação.".into())
 }
 
 pub fn open_game_folder(dir: &Path) -> Result<(), String> {
@@ -620,6 +1580,34 @@ fn resolve_game_art(steam_root: &Path, app_id: u32) -> GameArt {
         art.logo = pick(&["logo.png", "logo_2x.png"]).or_else(|| flat_pick(&["logo.png"]));
     }
 
+    // 3. Fallback to Soberano Steam CDN art cache (~/.cache/soberano/steam/art/)
+    if let Ok(home) = env::var("HOME") {
+        let cache_dir = env::var("XDG_CACHE_HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(&home).join(".cache"))
+            .join("soberano/steam/art");
+        if art.cover.is_none() {
+            let p = cache_dir.join(format!("{app_id}_cover.jpg"));
+            if p.is_file() {
+                art.cover = Some(p);
+            }
+        }
+        if art.hero.is_none() {
+            let p = cache_dir.join(format!("{app_id}_hero.jpg"));
+            if p.is_file() {
+                art.hero = Some(p);
+            }
+        }
+        if art.header.is_none() {
+            let p = cache_dir.join(format!("{app_id}_header.jpg"));
+            if p.is_file() {
+                art.header = Some(p);
+            }
+        }
+    }
+
     art
 }
 
@@ -653,15 +1641,44 @@ fn drive_short_label(path: &Path) -> String {
 }
 
 pub fn resolve_soberano_steam_bin() -> Option<PathBuf> {
-    let home = env::var("HOME").ok()?;
-    let candidates = [
-        PathBuf::from(&home).join(".local/bin/soberano-steam-rs"),
-        PathBuf::from(&home).join(".local/bin/soberano-steam"),
-        PathBuf::from(&home).join("dotfiles/scripts/soberano-steam-rs"),
-    ];
-    for c in candidates {
-        if c.is_file() {
-            return Some(c);
+    // 1. Prefer sibling next to the canonicalized executable so dev/release builds
+    //    and `~/dotfiles/scripts/` installs always pair matching versions (even when
+    //    the optional standalone desktop entry is disabled in features.conf).
+    if let Ok(exe) = env::current_exe() {
+        for cand_exe in [fs::canonicalize(&exe).ok(), Some(exe)]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(dir) = cand_exe.parent() {
+                let sibling = dir.join("soberano-steam-rs");
+                if sibling.is_file() {
+                    return Some(sibling);
+                }
+            }
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        for c in [
+            PathBuf::from(&home).join(".local/bin/soberano-steam-rs"),
+            PathBuf::from(&home).join(".local/bin/soberano-steam"),
+        ] {
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+    }
+    if let Some(pv) = env::var_os("PATH") {
+        for dir in env::split_paths(&pv) {
+            let c = dir.join("soberano-steam-rs");
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        let fallback = PathBuf::from(&home).join("dotfiles/scripts/soberano-steam-rs");
+        if fallback.is_file() {
+            return Some(fallback);
         }
     }
     None
@@ -795,25 +1812,108 @@ mod tests {
     }
 
     #[test]
-    fn verify_terminal_args_never_interpolate_untrusted_paths() {
-        let hostile = Path::new("/home/o'connor/$USER;rm -rf/café/soberano-steam-rs");
-        let kitty = build_verify_terminal_args("kitty", hostile, 2183900);
-        // Script is constant and contains zero path interpolation; path sits strictly in $1
-        assert_eq!(kitty[0], "bash");
-        assert_eq!(kitty[1], "-c");
-        assert_eq!(kitty[2], VERIFY_TERMINAL_SCRIPT);
-        assert_eq!(kitty[3], "_");
-        assert_eq!(kitty[4], hostile.as_os_str());
-        assert_eq!(kitty[5], "2183900");
+    fn parses_backend_library_json_installed_and_cloud_games() {
+        let raw = r#"{"logged_in":true,"account_name":"player","steam_id":76561198000000001,"online_synced":true,"sync_note":null,"drives":[{"path":"/mnt/games/SteamLibrary","label":"games","total_bytes":1000000000000,"free_bytes":500000000000,"game_count":1}],"games":[{"app_id":2183900,"name":"Space Marine 2","installed":true,"install_dir":"/mnt/games/SteamLibrary/steamapps/common/Space Marine 2","library_root":"/mnt/games/SteamLibrary","size_on_disk":100000000000,"last_played":1798000000,"playtime_minutes":240,"platform":"proton","cover":"/tmp/c.jpg","hero":null,"header":null,"logo":null},{"app_id":1245620,"name":"Elden Ring","installed":false,"install_dir":"","library_root":"","size_on_disk":0,"last_played":0,"playtime_minutes":90,"platform":"proton","cover":null,"hero":null,"header":null,"logo":null}]}"#;
+        let snap = parse_library_json(raw, None, false).unwrap();
+        assert!(snap.logged_in);
+        assert_eq!(snap.account_name, "player");
+        assert_eq!(snap.steam_id, 76561198000000001);
+        assert!(snap.online_synced);
+        assert_eq!(snap.drives.len(), 1);
+        assert_eq!(snap.games.len(), 2);
+        assert!(snap.games[0].installed);
+        assert!(!snap.games[1].installed);
+        assert_eq!(snap.games[0].art.cover.as_deref(), Some(Path::new("/tmp/c.jpg")));
+        assert!(snap.games[1].art.cover.is_none());
+    }
 
-        let wez = build_verify_terminal_args("wezterm", hostile, 730);
-        assert_eq!(wez[0], "start");
-        assert_eq!(wez[1], "--");
-        assert_eq!(wez[6], hostile.as_os_str());
-        assert_eq!(wez[7], "730");
+    #[test]
+    fn parses_qr_install_verify_uninstall_and_art_ndjson_events() {
+        assert_eq!(
+            parse_qr_event(r#"{"event":"qr","url":"https://s.team/q/1/x","size":2,"rows":["10","01"]}"#),
+            Some(QrAuthEvent::Qr {
+                url: "https://s.team/q/1/x".into(),
+                size: 2,
+                rows: vec!["10".into(), "01".into()],
+            })
+        );
+        assert_eq!(
+            parse_qr_event(r#"{"event":"authenticated","account_name":"bro","steam_id":42}"#),
+            Some(QrAuthEvent::Authenticated {
+                account_name: "bro".into(),
+                steam_id: 42,
+            })
+        );
+        assert_eq!(
+            parse_install_event(r#"{"event":"error","code":"auth_required","app_id":730,"message":"login"}"#),
+            Some(InstallEvent::AuthRequired {
+                app_id: 730,
+                message: "login".into(),
+            })
+        );
+        assert_eq!(
+            parse_install_event(r#"{"event":"progress","app_id":730,"game_name":"CS2","bytes_done":500,"bytes_total":1000,"speed_bps":10485760.0,"percent":50.0,"status":"Baixando"}"#),
+            Some(InstallEvent::Progress {
+                app_id: 730,
+                game_name: "CS2".into(),
+                bytes_done: 500,
+                bytes_total: 1000,
+                speed_bps: 10485760.0,
+                percent: 50.0,
+                status: "Baixando".into(),
+            })
+        );
+        let ver = parse_verify_json(r#"{"ok":true,"app_id":730,"name":"CS2","checked_files":10,"ok_files":10,"missing":0,"corrupt":0}"#).unwrap();
+        assert!(ver.ok);
+        assert_eq!(ver.ok_files, 10);
 
-        let alac = build_verify_terminal_args("alacritty", hostile, 570);
-        assert_eq!(alac[0], "-e");
-        assert_eq!(alac[5], hostile.as_os_str());
+        let un = parse_uninstall_json(r#"{"ok":true,"app_id":730,"name":"CS2","freed_bytes":5000}"#).unwrap();
+        assert!(un.ok);
+        assert_eq!(un.freed_bytes, 5000);
+
+        let art = parse_art_event(r#"{"event":"art","app_id":730,"cover":"/tmp/730_c.jpg","hero":null}"#).unwrap();
+        assert_eq!(art.app_id, 730);
+        assert_eq!(art.cover.as_deref(), Some(Path::new("/tmp/730_c.jpg")));
+        assert!(art.hero.is_none());
+
+        assert_eq!(format_speed(15.5 * 1024.0 * 1024.0), "15.5 MB/s");
+        assert_eq!(format_speed(512.0 * 1024.0), "512 KB/s");
+    }
+
+    #[test]
+    fn parses_storage_snapshot_actions_and_move_events() {
+        let snap_raw = r#"{"steam_root":"/home/u/.local/share/Steam","drives":[{"path":"/mnt/nvme-data/SteamLibrary","label":"nvme-data","fstype":"ext4","is_ntfs_or_fat":false,"is_primary":false,"total_bytes":1000000000000,"free_bytes":900000000000,"steam_games_bytes":50000000000,"cache_bytes":100000000,"other_used_bytes":49900000000,"games":[{"app_id":2183900,"name":"Space Marine 2","size_on_disk":50000000000,"platform":"proton","install_dir":"/mnt/nvme-data/SteamLibrary/steamapps/common/Space Marine 2"}]}],"available_mounts":[{"mount_point":"/mnt/extra","device":"/dev/sdb1","fstype":"ext4","is_ntfs_or_fat":false,"total_bytes":500000000000,"free_bytes":480000000000}],"unmounted_partitions":[{"device":"/dev/sdc1","label":"Backup","fstype":"ext4","size_bytes":250000000000}]}"#;
+        let snap = parse_storage_snapshot_json(snap_raw).unwrap();
+        assert_eq!(snap.drives.len(), 1);
+        assert_eq!(snap.drives[0].games.len(), 1);
+        assert_eq!(snap.available_mounts.len(), 1);
+        assert_eq!(snap.unmounted_partitions.len(), 1);
+
+        let act = parse_storage_action_json(r#"{"ok":true,"freed_bytes":1048576,"library_root":"/mnt/nvme-data/SteamLibrary","message":"ok"}"#).unwrap();
+        assert!(act.ok);
+        assert_eq!(act.freed_bytes, 1048576);
+
+        assert_eq!(
+            parse_move_event(r#"{"event":"progress","app_id":2183900,"game_name":"SM2","dest_label":"nvme-data","bytes_done":500,"bytes_total":1000,"speed_bps":209715200.0,"percent":50.0,"status":"Copiando..."}"#),
+            Some(MoveEvent::Progress {
+                app_id: 2183900,
+                game_name: "SM2".into(),
+                dest_label: "nvme-data".into(),
+                bytes_done: 500,
+                bytes_total: 1000,
+                speed_bps: 209715200.0,
+                percent: 50.0,
+                status: "Copiando...".into(),
+            })
+        );
+        assert_eq!(
+            parse_move_event(r#"{"event":"finished","app_id":2183900,"game_name":"SM2","to":"/mnt/nvme-data/SteamLibrary","bytes":1000}"#),
+            Some(MoveEvent::Finished {
+                app_id: 2183900,
+                game_name: "SM2".into(),
+                to: PathBuf::from("/mnt/nvme-data/SteamLibrary"),
+                bytes: 1000,
+            })
+        );
     }
 }

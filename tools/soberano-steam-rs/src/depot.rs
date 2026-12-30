@@ -550,18 +550,6 @@ where
         if cancel.load(Ordering::Relaxed) {
             return Err("Download cancelado pelo usuário".to_string());
         }
-        let host = &cdn_hosts[idx % cdn_hosts.len()];
-        let url = if spec.manifest_request_code > 0 {
-            format!(
-                "https://{host}/depot/{}/manifest/{}/5/{}",
-                spec.depot_id, spec.manifest_id, spec.manifest_request_code
-            )
-        } else {
-            format!(
-                "https://{host}/depot/{}/manifest/{}/5",
-                spec.depot_id, spec.manifest_id
-            )
-        };
         progress_cb(DownloadProgress {
             app_id,
             game_name: game_name.to_string(),
@@ -573,16 +561,46 @@ where
             finished: false,
             error: None,
         });
-        let zipped = http
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| format!("CDN manifest {}: {e}", spec.depot_id))?
-            .error_for_status()
-            .map_err(|e| format!("CDN manifest HTTP {}: {e}", spec.depot_id))?
-            .bytes()
-            .await
-            .map_err(|e| format!("CDN manifest body: {e}"))?;
+        // Try multiple Steam CDN hosts (plus official Fastly CDN fallback) so one unreachable
+        // regional cache server never aborts the install.
+        let mut try_hosts: Vec<String> = Vec::new();
+        for offset in 0..cdn_hosts.len().min(4) {
+            try_hosts.push(cdn_hosts[(idx + offset) % cdn_hosts.len()].clone());
+        }
+        let fallback_cdn = "fastly.cdn.steampipe.steamcontent.com".to_string();
+        if !try_hosts.contains(&fallback_cdn) {
+            try_hosts.push(fallback_cdn);
+        }
+        let mut zipped_opt = None;
+        let mut last_err = String::from("Nenhum CDN respondeu");
+        for host in &try_hosts {
+            let url = if spec.manifest_request_code > 0 {
+                format!(
+                    "https://{host}/depot/{}/manifest/{}/5/{}",
+                    spec.depot_id, spec.manifest_id, spec.manifest_request_code
+                )
+            } else {
+                format!(
+                    "https://{host}/depot/{}/manifest/{}/5",
+                    spec.depot_id, spec.manifest_id
+                )
+            };
+            match http.get(&url).timeout(std::time::Duration::from_secs(15)).send().await {
+                Ok(resp) => match resp.error_for_status() {
+                    Ok(ok_resp) => match ok_resp.bytes().await {
+                        Ok(b) if !b.is_empty() => {
+                            zipped_opt = Some(b);
+                            break;
+                        }
+                        Ok(_) => last_err = format!("CDN {host}: manifest vazio"),
+                        Err(e) => last_err = format!("CDN {host} body: {e}"),
+                    },
+                    Err(e) => last_err = format!("CDN {host} HTTP: {e}"),
+                },
+                Err(e) => last_err = format!("CDN {host}: {e}"),
+            }
+        }
+        let zipped = zipped_opt.ok_or_else(|| format!("CDN manifest {}: {last_err}", spec.depot_id))?;
         let mut manifest = DepotManifest::from_cdn_zip(&zipped)?;
         manifest.decrypt_names(&spec.depot_key)?;
         total_bytes = total_bytes.saturating_add(manifest.original_size);
@@ -592,7 +610,7 @@ where
     struct ChunkJob {
         depot_id: u32,
         key: Arc<Vec<u8>>,
-        file: Arc<File>,
+        target_path: Arc<PathBuf>,
         file_label: Arc<str>,
         sha: Vec<u8>,
         offset: u64,
@@ -633,40 +651,42 @@ where
             let existed_same_size = fs::metadata(&target)
                 .map(|m| m.is_file() && m.len() == entry.size)
                 .unwrap_or(false);
-            let file = OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .open(&target)
-                .map_err(|e| format!("open {}: {e}", target.display()))?;
-            if !existed_same_size {
-                let _ = file.set_len(entry.size);
-            }
-            let file_arc = Arc::new(file);
+            let target_arc = Arc::new(target.clone());
             let label_arc: Arc<str> = Arc::from(entry.name.as_str());
 
-            for chunk in &entry.chunks {
-                // Fast SHA-1 resume: skip chunk if already intact on disk
-                if existed_same_size && chunk.size > 0 && chunk.size <= MAX_CHUNK_SIZE as u32
-                {
-                    let mut existing = vec![0u8; chunk.size as usize];
-                    if file_arc.read_exact_at(&mut existing, chunk.offset).is_ok()
-                        && Sha1::digest(&existing).as_slice() == chunk.sha.as_slice()
-                    {
-                        skipped_bytes = skipped_bytes.saturating_add(chunk.size as u64);
-                        continue;
-                    }
+            {
+                let file = OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .write(true)
+                    .open(&target)
+                    .map_err(|e| format!("open {}: {e}", target.display()))?;
+                if !existed_same_size {
+                    let _ = file.set_len(entry.size);
                 }
-                jobs.push(ChunkJob {
-                    depot_id: manifest.depot_id,
-                    key: Arc::clone(&key_arc),
-                    file: Arc::clone(&file_arc),
-                    file_label: Arc::clone(&label_arc),
-                    sha: chunk.sha.clone(),
-                    offset: chunk.offset,
-                    seq: seq_counter,
-                });
-                seq_counter = seq_counter.wrapping_add(1);
+                for chunk in &entry.chunks {
+                    // Fast SHA-1 resume: skip chunk if already intact on disk
+                    if existed_same_size && chunk.size > 0 && chunk.size <= MAX_CHUNK_SIZE as u32 {
+                        let mut existing = vec![0u8; chunk.size as usize];
+                        if file.read_exact_at(&mut existing, chunk.offset).is_ok()
+                            && Sha1::digest(&existing).as_slice() == chunk.sha.as_slice()
+                        {
+                            skipped_bytes = skipped_bytes.saturating_add(chunk.size as u64);
+                            continue;
+                        }
+                    }
+                    jobs.push(ChunkJob {
+                        depot_id: manifest.depot_id,
+                        key: Arc::clone(&key_arc),
+                        target_path: Arc::clone(&target_arc),
+                        file_label: Arc::clone(&label_arc),
+                        sha: chunk.sha.clone(),
+                        offset: chunk.offset,
+                        seq: seq_counter,
+                    });
+                    seq_counter = seq_counter.wrapping_add(1);
+                }
+                // `file` drops immediately here — at most 1 FD open during Phase A (zero EMFILE!)
             }
         }
     }
@@ -676,7 +696,14 @@ where
     let done_bytes = Arc::new(AtomicU64::new(skipped_bytes));
     let downloaded_bytes = Arc::new(AtomicU64::new(0));
     let last_emit = Arc::new(Mutex::new(Instant::now() - std::time::Duration::from_secs(1)));
-    let hosts_arc = Arc::new(cdn_hosts.to_vec());
+    let mut all_hosts = cdn_hosts.to_vec();
+    let fallback_cdn = "fastly.cdn.steampipe.steamcontent.com".to_string();
+    if !all_hosts.contains(&fallback_cdn) {
+        all_hosts.push(fallback_cdn);
+    }
+    let hosts_arc = Arc::new(all_hosts);
+    let fd_pool: Arc<Mutex<std::collections::HashMap<PathBuf, Arc<File>>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::with_capacity(32)));
     let sem = Arc::new(Semaphore::new(CDN_PARALLEL_WORKERS));
     let game_name_arc: Arc<str> = Arc::from(game_name);
 
@@ -734,6 +761,7 @@ where
 
         let http_c = http.clone();
         let hosts_c = Arc::clone(&hosts_arc);
+        let fd_pool_c = Arc::clone(&fd_pool);
         let cancel_c = Arc::clone(&cancel);
         let done_c = Arc::clone(&done_bytes);
         let dl_c = Arc::clone(&downloaded_bytes);
@@ -756,7 +784,12 @@ where
                 }
                 let host = &hosts_c[(job.seq + attempt) % hosts_c.len()];
                 let url = format!("https://{host}/depot/{}/chunk/{sha_hex}", job.depot_id);
-                match http_c.get(&url).send().await {
+                match http_c
+                    .get(&url)
+                    .timeout(std::time::Duration::from_secs(20))
+                    .send()
+                    .await
+                {
                     Ok(resp) if resp.status().is_success() => match resp.bytes().await {
                         Ok(raw) => {
                             let key_b = Arc::clone(&job.key);
@@ -788,12 +821,32 @@ where
                 )
             })?;
             let plain_len = plain.len() as u64;
-            let file_w = Arc::clone(&job.file);
+            let path_w = Arc::clone(&job.target_path);
+            let pool_w = Arc::clone(&fd_pool_c);
             let off = job.offset;
-            tokio::task::spawn_blocking(move || file_w.write_all_at(&plain, off))
-                .await
-                .map_err(|e| format!("join pwrite: {e}"))?
-                .map_err(|e| format!("pwrite {}: {e}", job.file_label))?;
+            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                let file_arc = {
+                    let mut guard = pool_w.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(existing) = guard.get(path_w.as_ref()) {
+                        Arc::clone(existing)
+                    } else {
+                        if guard.len() >= 32 {
+                            guard.clear();
+                        }
+                        let opened = Arc::new(
+                            OpenOptions::new()
+                                .write(true)
+                                .open(path_w.as_ref())?,
+                        );
+                        guard.insert((*path_w).clone(), Arc::clone(&opened));
+                        opened
+                    }
+                };
+                file_arc.write_all_at(&plain, off)
+            })
+            .await
+            .map_err(|e| format!("join pwrite: {e}"))?
+            .map_err(|e| format!("pwrite {}: {e}", job.file_label))?;
 
             let total_done = done_c.fetch_add(plain_len, Ordering::Relaxed) + plain_len;
             let net_done = dl_c.fetch_add(plain_len, Ordering::Relaxed) + plain_len;

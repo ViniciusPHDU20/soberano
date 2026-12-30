@@ -31,6 +31,9 @@ Uso:\n\
   soberano-bigpicture-rs --material <slug>      Material: auto | obsidian-cinema | deck-oled | prism-glass |\n\
                                                 aurora-acrylic | cyber-hud | carbon-forge | arcade-wireframe |\n\
                                                 ceramic-tactile | editorial-paper | phosphor-crt | matte-studio\n\
+  soberano-bigpicture-rs --tab <aba>            Aba inicial: todos | instalados | nuvem | recentes | favoritos | proton | nativos\n\
+  soberano-bigpicture-rs --qr-login             Abre direto no modal 10-foot de login Steam Guard QR Code\n\
+  soberano-bigpicture-rs --storage              Abre direto no Gestor de Armazenamento Steam (discos, mover jogos, cache)\n\
   soberano-bigpicture-rs --quick-access         Abre com a gaveta Sistema visível\n\
   soberano-bigpicture-rs --customize            Abre com a gaveta Visual & Materiais visível\n\
   soberano-bigpicture-rs --scan                 Exibe diagnóstico das bibliotecas Steam e artes locais\n\
@@ -41,7 +44,9 @@ Uso:\n\
 
 fn cmd_scan() {
     let cfg = BigPictureConfig::load();
-    let snap = steam::scan_steam_library();
+    let snap = steam::scan_steam_library_with_backend(false);
+    let installed_count = snap.games.iter().filter(|g| g.installed).count();
+    let cloud_count = snap.games.len().saturating_sub(installed_count);
     println!("=== SOBERANO BIG PICTURE {VERSION} — DIAGNÓSTICO ===");
     println!(
         "Steam root      : {}",
@@ -51,9 +56,14 @@ fn cmd_scan() {
             .unwrap_or_else(|| "não encontrado".into())
     );
     println!(
-        "Soberano Steam  : {} | Steam CLI: {}",
-        if snap.has_soberano_steam { "sim" } else { "não" },
-        if snap.has_steam_cli { "sim" } else { "não" }
+        "Soberano Steam  : {} | Steam CLI: {} | Conta: {}",
+        if snap.has_soberano_steam { "sim (headless integrado)" } else { "não" },
+        if snap.has_steam_cli { "sim" } else { "não" },
+        if snap.logged_in {
+            format!("{} ({})", snap.account_name, snap.steam_id)
+        } else {
+            "não conectado".into()
+        }
     );
     println!(
         "Config atual    : layout={} | material={} | console_puro={} | opacidade={}% | escala={}%",
@@ -74,18 +84,31 @@ fn cmd_scan() {
             d.path.display()
         );
     }
-    println!("\nJogos instalados ({}):", snap.games.len());
-    for g in &snap.games {
+    println!(
+        "\nJogos descobertos: {} instalados | {} na nuvem (total {})",
+        installed_count,
+        cloud_count,
+        snap.games.len()
+    );
+    for g in snap.games.iter().take(25) {
         println!(
-            "  {:>7} | {:<34} | {:>9} | {:<12} | cover={} hero={} logo={}",
+            "  {:>7} | {:<32} | {:<9} | {:>9} | {:<12} | cover={} hero={} logo={}",
             g.app_id,
-            g.name.chars().take(34).collect::<String>(),
-            steam::format_bytes(g.size_on_disk),
+            g.name.chars().take(32).collect::<String>(),
+            if g.installed { "INSTALADO" } else { "NUVEM" },
+            if g.installed {
+                steam::format_bytes(g.size_on_disk)
+            } else {
+                "-".into()
+            },
             g.platform.badge(),
             if g.art.cover.is_some() { "✓" } else { "-" },
             if g.art.hero.is_some() { "✓" } else { "-" },
             if g.art.logo.is_some() { "✓" } else { "-" },
         );
+    }
+    if snap.games.len() > 25 {
+        println!("  ... +{} títulos na biblioteca", snap.games.len() - 25);
     }
 }
 
@@ -98,6 +121,9 @@ fn main() -> ExitCode {
         force_intro: false,
         layout_override: None,
         material_override: None,
+        start_tab: None,
+        open_qr_login: false,
+        open_storage_manager: false,
         start_drawer: StartDrawer::None,
     };
 
@@ -138,6 +164,14 @@ fn main() -> ExitCode {
             }
             "--quick-access" => opts.start_drawer = StartDrawer::QuickAccess,
             "--customize" => opts.start_drawer = StartDrawer::Customize,
+            "--qr-login" => opts.open_qr_login = true,
+            "--storage" => opts.open_storage_manager = true,
+            "--tab" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    opts.start_tab = Some(v.clone());
+                }
+            }
             "--layout" => {
                 i += 1;
                 if let Some(v) = args.get(i) {
