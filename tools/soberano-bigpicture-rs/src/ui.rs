@@ -285,23 +285,82 @@ fn build_keys_hud_window(app: &Application) {
     window.set_child(Some(&card));
 
     let key_ctl = EventControllerKey::new();
+    key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let w_esc = window.clone();
+    let card_k = card.clone();
     key_ctl.connect_key_pressed(move |_, key, _, _| {
-        if matches!(
-            key,
+        match key {
             gdk::Key::Escape
-                | gdk::Key::q
-                | gdk::Key::Q
-                | gdk::Key::h
-                | gdk::Key::H
-                | gdk::Key::question
-        ) {
-            w_esc.close();
-            return glib::Propagation::Stop;
+            | gdk::Key::q
+            | gdk::Key::Q
+            | gdk::Key::h
+            | gdk::Key::H
+            | gdk::Key::question => {
+                w_esc.close();
+                glib::Propagation::Stop
+            }
+            gdk::Key::Left | gdk::Key::Up => {
+                step_container_focus(&w_esc, card_k.upcast_ref(), -1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Right | gdk::Key::Down => {
+                step_container_focus(&w_esc, card_k.upcast_ref(), 1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space => {
+                if !activate_focused_control(&w_esc, card_k.upcast_ref()) {
+                    w_esc.close();
+                }
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
         }
-        glib::Propagation::Proceed
     });
     window.add_controller(key_ctl);
+
+    // Full evdev gamepad support inside the standalone --keys HUD as well!
+    let (pad_tx, pad_rx) = mpsc::channel::<GamepadEvent>();
+    let pad_guard = Rc::new(RefCell::new(Some(spawn_gamepad_listener(pad_tx))));
+    {
+        let w_pad = window.clone();
+        let card_pad = card.clone();
+        let guard_keep = Rc::clone(&pad_guard);
+        glib::timeout_add_local(Duration::from_millis(24), move || {
+            if !w_pad.is_visible() {
+                *guard_keep.borrow_mut() = None;
+                return glib::ControlFlow::Break;
+            }
+            while let Ok(ev) = pad_rx.try_recv() {
+                if let GamepadEvent::Action(act) = ev {
+                    match act {
+                        PadAction::Back | PadAction::Shortcuts => w_pad.close(),
+                        PadAction::Left | PadAction::Up => {
+                            step_container_focus(&w_pad, card_pad.upcast_ref(), -1);
+                        }
+                        PadAction::Right | PadAction::Down => {
+                            step_container_focus(&w_pad, card_pad.upcast_ref(), 1);
+                        }
+                        PadAction::Confirm => {
+                            if !activate_focused_control(&w_pad, card_pad.upcast_ref()) {
+                                w_pad.close();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+    {
+        let guard_drop = Rc::clone(&pad_guard);
+        window.connect_close_request(move |_| {
+            *guard_drop.borrow_mut() = None;
+            glib::Propagation::Proceed
+        });
+    }
+
+    focus_first_control(&window, card.upcast_ref());
     window.present();
 }
 
@@ -612,10 +671,11 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         ("X", "Detalhes"),
         ("Y", "Favorito"),
         ("LB/RB", "Abas"),
-        ("F1", "Sistema"),
-        ("F2", "Visual"),
-        ("F3", "Discos"),
-        ("Esc", "Voltar"),
+        ("Start / F1", "Sistema"),
+        ("Select / F2", "Visual"),
+        ("L3 / F3", "Discos"),
+        ("R3 / Guide / ?", "Atalhos"),
+        ("B / Esc", "Voltar"),
     ];
     for (k, desc) in hints {
         let kl = Label::new(Some(k));
@@ -2022,6 +2082,188 @@ fn apply_layout_stage_sizing(
     }
 }
 
+/// Recursively collects visible, sensitive 10-foot interactive controls inside a modal
+/// or drawer container (skipping hidden widgets and inactive `gtk4::Stack` pages).
+fn collect_focusable_controls(root: &gtk4::Widget, out: &mut Vec<gtk4::Widget>) {
+    if !root.is_visible() || !root.is_sensitive() {
+        return;
+    }
+    if root.is::<Button>()
+        || root.is::<gtk4::ToggleButton>()
+        || root.is::<Switch>()
+        || root.is::<Scale>()
+        || root.is::<gtk4::CheckButton>()
+    {
+        if root.is_focusable() {
+            out.push(root.clone());
+        }
+        return;
+    }
+    if let Some(stack) = root.downcast_ref::<Stack>() {
+        if let Some(vis) = stack.visible_child() {
+            collect_focusable_controls(&vis, out);
+        }
+        return;
+    }
+    let mut child = root.first_child();
+    while let Some(w) = child {
+        collect_focusable_controls(&w, out);
+        child = w.next_sibling();
+    }
+}
+
+fn scroll_widget_into_view(target: &gtk4::Widget) {
+    let mut cur = target.parent();
+    while let Some(parent) = cur {
+        if let Some(sw) = parent.downcast_ref::<ScrolledWindow>() {
+            if let Some(child) = sw.child() {
+                if let Some(bounds) = target.compute_bounds(&child) {
+                    let vadj = sw.vadjustment();
+                    let top = bounds.y() as f64;
+                    let bot = (bounds.y() + bounds.height()) as f64;
+                    let cur_v = vadj.value();
+                    let page = vadj.page_size();
+                    if page > 1.0 {
+                        if top < cur_v + 24.0 {
+                            vadj.set_value((top - 24.0).max(vadj.lower()));
+                        } else if bot > cur_v + page - 24.0 {
+                            let max_v = (vadj.upper() - page).max(vadj.lower());
+                            vadj.set_value((bot - page + 24.0).min(max_v));
+                        }
+                    }
+                }
+            }
+            break;
+        }
+        cur = parent.parent();
+    }
+}
+
+fn focus_first_control(window: &ApplicationWindow, container: &gtk4::Widget) {
+    let mut controls = Vec::new();
+    collect_focusable_controls(container, &mut controls);
+    if let Some(first) = controls.first() {
+        first.grab_focus();
+        scroll_widget_into_view(first);
+    } else {
+        gtk4::prelude::GtkWindowExt::set_focus(window, Option::<&gtk4::Widget>::None);
+    }
+}
+
+fn step_container_focus(window: &ApplicationWindow, container: &gtk4::Widget, delta: isize) -> bool {
+    let mut controls = Vec::new();
+    collect_focusable_controls(container, &mut controls);
+    if controls.is_empty() {
+        return false;
+    }
+    let focused = gtk4::prelude::GtkWindowExt::focus(window);
+    let cur_idx = focused
+        .as_ref()
+        .and_then(|f| controls.iter().position(|w| w == f));
+    let len = controls.len() as isize;
+    let next_idx = match cur_idx {
+        Some(i) => ((i as isize + delta).rem_euclid(len)) as usize,
+        None => {
+            if delta >= 0 {
+                0
+            } else {
+                controls.len() - 1
+            }
+        }
+    };
+    let target = &controls[next_idx];
+    target.grab_focus();
+    scroll_widget_into_view(target);
+    true
+}
+
+fn activate_focused_control(window: &ApplicationWindow, container: &gtk4::Widget) -> bool {
+    let mut controls = Vec::new();
+    collect_focusable_controls(container, &mut controls);
+    if controls.is_empty() {
+        return false;
+    }
+    let focused = gtk4::prelude::GtkWindowExt::focus(window)
+        .filter(|f| controls.iter().any(|w| w == f))
+        .unwrap_or_else(|| {
+            controls[0].grab_focus();
+            controls[0].clone()
+        });
+    if let Some(btn) = focused.downcast_ref::<Button>() {
+        btn.emit_clicked();
+        return true;
+    }
+    if let Some(sw) = focused.downcast_ref::<Switch>() {
+        sw.set_active(!sw.is_active());
+        return true;
+    }
+    if let Some(tb) = focused.downcast_ref::<gtk4::ToggleButton>() {
+        tb.set_active(!tb.is_active());
+        return true;
+    }
+    if let Some(cb) = focused.downcast_ref::<gtk4::CheckButton>() {
+        cb.set_active(!cb.is_active());
+        return true;
+    }
+    false
+}
+
+fn adjust_focused_scale(window: &ApplicationWindow, container: &gtk4::Widget, delta: f64) -> bool {
+    let Some(focused) = gtk4::prelude::GtkWindowExt::focus(window) else {
+        return false;
+    };
+    let mut controls = Vec::new();
+    collect_focusable_controls(container, &mut controls);
+    if !controls.iter().any(|w| w == &focused) {
+        return false;
+    }
+    if let Some(sc) = focused.downcast_ref::<Scale>() {
+        let adj = sc.adjustment();
+        let next = (sc.value() + delta).clamp(adj.lower(), adj.upper());
+        sc.set_value(next);
+        return true;
+    }
+    false
+}
+
+fn adjust_console_volume(st: &Rc<AppState>, delta: i32) {
+    let cur = st.qa_vol_scale.value().round() as i32;
+    let next = (cur + delta).clamp(0, 150) as u8;
+    if delta > 0 {
+        let _ = std::process::Command::new("wpctl")
+            .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+            .status();
+    }
+    set_volume_pct(next);
+    st.updating_vol_slider.set(true);
+    st.qa_vol_scale.set_value(next as f64);
+    st.qa_vol_lbl.set_text(&format!("{next}%"));
+    st.updating_vol_slider.set(false);
+    show_toast(st, &format!("🔊 Volume do console: {next}%"));
+}
+
+fn toggle_console_mute(st: &Rc<AppState>) {
+    toggle_mute();
+    show_toast(st, "🔇 Áudio do console alternado (Mudo / Ativo)");
+}
+
+fn step_storage_drive_tab(st: &Rc<AppState>, delta: isize) {
+    let total_tabs = st
+        .storage_snapshot
+        .borrow()
+        .as_ref()
+        .map(|s| s.drives.len() + 1)
+        .unwrap_or(0);
+    if total_tabs == 0 {
+        return;
+    }
+    let cur = *st.storage_selected_tab.borrow() as isize;
+    let next = (cur + delta).rem_euclid(total_tabs as isize) as usize;
+    *st.storage_selected_tab.borrow_mut() = next;
+    render_storage_manager_modal(st);
+    play_ui_sound("workspace", st.cfg.borrow().sounds_enabled);
+}
+
 fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
     if st.console_intro.is_active() {
         st.console_intro.skip();
@@ -2029,36 +2271,128 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
     }
     let sounds = st.cfg.borrow().sounds_enabled;
 
+    // Global console chords always work regardless of active modal/drawer!
+    match action {
+        PadAction::VolumeUp => {
+            adjust_console_volume(st, 5);
+            return;
+        }
+        PadAction::VolumeDown => {
+            adjust_console_volume(st, -5);
+            return;
+        }
+        PadAction::ToggleMute => {
+            toggle_console_mute(st);
+            return;
+        }
+        PadAction::ToggleFullscreen => {
+            if st.window.is_fullscreen() {
+                st.window.unfullscreen();
+            } else {
+                st.window.fullscreen();
+            }
+            return;
+        }
+        PadAction::Shortcuts => {
+            toggle_keys_modal(st);
+            return;
+        }
+        PadAction::Storage => {
+            if st.storage_backdrop.is_visible() {
+                st.storage_backdrop.set_visible(false);
+                st.dim_scrim.set_visible(any_overlay_visible(st));
+                play_ui_sound("close", sounds);
+            } else {
+                open_storage_manager_modal(st);
+            }
+            return;
+        }
+        _ => {}
+    }
+
     if st.storage_backdrop.is_visible() {
-        if matches!(action, PadAction::Back) {
-            st.storage_backdrop.set_visible(false);
-            st.dim_scrim.set_visible(any_overlay_visible(st));
-            play_ui_sound("close", sounds);
+        match action {
+            PadAction::Back => {
+                st.storage_backdrop.set_visible(false);
+                st.dim_scrim.set_visible(any_overlay_visible(st));
+                play_ui_sound("close", sounds);
+            }
+            PadAction::PrevTab => step_storage_drive_tab(st, -1),
+            PadAction::NextTab => step_storage_drive_tab(st, 1),
+            PadAction::Up | PadAction::Left => {
+                if step_container_focus(&st.window, st.storage_backdrop.upcast_ref(), -1) {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Down | PadAction::Right => {
+                if step_container_focus(&st.window, st.storage_backdrop.upcast_ref(), 1) {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Confirm => {
+                activate_focused_control(&st.window, st.storage_backdrop.upcast_ref());
+            }
+            _ => {}
         }
         return;
     }
 
     if st.qr_backdrop.is_visible() {
-        if matches!(action, PadAction::Back) {
-            close_qr_login_modal(st);
+        match action {
+            PadAction::Back => close_qr_login_modal(st),
+            PadAction::Left | PadAction::Up => {
+                step_container_focus(&st.window, st.qr_backdrop.upcast_ref(), -1);
+            }
+            PadAction::Right | PadAction::Down => {
+                step_container_focus(&st.window, st.qr_backdrop.upcast_ref(), 1);
+            }
+            PadAction::Confirm => {
+                activate_focused_control(&st.window, st.qr_backdrop.upcast_ref());
+            }
+            _ => {}
         }
         return;
     }
 
     if st.drive_backdrop.is_visible() {
-        if matches!(action, PadAction::Back) {
-            st.drive_backdrop.set_visible(false);
-            st.dim_scrim.set_visible(any_overlay_visible(st));
-            play_ui_sound("close", sounds);
+        match action {
+            PadAction::Back => {
+                st.drive_backdrop.set_visible(false);
+                st.dim_scrim.set_visible(any_overlay_visible(st));
+                play_ui_sound("close", sounds);
+            }
+            PadAction::Up | PadAction::Left => {
+                if step_container_focus(&st.window, st.drive_backdrop.upcast_ref(), -1) {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Down | PadAction::Right => {
+                if step_container_focus(&st.window, st.drive_backdrop.upcast_ref(), 1) {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Confirm => {
+                activate_focused_control(&st.window, st.drive_backdrop.upcast_ref());
+            }
+            _ => {}
         }
         return;
     }
 
     if st.keys_backdrop.is_visible() {
-        if matches!(action, PadAction::Back | PadAction::Confirm) {
-            st.keys_backdrop.set_visible(false);
-            st.dim_scrim.set_visible(any_overlay_visible(st));
-            play_ui_sound("close", sounds);
+        match action {
+            PadAction::Back | PadAction::Confirm => {
+                st.keys_backdrop.set_visible(false);
+                st.dim_scrim.set_visible(any_overlay_visible(st));
+                play_ui_sound("close", sounds);
+            }
+            PadAction::Left | PadAction::Up => {
+                step_container_focus(&st.window, st.keys_backdrop.upcast_ref(), -1);
+            }
+            PadAction::Right | PadAction::Down => {
+                step_container_focus(&st.window, st.keys_backdrop.upcast_ref(), 1);
+            }
+            _ => {}
         }
         return;
     }
@@ -2070,10 +2404,22 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
                 st.dim_scrim.set_visible(any_overlay_visible(st));
                 play_ui_sound("close", sounds);
             }
+            PadAction::Up | PadAction::Left => {
+                if step_container_focus(&st.window, st.details_backdrop.upcast_ref(), -1) {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Down | PadAction::Right => {
+                if step_container_focus(&st.window, st.details_backdrop.upcast_ref(), 1) {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
             PadAction::Confirm => {
-                st.details_backdrop.set_visible(false);
-                st.dim_scrim.set_visible(any_overlay_visible(st));
-                primary_action_selected_game(st);
+                if !activate_focused_control(&st.window, st.details_backdrop.upcast_ref()) {
+                    st.details_backdrop.set_visible(false);
+                    st.dim_scrim.set_visible(any_overlay_visible(st));
+                    primary_action_selected_game(st);
+                }
             }
             _ => {}
         }
@@ -2085,16 +2431,9 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
             PadAction::Back => {
                 set_drawer_page(st, None);
                 play_ui_sound("close", sounds);
-                return;
             }
-            PadAction::QuickAccess => {
-                toggle_drawer(st, "qa");
-                return;
-            }
-            PadAction::Appearance => {
-                toggle_drawer(st, "ui");
-                return;
-            }
+            PadAction::QuickAccess => toggle_drawer(st, "qa"),
+            PadAction::Appearance => toggle_drawer(st, "ui"),
             PadAction::PrevTab | PadAction::NextTab => {
                 let next = if st.drawer_stack.visible_child_name().as_deref() == Some("qa") {
                     "ui"
@@ -2103,10 +2442,37 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
                 };
                 set_drawer_page(st, Some(next));
                 play_ui_sound("workspace", sounds);
-                return;
+            }
+            PadAction::Up => {
+                if step_container_focus(&st.window, st.drawer_stack.upcast_ref(), -1) {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Down => {
+                if step_container_focus(&st.window, st.drawer_stack.upcast_ref(), 1) {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Left => {
+                if !adjust_focused_scale(&st.window, st.drawer_stack.upcast_ref(), -5.0)
+                    && step_container_focus(&st.window, st.drawer_stack.upcast_ref(), -1)
+                {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Right => {
+                if !adjust_focused_scale(&st.window, st.drawer_stack.upcast_ref(), 5.0)
+                    && step_container_focus(&st.window, st.drawer_stack.upcast_ref(), 1)
+                {
+                    play_ui_sound("workspace", sounds);
+                }
+            }
+            PadAction::Confirm => {
+                activate_focused_control(&st.window, st.drawer_stack.upcast_ref());
             }
             _ => {}
         }
+        return;
     }
 
     match action {
@@ -2118,6 +2484,14 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
         }
         PadAction::Down => {
             let step = grid_stride(st.cfg.borrow().layout);
+            move_selection(st, step as isize);
+        }
+        PadAction::PagePrev => {
+            let step = (grid_stride(st.cfg.borrow().layout) * 2).max(4);
+            move_selection(st, -(step as isize));
+        }
+        PadAction::PageNext => {
+            let step = (grid_stride(st.cfg.borrow().layout) * 2).max(4);
             move_selection(st, step as isize);
         }
         PadAction::Confirm => primary_action_selected_game(st),
@@ -2148,6 +2522,12 @@ fn dispatch_pad_action(st: &Rc<AppState>, action: PadAction) {
                 toggle_drawer(st, "qa");
             }
         }
+        PadAction::Storage
+        | PadAction::Shortcuts
+        | PadAction::VolumeUp
+        | PadAction::VolumeDown
+        | PadAction::ToggleMute
+        | PadAction::ToggleFullscreen => {}
     }
 }
 
@@ -2214,6 +2594,7 @@ fn set_drawer_page(st: &Rc<AppState>, page: Option<&str>) {
                 st.drawer_tab_ui.add_css_class("active");
                 st.drawer_tab_qa.remove_css_class("active");
             }
+            focus_first_control(&st.window, st.drawer_stack.upcast_ref());
         }
         None => {
             st.drawer_box.set_visible(false);
@@ -2251,6 +2632,7 @@ fn toggle_keys_modal(st: &Rc<AppState>) {
         st.drawer_box.set_visible(false);
         st.keys_backdrop.set_visible(true);
         st.dim_scrim.set_visible(true);
+        focus_first_control(&st.window, st.keys_backdrop.upcast_ref());
         play_ui_sound("open", sounds);
     } else {
         st.keys_backdrop.set_visible(false);
@@ -2306,17 +2688,20 @@ fn build_keybinds_card<F: Fn() + 'static>(
     cols.set_row_spacing(12);
     cols.set_column_homogeneous(true);
 
-    let col_pad = make_drawer_card("Controle Gamepad (evdev) & Biblioteca");
+    let col_pad = make_drawer_card("Controle Gamepad (evdev — 100% sem teclado)");
     let pad_rows = [
-        ("D-Pad / Analógico", "Navegar pelos jogos da biblioteca"),
-        ("A  /  Enter / Espaço", "Jogar / Confirmar seleção"),
-        ("B  /  Esc / Backspace", "Voltar / Fechar painel"),
-        ("X  /  I", "Detalhes do jogo e Verificação SHA-1"),
-        ("Y  /  F", "Adicionar ou remover dos Favoritos"),
-        ("LB / RB  ou  Q / E", "Trocar aba (Todos, Recentes, Favoritos...)"),
-        ("Menu / F1", "Gaveta Sistema (Conta Steam, Áudio, Energia)"),
-        ("View / F2", "Gaveta Visual (4 Layouts e 12 Materiais)"),
-        ("F3", "Gestor de Armazenamento (Discos, Mover Jogos, Cache)"),
+        ("D-Pad / Analógico", "Navegar biblioteca, gavetas, discos e modais"),
+        ("A / ✕   (Enter)", "Jogar, instalar ou ativar botão focado"),
+        ("B / ○   (Esc)", "Voltar / fechar gaveta ou modal"),
+        ("X / □   (I)", "Detalhes do jogo, Mover Disco & SHA-1"),
+        ("Y / △   (F)", "Adicionar ou remover dos Favoritos"),
+        ("LB / RB  (Q / E)", "Trocar abas (Biblioteca, Gavetas e Discos)"),
+        ("LT / RT", "Pular página rápida no catálogo"),
+        ("Start / Menu (F1)", "Gaveta Sistema (Conta QR, Áudio, Energia)"),
+        ("Select / View (F2)", "Gaveta Visual (4 Layouts & 12 Materiais)"),
+        ("L3  ou  Guide + Y", "Gestor de Armazenamento (F3)"),
+        ("R3 / Guide / Sel+Start", "Abrir ou fechar esta tela de Atalhos (?)"),
+        ("Guide + ↑/↓ · X · B", "Volume ±5% (ou LT/RT) · Mudo · Tela Cheia"),
     ];
     append_keybind_rows(&col_pad, &pad_rows);
 
@@ -2324,6 +2709,7 @@ fn build_keybinds_card<F: Fn() + 'static>(
     let sys_rows = [
         ("/ (Barra)", "Filtrar jogos pelo nome ou AppID"),
         ("?  ou  H", "Abrir / fechar esta lista de atalhos"),
+        ("F3", "Gestor de Armazenamento (Discos, Mover, Cache)"),
         ("F11", "Alternar modo tela cheia / janela"),
         ("Super + K / H", "Abrir HUD de atalhos mesmo sobre o jogo"),
         ("Super + O", "Abrir Mixer Áudio Soberano (PipeWire)"),
@@ -3264,6 +3650,7 @@ fn open_selected_details(st: &Rc<AppState>) {
 
     st.dim_scrim.set_visible(true);
     st.details_backdrop.set_visible(true);
+    focus_first_control(&st.window, st.details_backdrop.upcast_ref());
     play_ui_sound("open", st.cfg.borrow().sounds_enabled);
 }
 
@@ -3332,6 +3719,7 @@ fn open_qr_login_modal(st: &Rc<AppState>) {
     st.qr_status_lbl.set_text("Conectando aos servidores Steam CM...");
     st.dim_scrim.set_visible(true);
     st.qr_backdrop.set_visible(true);
+    focus_first_control(&st.window, st.qr_backdrop.upcast_ref());
     play_ui_sound("open", st.cfg.borrow().sounds_enabled);
 
     let (handle, rx) = match spawn_qr_auth_stream() {
@@ -3555,6 +3943,7 @@ fn open_drive_picker_modal(st: &Rc<AppState>, game: SteamGame, drives: Vec<Steam
 
     st.dim_scrim.set_visible(true);
     st.drive_backdrop.set_visible(true);
+    focus_first_control(&st.window, st.drive_backdrop.upcast_ref());
     play_ui_sound("open", st.cfg.borrow().sounds_enabled);
 }
 
@@ -3760,6 +4149,7 @@ fn reload_storage_snapshot_async(st: &Rc<AppState>, select_path: Option<String>)
             *st_poll.storage_snapshot.borrow_mut() = Some(snap);
             if st_poll.storage_backdrop.is_visible() {
                 render_storage_manager_modal(&st_poll);
+                focus_first_control(&st_poll.window, st_poll.storage_backdrop.upcast_ref());
             }
             glib::ControlFlow::Break
         }
@@ -4517,6 +4907,7 @@ fn open_move_drive_picker_modal(
 
     st.dim_scrim.set_visible(true);
     st.drive_backdrop.set_visible(true);
+    focus_first_control(&st.window, st.drive_backdrop.upcast_ref());
     play_ui_sound("open", st.cfg.borrow().sounds_enabled);
 }
 

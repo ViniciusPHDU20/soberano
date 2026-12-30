@@ -745,6 +745,17 @@ pub fn build_css(cfg: &BigPictureConfig) -> String {
         switch:checked {{\n\
             background-color: @accent_bg_color;\n\
         }}\n\
+        /* 10-foot Gamepad focus ring across all drawers & modals (100% Matugen) */\n\
+        .bp-modal button:focus,\n\
+        .bp-drawer button:focus,\n\
+        .bp-modal switch:focus,\n\
+        .bp-drawer switch:focus,\n\
+        .bp-modal scale:focus slider,\n\
+        .bp-drawer scale:focus slider {{\n\
+            border: 2px solid @accent_color;\n\
+            box-shadow: 0 0 0 3px alpha(@accent_color, 0.34);\n\
+            outline-style: none;\n\
+        }}\n\
         {resets}\n\
         {base_texture}\n\
         {mat_css}\n"
