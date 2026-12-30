@@ -458,6 +458,7 @@ BINARIES=(
     soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod
     soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd
     soberano-session-rs soberano-bar-rs soberano-files-rs soberano-welcome-rs
+    soberano-bigpicture-rs
 )
 if [ "$STEAM_FEATURE_STATE" = "enabled" ]; then
     BINARIES+=(soberano-steam-rs)
@@ -649,6 +650,7 @@ if [ ${#MISSING_LINKS[@]} -eq 0 ] && [ ${#DANGLING_LINKS[@]} -eq 0 ] && [ ${#CFG
     && [ -L "$HOME/.local/bin/soberano-session" ] \
     && [ -L "$HOME/.local/bin/soberano-files" ] \
     && [ -L "$HOME/.local/bin/soberano-welcome" ] \
+    && [ -L "$HOME/.local/bin/soberano-bigpicture" ] \
     && [ -L "$HOME/.local/bin/soberano-steam-feature" ] \
     && [ -L "$HOME/.local/bin/soberano-cleanup-legacy" ]; then
     rec_ok "Symlinks bin & ~/.config" "Todos os links de binários, atalhos e configs centrais (hypr/wayle/matugen) válidos"
@@ -783,8 +785,16 @@ if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
         elif [ ! -d /var/cache/soberano-greeter ]; then
             rec_warn "Soberano Greeter" "Ativo em greetd, mas cache /var/cache/soberano-greeter ausente"
             ROOT_ACTIONS+=("soberano-setup-greeter")
+        elif [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ] \
+            && [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] \
+            && { [ ! -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ] \
+                 || [ ! -x /usr/local/bin/soberano-bigpicture-session ] \
+                 || ! cmp -s /usr/local/bin/soberano-bigpicture-session "$DOTFILES_DIR/scripts/soberano-bigpicture-session" 2>/dev/null \
+                 || ! cmp -s /usr/share/wayland-sessions/soberano-bigpicture.desktop "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" 2>/dev/null; }; then
+            rec_warn "Soberano Greeter" "Sessão dedicada 0% desktop (Soberano Big Picture / F2) ausente ou desatualizada em /usr/share/wayland-sessions"
+            ROOT_ACTIONS+=("soberano-setup-greeter")
         else
-            rec_ok "Soberano Greeter" "Ativo em greetd e sincronizado (WGSL 60 FPS + fallback tuigreet)"
+            rec_ok "Soberano Greeter" "Ativo em greetd e sincronizado (WGSL 60 FPS + seletor F2 + sessão Console Puro)"
         fi
     else
         rec_ok "Soberano Greeter" "Outro gerenciador de login mantido (opt-in via soberano-setup-greeter)"

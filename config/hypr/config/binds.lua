@@ -212,6 +212,7 @@ hl.bind(mainMod .. " + SHIFT + M",   hl.dsp.exec_cmd(scriptsDir .. "/display-pic
 hl.bind(mainMod .. " + SHIFT + G",   hl.dsp.exec_cmd(scriptsDir .. "/GameMode.sh"))
 hl.bind(mainMod .. " + G",           hl.dsp.exec_cmd(scriptsDir .. "/GameMode.sh"))
 hl.bind(mainMod .. " + F1",          hl.dsp.exec_cmd(scriptsDir .. "/GameMode.sh"))
+hl.bind(mainMod .. " + SHIFT + B",   hl.dsp.exec_cmd(scriptsDir .. "/soberano-bigpicture-rs"))
 
 -- Power & Performance Profiles (Eco 0.61GHz / Balanced / Compute / Game)
 hl.bind(mainMod .. " + F2",          hl.dsp.exec_cmd(scriptsDir .. "/soberano-power-profile.sh --menu"))

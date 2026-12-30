@@ -1326,6 +1326,18 @@ Terminal=false
 Categories=System;Documentation;Settings;
 Keywords=welcome;boas-vindas;tour;apresentacao;pastas;arquitetura;guia;soberano;beastie;
 DESKTOP_EOF
+        cat > "$HOME/.local/share/applications/soberano-bigpicture.desktop" << DESKTOP_EOF
+[Desktop Entry]
+Type=Application
+Name=Soberano Big Picture
+GenericName=Modo Console 10-foot Steam
+Comment=Interface de console nativa em Rust + GTK4 com suporte a controle, 4 layouts, 12 materiais e Modo Console Puro
+Exec=${DOTFILES_DIR}/scripts/soberano-bigpicture-rs
+Icon=input-gaming
+Terminal=false
+Categories=Game;Amusement;
+Keywords=bigpicture;console;steam;jogos;games;gamepad;controle;soberano;
+DESKTOP_EOF
     fi
     if command -v xdg-mime >/dev/null 2>&1; then
         _cur_dir_mime="$(xdg-mime query default inode/directory 2>/dev/null || true)"
@@ -1399,6 +1411,9 @@ ln -sfn "$DOTFILES_DIR/scripts/soberano-files-rs" "$HOME/.local/bin/soberano-fil
 ln -sfn "$DOTFILES_DIR/scripts/soberano-files-rs" "$HOME/.local/bin/soberano-files" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-welcome-rs" "$HOME/.local/bin/soberano-welcome-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-welcome-rs" "$HOME/.local/bin/soberano-welcome" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-bigpicture-rs" "$HOME/.local/bin/soberano-bigpicture-rs" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-bigpicture-rs" "$HOME/.local/bin/soberano-bigpicture" 2>/dev/null || true
+ln -sfn "$DOTFILES_DIR/scripts/soberano-bigpicture-session" "$HOME/.local/bin/soberano-bigpicture-session" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audiod-rs" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod" "$HOME/.local/bin/soberano-audiod" 2>/dev/null || true
 ln -sfn "$DOTFILES_DIR/scripts/soberano-audiod-rs" "$HOME/.local/bin/soberano-audio" 2>/dev/null || true
@@ -1513,7 +1528,7 @@ fi
 
 # 10.2 Precompiled Binaries Architecture Compatibility Check
 info "Verificando compatibilidade dos binários compilados na CPU..."
-_CHECK_BINS=(wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd soberano-session-rs soberano-bar-rs)
+_CHECK_BINS=(wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-audiod soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-polkitd soberano-session-rs soberano-bar-rs soberano-files-rs soberano-welcome-rs soberano-bigpicture-rs)
 if [ "$INSTALL_SOBERANO_STEAM" = true ]; then
     _CHECK_BINS+=(soberano-steam-rs)
 fi
@@ -1621,6 +1636,16 @@ if [ "$DRY_RUN" != true ] && [ -x "$DOTFILES_DIR/scripts/soberano-migrate.sh" ];
     fi
 fi
 
+# 12a-bis. Sessão Wayland dedicada Soberano Big Picture (0% desktop, entrada passiva em /usr/share/wayland-sessions/)
+if [ "$DRY_RUN" != true ] \
+    && [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] \
+    && [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ]; then
+    if sudo -n true 2>/dev/null || [ "$INTERACTIVE" = true ]; then
+        sudo install -Dm755 "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null || true
+        sudo install -Dm644 "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null || true
+    fi
+fi
+
 # 12b. Soberano Greeter (greetd + motor 60 FPS WGSL nativo com fallback automático tuigreet)
 if [ "$INSTALL_GREETD" = true ] && [ "$DRY_RUN" != true ]; then
     info "Configurando login gráfico Soberano Greeter (greetd + WGSL 60 FPS)..."
@@ -1656,11 +1681,12 @@ if [ "$INTERACTIVE" = true ] && command -v dialog >/dev/null 2>&1; then
         --msgbox \
 "\Zb\Z2O Ecossistema Soberano está pronto para uso!\ZB\Zn
 
-\ZbPrincipais Atalhos (24 Ferramentas Nativas em Rust):\Zn
+\ZbPrincipais Atalhos (25 Ferramentas Nativas em Rust):\Zn
  • \ZbSuper + Enter:\Zn     Terminal Kitty
  • \ZbSuper + D / V / C:\Zn Launcher (13 layouts) / Clipboard Visual / Calculadora
  • \ZbPrint / Super + P:\Zn Captura + Editor Vetorial / Conta-Gotas 11x11
  • \ZbSuper + Ctrl + B:\Zn  Studio (48 Temas · 26 Barras · Menu · Bloqueio · Loja)
+ • \ZbSuper + Shift + B:\Zn Soberano Big Picture (Modo Console Steam · F2 no Login)
  • \ZbSuper + W / M:\Zn     Galeria Wallpapers + Oficina Steam / Monitores & Hz
  • \ZbSuper + A / Alt+Tab:\Zn Overview de Workspaces / Switcher Ao Vivo
  • \ZbSuper + L / X:\Zn     Bloqueio 60 FPS WGSL / Sessão & Hibernação S4

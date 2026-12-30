@@ -656,7 +656,22 @@ DESKTOP_EOF
     ln -sfn "$DOTFILES_DIR/scripts/soberano-files-rs" "$HOME/.local/bin/soberano-files" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-welcome-rs" "$HOME/.local/bin/soberano-welcome-rs" 2>/dev/null || true
     ln -sfn "$DOTFILES_DIR/scripts/soberano-welcome-rs" "$HOME/.local/bin/soberano-welcome" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-bigpicture-rs" "$HOME/.local/bin/soberano-bigpicture-rs" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-bigpicture-rs" "$HOME/.local/bin/soberano-bigpicture" 2>/dev/null || true
+    ln -sfn "$DOTFILES_DIR/scripts/soberano-bigpicture-session" "$HOME/.local/bin/soberano-bigpicture-session" 2>/dev/null || true
     mkdir -p "$HOME/.local/share/applications" 2>/dev/null || true
+    cat > "$HOME/.local/share/applications/soberano-bigpicture.desktop" << DESKTOP_EOF
+[Desktop Entry]
+Type=Application
+Name=Soberano Big Picture
+GenericName=Modo Console 10-foot Steam
+Comment=Interface de console nativa em Rust + GTK4 com suporte a controle, 4 layouts, 12 materiais e Modo Console Puro
+Exec=${DOTFILES_DIR}/scripts/soberano-bigpicture-rs
+Icon=input-gaming
+Terminal=false
+Categories=Game;Amusement;
+Keywords=bigpicture;console;steam;jogos;games;gamepad;controle;soberano;
+DESKTOP_EOF
     cat > "$HOME/.local/share/applications/soberano-welcome.desktop" << DESKTOP_EOF
 [Desktop Entry]
 Type=Application
@@ -823,6 +838,7 @@ LOCAL_BINARIES=(
     "scripts/soberano-session-rs"
     "scripts/soberano-files-rs"
     "scripts/soberano-welcome-rs"
+    "scripts/soberano-bigpicture-rs"
     "scripts/soberano-steam-rs"
 )
 BACKED_UP_RUNTIME=()
@@ -1182,7 +1198,7 @@ post_pull() {
     # 1. Selectively compile changed/missing/broken Rust crates FIRST so newly linked
     # tools and preset HUD daemons already run native code before restarting desktop UI.
     CRATES_TO_BUILD=()
-    _CANDIDATE_CRATES=(wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-session-rs soberano-bar-rs soberano-files-rs soberano-welcome-rs)
+    _CANDIDATE_CRATES=(wallpaper-picker-rs display-picker-rs soberano-cockpit-bar-rs soberano-draft-ruler-rs soberano-theme-hud-rs soberano-theme-rs soberano-overview-rs soberano-soundd-rs soberano-keybinds-rs soberano-hardware-menu-rs soberano-wallpaper-watcher-rs soberano-dashboard-rs soberano-cursors-gen-rs soberano-sysup-rs soberano-power-rs soberano-sounds-gen-rs soberano-lock-rs soberano-audiod-rs soberano-launcher-rs soberano-shot-rs soberano-polkit-rs soberano-session-rs soberano-bar-rs soberano-files-rs soberano-welcome-rs soberano-bigpicture-rs)
     if [ "$_steam_enabled" = true ]; then
         _CANDIDATE_CRATES+=(soberano-steam-rs)
     fi

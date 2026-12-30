@@ -349,6 +349,13 @@ echo ":: Configurando Soberano Greeter (greetd + motor 60 FPS WGSL, kb_layout=${
 sudo mkdir -p /etc/greetd /var/cache/tuigreet "$GREETER_CACHE/wayle" "$GREETER_CACHE/soberano-lock" /usr/local/bin /usr/local/libexec
 sudo install -m 0755 -o root -g root "$LOCK_BIN" /usr/local/bin/soberano-greeter
 
+# Instala/sincroniza a sessão dedicada 0% desktop (Soberano Big Picture) em /usr/share/wayland-sessions/
+if [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] \
+    && [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ]; then
+    sudo install -Dm755 -o root -g root "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session
+    sudo install -Dm644 -o root -g root "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop
+fi
+
 # Sanity-check installed system binary before changing any DM unit
 if ! WAYLAND_DISPLAY="" DISPLAY="" timeout 3 /usr/local/bin/soberano-greeter --check >/dev/null 2>&1; then
     echo "Erro: /usr/local/bin/soberano-greeter --check falhou; mantendo display manager atual intacto." >&2
@@ -525,8 +532,11 @@ if ! greeter_is_active; then
     exit 1
 fi
 
-echo "✓ Soberano Greeter (WGSL 60 FPS + fallback automático tuigreet) ativado e validado para o próximo boot!"
+echo "✓ Soberano Greeter (WGSL 60 FPS + seletor de sessão F2 + fallback automático tuigreet) ativado e validado para o próximo boot!"
 echo "  Tema, paleta Matugen, wallpaper e config do Bloqueio sincronizados em $GREETER_CACHE."
+if [ -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ]; then
+    echo "  Sessão Console Dedicada (0% Desktop) instalada — pressione F2 no Greeter para escolher Soberano Big Picture."
+fi
 
 # Optional removal of old DM package ONLY after greetd + soberano-greeter are verified active
 if [ "$REMOVE_OLD_DM" = true ] && [ -n "$COMPETING_DM" ]; then

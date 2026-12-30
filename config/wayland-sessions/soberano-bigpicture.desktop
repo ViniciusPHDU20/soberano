@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Soberano Big Picture
+Comment=Sessão Console Puro 0% Desktop (apenas Hyprland bare-metal, PipeWire, Big Picture e Steam)
+Exec=/usr/local/bin/soberano-bigpicture-session
+TryExec=/usr/local/bin/soberano-bigpicture-session
+Type=Application
+DesktopNames=Hyprland

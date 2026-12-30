@@ -28,6 +28,7 @@ enum Cmd {
     Greeter {
         config: Option<PathBuf>,
         cmd: Vec<String>,
+        sessions_dir: Option<PathBuf>,
         preview: bool,
     },
     Check { config: Option<PathBuf> },
@@ -44,6 +45,7 @@ fn parse_args() -> Result<Cmd, String> {
         .is_some_and(|a| a.ends_with("soberano-greeter"));
     let mut mode = if invoked_greeter { "greeter" } else { "run" };
     let mut greeter_cmd: Vec<String> = Vec::new();
+    let mut greeter_sessions_dir: Option<PathBuf> = None;
     let mut greeter_preview = false;
 
     let mut it = std::env::args().skip(1);
@@ -65,6 +67,12 @@ fn parse_args() -> Result<Cmd, String> {
                     .ok_or_else(|| "--cmd exige um comando de sessão".to_string())?;
                 greeter_cmd = c.split_whitespace().map(|s| s.to_string()).collect();
             }
+            "--sessions-dir" => {
+                let d = it
+                    .next()
+                    .ok_or_else(|| "--sessions-dir exige um diretório".to_string())?;
+                greeter_sessions_dir = Some(PathBuf::from(d));
+            }
             "--config" | "-c" => {
                 let p = it.next().ok_or_else(|| "--config exige um caminho".to_string())?;
                 config = Some(PathBuf::from(p));
@@ -84,6 +92,7 @@ fn parse_args() -> Result<Cmd, String> {
         "greeter" => Cmd::Greeter {
             config,
             cmd: greeter_cmd,
+            sessions_dir: greeter_sessions_dir,
             preview: greeter_preview,
         },
         _ => Cmd::Run { config },
@@ -190,6 +199,7 @@ AMBIENTE:\n  WAYLAND_DISPLAY, XDG_*, RUST_LOG=debug|info|warn\n"
         Cmd::Greeter {
             config,
             cmd,
+            sessions_dir,
             preview,
         } => {
             let paths = if preview {
@@ -204,7 +214,7 @@ AMBIENTE:\n  WAYLAND_DISPLAY, XDG_*, RUST_LOG=debug|info|warn\n"
                     theme::minimal(&paths)
                 }
             };
-            match greeter::run(theme, cmd, preview) {
+            match greeter::run(theme, cmd, sessions_dir, preview) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("soberano-greeter: {e}");

@@ -306,6 +306,14 @@ const SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         category: CategoryId::Utils,
+        name: "Soberano Big Picture (Modo Console)",
+        desc: "Interface 10-foot Steam com controle evdev, 4 layouts, 12 materiais e Modo Console Puro",
+        keys: &[("SUPER", "+"), ("SHIFT", "+"), ("B", "")],
+        search_tags: "bigpicture big picture console steam jogos games gamepad controle modo console puro",
+        requires_live_wallpaper: false,
+    },
+    ShortcutDef {
+        category: CategoryId::Utils,
         name: "Perfis de Energia",
         desc: "Eco, Balanced, Compute e Game (P/E cores)",
         keys: &[("SUPER", "+"), ("SHIFT", "+"), ("P", "")],

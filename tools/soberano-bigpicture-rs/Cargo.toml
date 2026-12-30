@@ -1,0 +1,20 @@
+[package]
+name = "soberano-bigpicture-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Soberano Big Picture — Console 10-foot nativo em Rust + GTK4 para Steam, com controle evdev, 4 layouts, 12 materiais, 49 temas Matugen e Quick Access Soberano"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_12"] }
+glib = "0.22"
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+soberano-theme-style = { path = "../soberano-theme-style" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

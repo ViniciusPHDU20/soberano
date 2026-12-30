@@ -26,7 +26,7 @@ log_success() { printf "${C_GREEN}✓${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1"; }
 log_warn()    { printf "${C_YELLOW}!${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1"; }
 log_err()     { printf "${C_RED}✗${C_RESET} ${C_BOLD}%s${C_RESET}\n" "$1" >&2; }
 
-ALL_CRATES=("wallpaper-picker-rs" "soberano-lwe-mouse-shim" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs" "soberano-lock-rs" "soberano-audiod-rs" "soberano-launcher-rs" "soberano-shot-rs" "soberano-polkit-rs" "soberano-session-rs" "soberano-bar-rs" "soberano-files-rs" "soberano-welcome-rs")
+ALL_CRATES=("wallpaper-picker-rs" "soberano-lwe-mouse-shim" "display-picker-rs" "soberano-cockpit-bar-rs" "soberano-draft-ruler-rs" "soberano-theme-hud-rs" "soberano-theme-rs" "soberano-overview-rs" "soberano-soundd-rs" "soberano-keybinds-rs" "soberano-hardware-menu-rs" "soberano-wallpaper-watcher-rs" "soberano-dashboard-rs" "soberano-cursors-gen-rs" "soberano-sysup-rs" "soberano-power-rs" "soberano-sounds-gen-rs" "soberano-lock-rs" "soberano-audiod-rs" "soberano-launcher-rs" "soberano-shot-rs" "soberano-polkit-rs" "soberano-session-rs" "soberano-bar-rs" "soberano-files-rs" "soberano-welcome-rs" "soberano-bigpicture-rs")
 FORCE=false
 IF_STALE=false
 IF_BROKEN=false
@@ -207,6 +207,8 @@ link_crate_binaries() {
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-welcome"
     elif [ "$crate" = "soberano-steam-rs" ]; then
         ln -sf "$bin_path" "$HOME/.local/bin/soberano-steam"
+    elif [ "$crate" = "soberano-bigpicture-rs" ]; then
+        ln -sf "$bin_path" "$HOME/.local/bin/soberano-bigpicture"
     elif [ "$crate" = "soberano-audiod-rs" ]; then
         # *`soberano-audiod` is the headless daemon/CLI (no GTK4 in its link line);
         #  `soberano-audio` is the GTK4 GUI.*

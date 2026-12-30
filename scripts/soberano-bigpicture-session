@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Soberano Big Picture — Sessão Console Dedicada (0% Desktop Carregado)
+#
+# Inicia um compositor Hyprland bare-metal contendo APENAS:
+#   - Hyprland mínimo (sem barra, sem blur, sem sombra, sem animações, sem shader)
+#   - PipeWire + WirePlumber + soberano-audiod (áudio nativo)
+#   - soberano-polkitd (opcional para prompts do sistema)
+#   - soberano-bigpicture-rs --dedicated-session (que lança soberano-steam-rs / steam)
+#
+# Mascara em runtime (tmpfs /run/user, sem tocar em ~/.config/systemd) o alvo
+# /usr/lib/systemd/user/hyprland-session.target que o próprio Hyprland dispara
+# ao iniciar — bloqueando na raiz 100% dos serviços visuais de desktop (barra,
+# Wayle, awww-daemon, HUDs, hyprpolkitagent, notificações) — e desmascara
+# automaticamente ao sair para o login normal.
+#
+# Uso:
+#   soberano-bigpicture-session                   # Inicia a sessão dedicada (via greeter/TTY)
+#   soberano-bigpicture-session --generate-only   # Apenas gera e valida o arquivo Lua
+# ==============================================================================
+set -euo pipefail
+
+HOME_DIR="${HOME:-$(getent passwd "$(id -un)" | cut -d: -f6)}"
+CACHE_DIR="${XDG_CACHE_HOME:-${HOME_DIR}/.cache}"
+CFG_LUA="${CACHE_DIR}/soberano-bigpicture-hyprland.lua"
+BP_RUNNER="${CACHE_DIR}/soberano-bigpicture-run.sh"
+SCRIPTS_DIR="${HOME_DIR}/dotfiles/scripts"
+
+export HOME="${HOME_DIR}"
+export PATH="${HOME_DIR}/.local/bin:${SCRIPTS_DIR}:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+
+mkdir -p "${CACHE_DIR}"
+
+BP_BIN="${SCRIPTS_DIR}/soberano-bigpicture-rs"
+[ -x "${BP_BIN}" ] || BP_BIN="${HOME_DIR}/.local/bin/soberano-bigpicture"
+[ -x "${BP_BIN}" ] || BP_BIN="$(command -v soberano-bigpicture-rs || command -v soberano-bigpicture || true)"
+
+if [ -z "${BP_BIN}" ] || [ ! -x "${BP_BIN}" ]; then
+    echo "soberano-bigpicture-session: binário soberano-bigpicture-rs não encontrado em ${SCRIPTS_DIR} ou PATH" >&2
+    exit 1
+fi
+
+AUDIOD_BIN="${SCRIPTS_DIR}/soberano-audiod"
+[ -x "${AUDIOD_BIN}" ] || AUDIOD_BIN="$(command -v soberano-audiod || true)"
+
+AUDIO_GUI="${SCRIPTS_DIR}/soberano-audiod-rs"
+[ -x "${AUDIO_GUI}" ] || AUDIO_GUI="$(command -v soberano-audiod-rs || command -v pavucontrol || true)"
+
+POLKIT_BIN="${SCRIPTS_DIR}/soberano-polkitd"
+[ -x "${POLKIT_BIN}" ] || POLKIT_BIN="$(command -v soberano-polkitd || true)"
+
+TERM_BIN="$(command -v kitty || command -v alacritty || command -v foot || echo kitty)"
+
+AUDIO_START_CMD="bash -c 'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP; systemctl --user start pipewire.service pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true"
+if [ -n "${AUDIOD_BIN}" ]; then
+    AUDIO_START_CMD="${AUDIO_START_CMD}; exec ${AUDIOD_BIN} daemon"
+fi
+AUDIO_START_CMD="${AUDIO_START_CMD}'"
+
+# Runner dedicado: garante encerramento limpo do compositor tanto em saída normal
+# quanto em crash/SIGKILL do soberano-bigpicture-rs (zero tela preta presa).
+cat > "${BP_RUNNER}" <<EOF
+#!/usr/bin/env bash
+"${BP_BIN}" --dedicated-session || true
+hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1 \\
+    || hyprctl dispatch exit >/dev/null 2>&1 \\
+    || { sid="\${XDG_SESSION_ID:-\$(loginctl show-user "\$USER" -p Display --value 2>/dev/null)}"; [ -n "\$sid" ] && loginctl terminate-session "\$sid"; } \\
+    || true
+EOF
+chmod 700 "${BP_RUNNER}"
+
+POLKIT_LINE=""
+if [ -n "${POLKIT_BIN}" ]; then
+    POLKIT_LINE="    hl.exec_cmd(\"${POLKIT_BIN}\")"
+fi
+
+AUDIO_BIND_LINE=""
+if [ -n "${AUDIO_GUI}" ]; then
+    if [[ "${AUDIO_GUI}" == *soberano-audiod-rs ]]; then
+        AUDIO_BIND_LINE="hl.bind(mod .. \" + O\",           hl.dsp.exec_cmd(\"${AUDIO_GUI} gui\"))"
+    else
+        AUDIO_BIND_LINE="hl.bind(mod .. \" + O\",           hl.dsp.exec_cmd(\"${AUDIO_GUI}\"))"
+    fi
+fi
+
+cat > "${CFG_LUA}" <<EOF
+-- Soberano Big Picture — Sessão Hyprland Console Dedicada (Auto-gerada)
+-- 0% Desktop: carrega APENAS Hyprland bare-metal + PipeWire/Áudio + Big Picture + Steam
+
+local home = os.getenv("HOME") or "${HOME_DIR}"
+pcall(dofile, home .. "/.config/hypr/config/monitors.lua")
+pcall(dofile, home .. "/.config/hypr/config/hardware.lua")
+pcall(dofile, home .. "/.config/hypr/config/inputs.lua")
+
+hl.env("XDG_CURRENT_DESKTOP", "Hyprland")
+hl.env("XDG_SESSION_TYPE", "wayland")
+hl.env("XDG_SESSION_DESKTOP", "Hyprland")
+hl.env("SOBERANO_BIGPICTURE_SESSION", "1")
+
+hl.config({
+    general = {
+        gaps_in = 0,
+        gaps_out = 0,
+        border_size = 0,
+        allow_tearing = true,
+    },
+    decoration = {
+        rounding = 0,
+        blur = { enabled = false },
+        shadow = { enabled = false },
+        screen_shader = "",
+    },
+    animations = {
+        enabled = false,
+    },
+    cursor = {
+        inactive_timeout = 5,
+    },
+    xwayland = {
+        force_zero_scaling = true,
+    },
+    misc = {
+        disable_hyprland_logo = true,
+        disable_splash_rendering = true,
+        disable_watchdog_warning = true,
+        force_default_wallpaper = 0,
+        background_color = 0x000000,
+        vrr = 1,
+    },
+    ecosystem = {
+        no_update_news = true,
+        no_donation_nag = true,
+    },
+})
+
+hl.on("hyprland.start", function()
+    hl.exec_cmd([[${AUDIO_START_CMD}]])
+${POLKIT_LINE}
+    hl.exec_cmd("${BP_RUNNER}")
+end)
+
+local mod = "SUPER"
+hl.bind(mod .. " + B",           hl.dsp.exec_cmd("${BP_BIN} --dedicated-session"))
+hl.bind(mod .. " + Return",      hl.dsp.exec_cmd("${TERM_BIN}"))
+${AUDIO_BIND_LINE}
+hl.bind(mod .. " + Q",           hl.dsp.window.close())
+hl.bind(mod .. " + F",           hl.dsp.window.fullscreen())
+hl.bind(mod .. " + SHIFT + Q",   hl.dsp.exit())
+hl.bind(mod .. " + CONTROL + R", hl.dsp.exec_cmd("systemctl reboot"))
+
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+"), { locked = true, repeating = true })
+hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"),        { locked = true, repeating = true })
+hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),       { locked = true })
+EOF
+
+chmod 600 "${CFG_LUA}"
+
+if [ "${1:-}" = "--generate-only" ]; then
+    echo "${CFG_LUA}"
+    exit 0
+fi
+
+# Bloqueia na raiz em runtime (tmpfs /run/user, precedência superior a /usr/lib/systemd/user)
+# o hyprland-session.target disparado pelo próprio Hyprland, impedindo que qualquer unit
+# de ~/.config/systemd/user/graphical-session.target.wants/ (barra, Wayle, awww, HUDs) suba.
+DESKTOP_UNITS=(
+    soberano-bar.service
+    soberano-theme-hud.service
+    soberano-cockpit-bar.service
+    soberano-wallpaper-watcher.service
+    awww-daemon.service
+    wayle.service
+    hyprpolkitagent.service
+    swaync.service
+    mako.service
+    dunst.service
+    hypridle.service
+)
+
+RUNTIME_TARGETS=(
+    hyprland-session.target
+    graphical-session.target
+)
+
+RUNTIME_UNIT_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user"
+MASKED_UNITS=()
+
+mask_desktop_targets_runtime() {
+    mkdir -p "${RUNTIME_UNIT_DIR}" 2>/dev/null || return 0
+    local u
+    for u in "${RUNTIME_TARGETS[@]}"; do
+        if [ ! -e "${RUNTIME_UNIT_DIR}/${u}" ]; then
+            ln -sf /dev/null "${RUNTIME_UNIT_DIR}/${u}" 2>/dev/null && MASKED_UNITS+=("${u}") || true
+        fi
+    done
+    systemctl --user stop "${DESKTOP_UNITS[@]}" >/dev/null 2>&1 || true
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+}
+
+unmask_desktop_targets_runtime() {
+    local u
+    for u in "${MASKED_UNITS[@]}"; do
+        if [ -L "${RUNTIME_UNIT_DIR}/${u}" ] && [ "$(readlink "${RUNTIME_UNIT_DIR}/${u}" 2>/dev/null || true)" = "/dev/null" ]; then
+            rm -f "${RUNTIME_UNIT_DIR}/${u}" 2>/dev/null || true
+        fi
+    done
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+}
+
+trap unmask_desktop_targets_runtime EXIT INT TERM HUP
+mask_desktop_targets_runtime
+
+rc=0
+Hyprland -c "${CFG_LUA}" || rc=$?
+unmask_desktop_targets_runtime
+trap - EXIT INT TERM HUP
+exit "${rc}"

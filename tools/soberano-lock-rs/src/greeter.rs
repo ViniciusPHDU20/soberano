@@ -32,8 +32,9 @@ use smithay_client_toolkit::shell::WaylandSurface;
 use std::ffi::c_void;
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::NonNull;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -44,6 +45,246 @@ use wayland_client::{Connection, QueueHandle};
 use zeroize::{Zeroize, Zeroizing};
 
 pub const GREETER_CACHE_DIR: &str = "/var/cache/soberano-greeter";
+pub const WAYLAND_SESSIONS_DIR: &str = "/usr/share/wayland-sessions";
+
+// ---------------------------------------------------------------------------
+// Wayland session discovery (/usr/share/wayland-sessions/*.desktop)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEntry {
+    pub name: String,
+    pub cmd: Vec<String>,
+}
+
+/// Splits a Freedesktop `Exec=` line handling single/double quotes, backslash
+/// escapes and stripping desktop field codes (`%f`, `%u`, etc.).
+pub fn split_desktop_exec(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for ch in raw.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        if in_double {
+            match ch {
+                '"' => in_double = false,
+                '\\' => escaped = true,
+                _ => cur.push(ch),
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '\\' => escaped = true,
+            c if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    args.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        args.push(cur);
+    }
+
+    args.into_iter()
+        .filter_map(|tok| {
+            if matches!(
+                tok.as_str(),
+                "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%i" | "%c" | "%k" | "%v" | "%m"
+            ) {
+                None
+            } else {
+                Some(tok.replace("%%", "%"))
+            }
+        })
+        .collect()
+}
+
+/// Parses a `[Desktop Entry]` block from a Wayland session `.desktop` file.
+pub fn parse_wayland_session_desktop(raw: &str) -> Option<(String, Vec<String>, Option<String>)> {
+    let mut in_entry = false;
+    let mut name: Option<String> = None;
+    let mut exec_raw: Option<String> = None;
+    let mut try_exec: Option<String> = None;
+    let mut hidden = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_entry = trimmed == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "Name" => {
+                if !val.is_empty() {
+                    name = Some(val.to_string());
+                }
+            }
+            "Exec" => {
+                if !val.is_empty() {
+                    exec_raw = Some(val.to_string());
+                }
+            }
+            "TryExec" => {
+                if !val.is_empty() {
+                    try_exec = Some(val.to_string());
+                }
+            }
+            "Hidden" | "NoDisplay" => {
+                if val.eq_ignore_ascii_case("true") {
+                    hidden = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if hidden {
+        return None;
+    }
+    let name = name?;
+    let cmd = split_desktop_exec(&exec_raw?);
+    if cmd.is_empty() {
+        return None;
+    }
+    Some((name, cmd, try_exec))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+        .unwrap_or(false)
+}
+
+fn executable_exists(bin: &str) -> bool {
+    if bin.is_empty() {
+        return false;
+    }
+    if bin.contains('/') {
+        return is_executable_file(Path::new(bin));
+    }
+    let path_var =
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string());
+    for dir in path_var.split(':').filter(|d| !d.is_empty()) {
+        if is_executable_file(&Path::new(dir).join(bin)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn canonical_session_key(cmd: &[String]) -> (String, Vec<String>) {
+    let bin = cmd
+        .first()
+        .map(|s| {
+            Path::new(s)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(s.as_str())
+                .to_string()
+        })
+        .unwrap_or_default();
+    let rest = cmd.iter().skip(1).cloned().collect();
+    (bin, rest)
+}
+
+fn default_session_label(cmd: &[String]) -> String {
+    let bin = cmd
+        .first()
+        .and_then(|s| Path::new(s).file_name().and_then(|n| n.to_str()))
+        .unwrap_or("Hyprland");
+    if bin.eq_ignore_ascii_case("start-hyprland") || bin.eq_ignore_ascii_case("hyprland") {
+        "Hyprland".to_string()
+    } else {
+        bin.to_string()
+    }
+}
+
+/// Discovers installed Wayland sessions while ALWAYS keeping the configured
+/// default desktop session at index `0` (so normal login never changes).
+pub fn discover_sessions_in_dir(default_cmd: Vec<String>, dir: &Path) -> Vec<SessionEntry> {
+    let base_cmd = if default_cmd.is_empty() {
+        vec!["start-hyprland".to_string()]
+    } else {
+        default_cmd
+    };
+    let mut sessions = vec![SessionEntry {
+        name: default_session_label(&base_cmd),
+        cmd: base_cmd,
+    }];
+    let mut seen_keys = vec![canonical_session_key(&sessions[0].cmd)];
+
+    let Ok(entries) = fs::read_dir(dir) else {
+        return sessions;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|de| de.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("desktop"))
+        .collect();
+
+    // Deterministic order: Soberano Console session immediately after default Hyprland
+    files.sort_by(|a, b| {
+        let a_name = a.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let b_name = b.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let a_prio = usize::from(!a_name.starts_with("soberano-bigpicture"));
+        let b_prio = usize::from(!b_name.starts_with("soberano-bigpicture"));
+        a_prio.cmp(&b_prio).then_with(|| a_name.cmp(b_name))
+    });
+
+    for path in files {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some((name, cmd, try_exec)) = parse_wayland_session_desktop(&raw) else {
+            continue;
+        };
+        if let Some(te) = try_exec.as_deref() {
+            if !executable_exists(te) {
+                continue;
+            }
+        }
+        if !executable_exists(&cmd[0]) {
+            continue;
+        }
+        let key = canonical_session_key(&cmd);
+        if seen_keys.contains(&key) {
+            continue;
+        }
+        seen_keys.push(key);
+        sessions.push(SessionEntry { name, cmd });
+    }
+
+    sessions
+}
 
 // ---------------------------------------------------------------------------
 // greetd IPC protocol (4-byte native-endian length prefix + JSON)
@@ -309,7 +550,8 @@ pub struct GreeterApp {
     users: Vec<String>,
     user_idx: usize,
     password: Zeroizing<String>,
-    session_cmd: Vec<String>,
+    sessions: Vec<SessionEntry>,
+    session_idx: usize,
     preview_mode: bool,
 
     auth_tx: Sender<GreetOutcome>,
@@ -344,7 +586,12 @@ pub struct GreeterApp {
     exit_code: i32,
 }
 
-pub fn run(theme: ResolvedTheme, session_cmd: Vec<String>, preview_mode: bool) -> Result<(), String> {
+pub fn run(
+    theme: ResolvedTheme,
+    session_cmd: Vec<String>,
+    sessions_dir: Option<PathBuf>,
+    preview_mode: bool,
+) -> Result<(), String> {
     let conn = Connection::connect_to_env()
         .map_err(|e| format!("não foi possível conectar ao Wayland (WAYLAND_DISPLAY): {e}"))?;
     let (globals, event_queue) = registry_queue_init(&conn)
@@ -362,6 +609,7 @@ pub fn run(theme: ResolvedTheme, session_cmd: Vec<String>, preview_mode: bool) -
         loop_handle,
         theme,
         session_cmd,
+        sessions_dir,
         preview_mode,
     )?;
     app.create_initial_outputs();
@@ -395,6 +643,7 @@ impl GreeterApp {
         loop_handle: LoopHandle<'static, GreeterApp>,
         mut theme: ResolvedTheme,
         session_cmd: Vec<String>,
+        sessions_dir: Option<PathBuf>,
         preview_mode: bool,
     ) -> Result<Self, String> {
         let compositor_state = CompositorState::bind(globals, qh)
@@ -419,6 +668,8 @@ impl GreeterApp {
         };
 
         let users = discover_users();
+        let sess_dir = sessions_dir.unwrap_or_else(|| PathBuf::from(WAYLAND_SESSIONS_DIR));
+        let sessions = discover_sessions_in_dir(session_cmd, &sess_dir);
         let (auth_tx, auth_rx) = mpsc::channel();
         let now = Instant::now();
         let mut app = Self {
@@ -440,7 +691,8 @@ impl GreeterApp {
             users,
             user_idx: 0,
             password: Zeroizing::new(String::new()),
-            session_cmd,
+            sessions,
+            session_idx: 0,
             preview_mode,
             auth_tx,
             auth_rx,
@@ -521,6 +773,12 @@ impl GreeterApp {
             .get(self.user_idx)
             .map(|s| s.as_str())
             .unwrap_or("soberano")
+    }
+
+    fn active_session(&self) -> &SessionEntry {
+        self.sessions
+            .get(self.session_idx)
+            .unwrap_or(&self.sessions[0])
     }
 
     fn refresh_clock(&mut self) {
@@ -756,7 +1014,7 @@ impl GreeterApp {
 
         let tx = self.auth_tx.clone();
         let user = self.active_user().to_string();
-        let cmd = self.session_cmd.clone();
+        let cmd = self.active_session().cmd.clone();
         let _ = std::thread::Builder::new()
             .name("soberano-greetd".into())
             .spawn(move || {
@@ -787,6 +1045,13 @@ impl GreeterApp {
             self.user_idx = (self.user_idx + 1) % self.users.len();
             self.password.zeroize();
             self.password.clear();
+            self.failure = Failure::None;
+            self.play_key_sound();
+            self.dirty = true;
+            return;
+        }
+        if event.keysym == Keysym::F2 && self.sessions.len() > 1 {
+            self.session_idx = (self.session_idx + 1) % self.sessions.len();
             self.failure = Failure::None;
             self.play_key_sound();
             self.dirty = true;
@@ -864,10 +1129,22 @@ impl GreeterApp {
     fn ui_model(&self) -> UiModel {
         let cfg = &self.theme.config;
         let status = if self.checking {
-            Some(("Autenticando sessão...".into(), UiTone::Accent))
+            Some((
+                format!("Autenticando ({})...", self.active_session().name),
+                UiTone::Accent,
+            ))
         } else {
             match &self.failure {
-                Failure::None => None,
+                Failure::None => {
+                    if self.sessions.len() > 1 && self.session_idx > 0 {
+                        Some((
+                            format!("Sessão: {}  [F2]", self.active_session().name),
+                            UiTone::Accent,
+                        ))
+                    } else {
+                        None
+                    }
+                }
                 Failure::Denied(m) => Some((m.clone(), UiTone::Error)),
                 Failure::Service(m) => Some((format!("Erro greetd: {m}"), UiTone::Warning)),
             }
@@ -941,8 +1218,26 @@ impl GreeterApp {
         } else {
             self.active_user().to_string()
         };
+        let has_multi_sessions = self.sessions.len() > 1;
+        let sess_name = &self.active_session().name;
         let hint_text = if self.preview_mode {
-            "PRÉVIA GREETER  •  Esc para fechar".to_string()
+            if has_multi_sessions {
+                format!("PRÉVIA GREETER  •  F2: {sess_name}  •  Esc")
+            } else {
+                "PRÉVIA GREETER  •  Esc para fechar".to_string()
+            }
+        } else if self.users.len() > 1 && has_multi_sessions {
+            if self.session_idx > 0 {
+                "Tab: usuário  •  F2: sessão  •  Enter  •  F11/F12".to_string()
+            } else {
+                format!("Tab: usuário  •  F2: {sess_name}  •  Enter  •  F11/F12")
+            }
+        } else if has_multi_sessions {
+            if self.session_idx > 0 {
+                "F2: trocar sessão  •  Enter: entrar  •  F11/F12".to_string()
+            } else {
+                format!("F2: {sess_name}  •  Enter: entrar  •  F11/F12")
+            }
         } else if self.users.len() > 1 {
             "Tab: trocar usuário  •  Enter: entrar  •  F11: reiniciar  •  F12: desligar".to_string()
         } else {
@@ -1360,5 +1655,89 @@ soberano:x:1000:1000:Soberano:/home/soberano:/usr/bin/fish\n\
 guest:x:1001:1001:Guest:/home/guest:/usr/bin/nologin\n\
 alice:x:1002:1002:Alice:/home/alice:/bin/bash\n";
         assert_eq!(parse_passwd_users(passwd), vec!["soberano", "alice"]);
+    }
+
+    #[test]
+    fn desktop_exec_splits_quotes_and_strips_field_codes() {
+        assert_eq!(
+            split_desktop_exec(r#"/usr/local/bin/soberano-bigpicture-session --flag "two words" %U"#),
+            vec![
+                "/usr/local/bin/soberano-bigpicture-session",
+                "--flag",
+                "two words"
+            ]
+        );
+        assert_eq!(
+            split_desktop_exec("/usr/bin/start-hyprland %f %%raw"),
+            vec!["/usr/bin/start-hyprland", "%raw"]
+        );
+    }
+
+    #[test]
+    fn discover_sessions_orders_bigpicture_second_and_dedups_hyprland() {
+        let dir = std::env::temp_dir().join(format!(
+            "soberano-greeter-sess-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let fake_bp = dir.join("soberano-bigpicture-session");
+        fs::write(&fake_bp, "#!/bin/sh\nexit 0\n").unwrap();
+        let mut perms = fs::metadata(&fake_bp).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_bp, perms).unwrap();
+
+        let fake_other = dir.join("alt-compositor");
+        fs::write(&fake_other, "#!/bin/sh\nexit 0\n").unwrap();
+        let mut perms2 = fs::metadata(&fake_other).unwrap().permissions();
+        perms2.set_mode(0o755);
+        fs::set_permissions(&fake_other, perms2).unwrap();
+
+        fs::write(
+            dir.join("hyprland.desktop"),
+            "[Desktop Entry]\nName=Hyprland\nExec=/usr/bin/start-hyprland\nType=Application\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("hyprland-uwsm.desktop"),
+            "[Desktop Entry]\nName=Hyprland UWSM\nExec=/bin/true\nTryExec=/nonexistent/uwsm\nType=Application\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("hidden.desktop"),
+            format!(
+                "[Desktop Entry]\nName=Hidden\nExec={}\nNoDisplay=true\n",
+                fake_other.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("aaa-other.desktop"),
+            format!(
+                "[Desktop Entry]\nName=Alt Compositor\nExec={}\nType=Application\n",
+                fake_other.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("soberano-bigpicture.desktop"),
+            format!(
+                "[Desktop Entry]\nName=Soberano Big Picture\nExec={}\nType=Application\n",
+                fake_bp.display()
+            ),
+        )
+        .unwrap();
+
+        let sessions =
+            discover_sessions_in_dir(vec!["start-hyprland".to_string()], &dir);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(sessions[0].name, "Hyprland");
+        assert_eq!(sessions[0].cmd, vec!["start-hyprland"]);
+        assert_eq!(sessions[1].name, "Soberano Big Picture");
+        assert_eq!(sessions[1].cmd, vec![fake_bp.to_string_lossy().to_string()]);
+        assert_eq!(sessions[2].name, "Alt Compositor");
     }
 }
