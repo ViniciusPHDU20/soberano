@@ -9,8 +9,8 @@ use crate::gamepad::{
 };
 use crate::intro::{make_beastie_emblem, ConsoleIntro};
 use crate::steam::{
-    fetch_storage_snapshot, format_bytes, format_playtime, format_speed, launch_steam_game,
-    logout_steam_account, open_game_folder, scan_steam_library_with_backend,
+    discard_paused_staging, fetch_storage_snapshot, format_bytes, format_playtime, format_speed,
+    launch_steam_game, logout_steam_account, open_game_folder, scan_steam_library_with_backend,
     spawn_fetch_art_stream, spawn_install_stream, spawn_qr_auth_stream, spawn_storage_move_stream,
     storage_add_library, storage_clean_cache, storage_mount_partition, storage_remove_library,
     uninstall_steam_game_headless, verify_steam_game_headless, GamePlatform, InstallEvent,
@@ -134,9 +134,22 @@ impl LibraryTab {
 struct ActiveDownload {
     app_id: u32,
     game_name: String,
+    drive: Option<PathBuf>,
     percent: f64,
+    bytes_done: u64,
+    bytes_total: u64,
     is_move: bool,
     handle: InstallHandle,
+}
+
+#[derive(Clone)]
+struct PausedDownload {
+    app_id: u32,
+    game_name: String,
+    drive: Option<PathBuf>,
+    percent: f64,
+    bytes_done: u64,
+    bytes_total: u64,
 }
 
 struct AppState {
@@ -158,6 +171,7 @@ struct AppState {
     last_theme_fp: RefCell<u64>,
     console_guard: RefCell<ConsoleModeGuard>,
     active_download: RefCell<Option<ActiveDownload>>,
+    paused_download: RefCell<Option<PausedDownload>>,
     qr_handle: RefCell<Option<QrAuthHandle>>,
     pending_install_after_login: Cell<Option<u32>>,
     // Full-viewport backdrop
@@ -188,6 +202,8 @@ struct AppState {
     dl_meta_lbl: Label,
     dl_status_lbl: Label,
     dl_meter: FillMeter,
+    btn_dl_pause: Button,
+    btn_dl_cancel: Button,
     // Library stage
     library_scroll: ScrolledWindow,
     library_host: GtkBox,
@@ -650,10 +666,13 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     dl_title_lbl.set_hexpand(true);
     let dl_meta_lbl = Label::new(Some("0%"));
     dl_meta_lbl.add_css_class("bp-meta-tag-accent");
+    let btn_dl_pause = Button::with_label("⏸ Pausar");
+    btn_dl_pause.add_css_class("bp-action-row");
     let btn_dl_cancel = Button::with_label("✕ Cancelar");
     btn_dl_cancel.add_css_class("bp-danger-row");
     dl_top.append(&dl_title_lbl);
     dl_top.append(&dl_meta_lbl);
+    dl_top.append(&btn_dl_pause);
     dl_top.append(&btn_dl_cancel);
 
     let dl_meter = FillMeter::new(0.0);
@@ -1182,6 +1201,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         last_theme_fp: RefCell::new(theme_fingerprint()),
         console_guard: RefCell::new(guard),
         active_download: RefCell::new(None),
+        paused_download: RefCell::new(None),
         qr_handle: RefCell::new(None),
         pending_install_after_login: Cell::new(None),
         bg_hero_picture,
@@ -1208,6 +1228,8 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         dl_meta_lbl,
         dl_status_lbl,
         dl_meter,
+        btn_dl_pause: btn_dl_pause.clone(),
+        btn_dl_cancel: btn_dl_cancel.clone(),
         library_scroll,
         library_host,
         active_hscroll: RefCell::new(None),
@@ -1364,10 +1386,12 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         let st = Rc::clone(&state);
         window.connect_close_request(move |_| {
             cleanup_control_socket();
-            if let Some(h) = st.qr_handle.borrow_mut().take() {
+            let qr_taken = st.qr_handle.borrow_mut().take();
+            if let Some(h) = qr_taken {
                 h.cancel();
             }
-            if let Some(dl) = st.active_download.borrow_mut().take() {
+            let dl_taken = st.active_download.borrow_mut().take();
+            if let Some(dl) = dl_taken {
                 dl.handle.cancel();
             }
             let dedicated = st.console_guard.borrow().is_dedicated();
@@ -1411,6 +1435,10 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     {
         let st = Rc::clone(&state);
         qr_cancel_btn.connect_clicked(move |_| close_qr_login_modal(&st));
+    }
+    {
+        let st = Rc::clone(&state);
+        btn_dl_pause.connect_clicked(move |_| toggle_pause_resume_download(&st));
     }
     {
         let st = Rc::clone(&state);
@@ -2747,7 +2775,8 @@ fn any_overlay_visible(st: &AppState) -> bool {
 }
 
 fn close_all_modals(st: &Rc<AppState>) {
-    if let Some(h) = st.qr_handle.borrow_mut().take() {
+    let qr_taken = st.qr_handle.borrow_mut().take();
+    if let Some(h) = qr_taken {
         h.cancel();
     }
     st.details_backdrop.set_visible(false);
@@ -3766,9 +3795,17 @@ fn update_selected_tile_and_hero(st: &Rc<AppState>) {
         .as_ref()
         .filter(|d| d.app_id == game.app_id)
         .map(|d| d.percent);
+    let paused_dl_pct = st
+        .paused_download
+        .borrow()
+        .as_ref()
+        .filter(|d| d.app_id == game.app_id)
+        .map(|d| d.percent);
 
     if let Some(pct) = active_dl_pct {
         st.btn_play.set_label(&format!("⬇   BAIXANDO {:.0}%", pct));
+    } else if let Some(pct) = paused_dl_pct {
+        st.btn_play.set_label(&format!("▶   RETOMAR {:.0}%", pct));
     } else if game.installed {
         st.btn_play.set_label("▶   JOGAR");
     } else {
@@ -3794,6 +3831,8 @@ fn update_selected_tile_and_hero(st: &Rc<AppState>) {
     let is_fav = st.cfg.borrow().favorites.contains(&game.app_id);
     let state_tag = if active_dl_pct.is_some() {
         "BAIXANDO VIA STEAM CDN"
+    } else if paused_dl_pct.is_some() {
+        "DOWNLOAD PAUSADO (SHA-1 RESUME)"
     } else if game.installed {
         "INSTALADO"
     } else {
@@ -3917,12 +3956,23 @@ fn primary_action_selected_game(st: &Rc<AppState>) {
             show_toast(
                 st,
                 &format!(
-                    "⬇ {} já está baixando ({:.1}%). Use o banner acima para cancelar.",
+                    "⬇ {} já está baixando ({:.1}%). Use o banner acima para pausar ou cancelar.",
                     dl.game_name, dl.percent
                 ),
             );
             return;
         }
+    }
+    let paused_match = st
+        .paused_download
+        .borrow()
+        .as_ref()
+        .filter(|p| p.app_id == game.app_id)
+        .cloned();
+    if let Some(paused) = paused_match {
+        st.paused_download.borrow_mut().take();
+        start_download_now(st, paused.app_id, paused.game_name, paused.drive);
+        return;
     }
     if game.installed {
         play_ui_sound("open", st.cfg.borrow().sounds_enabled);
@@ -4249,7 +4299,8 @@ fn refresh_account_ui(st: &Rc<AppState>) {
 }
 
 fn open_qr_login_modal(st: &Rc<AppState>) {
-    if let Some(prev) = st.qr_handle.borrow_mut().take() {
+    let prev_qr = st.qr_handle.borrow_mut().take();
+    if let Some(prev) = prev_qr {
         prev.cancel();
     }
     st.details_backdrop.set_visible(false);
@@ -4341,7 +4392,8 @@ fn open_qr_login_modal(st: &Rc<AppState>) {
 }
 
 fn close_qr_login_modal(st: &Rc<AppState>) {
-    if let Some(h) = st.qr_handle.borrow_mut().take() {
+    let qr_taken = st.qr_handle.borrow_mut().take();
+    if let Some(h) = qr_taken {
         h.cancel();
     }
     st.pending_install_after_login.set(None);
@@ -4495,7 +4547,16 @@ fn start_download_now(
     game_name: String,
     drive: Option<PathBuf>,
 ) {
-    let (handle, rx) = match spawn_install_stream(app_id, drive.as_deref()) {
+    let resolved_drive = drive.or_else(|| {
+        st.snapshot
+            .borrow()
+            .drives
+            .iter()
+            .max_by_key(|d| d.free_bytes)
+            .map(|d| d.path.clone())
+    });
+    st.paused_download.borrow_mut().take();
+    let (handle, rx) = match spawn_install_stream(app_id, resolved_drive.as_deref()) {
         Ok(pair) => pair,
         Err(e) => {
             play_ui_sound("error", st.cfg.borrow().sounds_enabled);
@@ -4507,10 +4568,18 @@ fn start_download_now(
     *st.active_download.borrow_mut() = Some(ActiveDownload {
         app_id,
         game_name: game_name.clone(),
+        drive: resolved_drive,
         percent: 0.0,
+        bytes_done: 0,
+        bytes_total: 0,
         is_move: false,
         handle,
     });
+    st.btn_dl_pause.set_label("⏸ Pausar");
+    st.btn_dl_pause.remove_css_class("bp-btn-primary");
+    st.btn_dl_pause.add_css_class("bp-action-row");
+    st.btn_dl_pause.set_visible(true);
+    st.btn_dl_cancel.set_label("✕ Cancelar");
     st.dl_title_lbl.set_text(&format!("⬇ Baixando: {game_name}"));
     st.dl_meta_lbl.set_text("0.0%");
     st.dl_status_lbl.set_text("Conectando ao Steam CM e consultando PICS/CDN...");
@@ -4546,6 +4615,8 @@ fn start_download_now(
                             dl.game_name = gn.clone();
                         }
                         dl.percent = percent;
+                        dl.bytes_done = bytes_done;
+                        dl.bytes_total = bytes_total;
                     }
                     let shown_name = st_poll
                         .active_download
@@ -4594,6 +4665,14 @@ fn start_download_now(
                     trigger_library_refresh(&st_poll, false, false);
                     return glib::ControlFlow::Break;
                 }
+                Ok(InstallEvent::Paused { library_root, .. }) => {
+                    if let Some(p) = st_poll.paused_download.borrow_mut().as_mut() {
+                        if p.drive.is_none() && !library_root.as_os_str().is_empty() {
+                            p.drive = Some(library_root);
+                        }
+                    }
+                    return glib::ControlFlow::Break;
+                }
                 Ok(InstallEvent::AuthRequired { message, .. }) => {
                     st_poll.active_download.borrow_mut().take();
                     st_poll.dl_banner.set_visible(false);
@@ -4603,18 +4682,22 @@ fn start_download_now(
                     return glib::ControlFlow::Break;
                 }
                 Ok(InstallEvent::Error { message, .. }) => {
-                    st_poll.active_download.borrow_mut().take();
+                    let was_active = st_poll.active_download.borrow_mut().take().is_some();
                     st_poll.dl_banner.set_visible(false);
-                    play_ui_sound("error", st_poll.cfg.borrow().sounds_enabled);
-                    show_toast(&st_poll, &format!("⚠ Download interrompido: {message}"));
-                    update_selected_tile_and_hero(&st_poll);
+                    if was_active {
+                        play_ui_sound("error", st_poll.cfg.borrow().sounds_enabled);
+                        show_toast(&st_poll, &format!("⚠ Download interrompido: {message}"));
+                        update_selected_tile_and_hero(&st_poll);
+                    }
                     return glib::ControlFlow::Break;
                 }
                 Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    st_poll.active_download.borrow_mut().take();
+                    let was_active = st_poll.active_download.borrow_mut().take().is_some();
                     st_poll.dl_banner.set_visible(false);
-                    update_selected_tile_and_hero(&st_poll);
+                    if was_active {
+                        update_selected_tile_and_hero(&st_poll);
+                    }
                     return glib::ControlFlow::Break;
                 }
             }
@@ -4622,12 +4705,79 @@ fn start_download_now(
     });
 }
 
+fn toggle_pause_resume_download(st: &Rc<AppState>) {
+    // Drop RefMut immediately before touching widgets or spawning resume
+    let active = st.active_download.borrow_mut().take();
+    if let Some(dl) = active {
+        if dl.is_move {
+            *st.active_download.borrow_mut() = Some(dl);
+            show_toast(st, "Movimentação entre discos não pode ser pausada — use Cancelar.");
+            return;
+        }
+        let paused = PausedDownload {
+            app_id: dl.app_id,
+            game_name: dl.game_name.clone(),
+            drive: dl.drive.clone(),
+            percent: dl.percent,
+            bytes_done: dl.bytes_done,
+            bytes_total: dl.bytes_total,
+        };
+        *st.paused_download.borrow_mut() = Some(paused.clone());
+        dl.handle.pause();
+
+        st.dl_title_lbl
+            .set_text(&format!("⏸ Pausado: {}", paused.game_name));
+        let meta = if paused.bytes_total > 0 {
+            format!(
+                "{:.1}%  ·  {} / {}",
+                paused.percent,
+                format_bytes(paused.bytes_done),
+                format_bytes(paused.bytes_total)
+            )
+        } else {
+            format!("{:.1}%", paused.percent)
+        };
+        st.dl_meta_lbl.set_text(&meta);
+        st.dl_status_lbl.set_text(
+            "Download pausado no staging — clique em ▶ Retomar para continuar via SHA-1 sem perder progresso.",
+        );
+        st.dl_meter.set_fraction(paused.percent / 100.0);
+        st.btn_dl_pause.set_label("▶ Retomar");
+        st.btn_dl_pause.remove_css_class("bp-action-row");
+        st.btn_dl_pause.add_css_class("bp-btn-primary");
+        st.btn_dl_cancel.set_label("✕ Descartar");
+        st.dl_banner.set_visible(true);
+        play_ui_sound("workspace", st.cfg.borrow().sounds_enabled);
+        show_toast(
+            st,
+            &format!(
+                "⏸ Download de '{}' pausado em {:.1}% (progresso preservado).",
+                paused.game_name, paused.percent
+            ),
+        );
+        rebuild_library_view(st);
+        return;
+    }
+
+    let paused = st.paused_download.borrow_mut().take();
+    if let Some(p) = paused {
+        start_download_now(st, p.app_id, p.game_name, p.drive);
+    }
+}
+
 fn cancel_active_download(st: &Rc<AppState>) {
-    if let Some(dl) = st.active_download.borrow_mut().take() {
+    // Drop the RefMut BEFORE rebuilding the library/hero UI (which borrows `active_download`)!
+    let taken = st.active_download.borrow_mut().take();
+    if let Some(dl) = taken {
         let name = dl.game_name.clone();
         let was_move = dl.is_move;
         dl.handle.cancel();
         st.dl_banner.set_visible(false);
+        st.btn_dl_pause.set_visible(true);
+        st.btn_dl_pause.set_label("⏸ Pausar");
+        st.btn_dl_pause.remove_css_class("bp-btn-primary");
+        st.btn_dl_pause.add_css_class("bp-action-row");
+        st.btn_dl_cancel.set_label("✕ Cancelar");
         play_ui_sound("close", st.cfg.borrow().sounds_enabled);
         if was_move {
             show_toast(
@@ -4636,6 +4786,36 @@ fn cancel_active_download(st: &Rc<AppState>) {
             );
         } else {
             show_toast(st, &format!("Download de '{name}' cancelado."));
+        }
+        rebuild_library_view(st);
+        return;
+    }
+
+    // Also allow discarding a paused download cleanly (wiping its staging folder to reclaim disk)
+    let paused = st.paused_download.borrow_mut().take();
+    if let Some(p) = paused {
+        let freed = p
+            .drive
+            .as_deref()
+            .and_then(|d| discard_paused_staging(d, p.app_id).ok())
+            .unwrap_or(0);
+        st.dl_banner.set_visible(false);
+        st.btn_dl_pause.set_label("⏸ Pausar");
+        st.btn_dl_pause.remove_css_class("bp-btn-primary");
+        st.btn_dl_pause.add_css_class("bp-action-row");
+        st.btn_dl_cancel.set_label("✕ Cancelar");
+        play_ui_sound("close", st.cfg.borrow().sounds_enabled);
+        if freed > 0 {
+            show_toast(
+                st,
+                &format!(
+                    "Download pausado de '{}' descartado ({} liberados).",
+                    p.game_name,
+                    format_bytes(freed)
+                ),
+            );
+        } else {
+            show_toast(st, &format!("Download pausado de '{}' descartado.", p.game_name));
         }
         rebuild_library_view(st);
     }
@@ -5469,13 +5649,19 @@ fn start_move_now(
         }
     };
 
+    st.paused_download.borrow_mut().take();
     *st.active_download.borrow_mut() = Some(ActiveDownload {
         app_id,
         game_name: game_name.clone(),
+        drive: Some(dest_lib),
         percent: 0.0,
+        bytes_done: 0,
+        bytes_total: 0,
         is_move: true,
         handle,
     });
+    st.btn_dl_pause.set_visible(false);
+    st.btn_dl_cancel.set_label("✕ Cancelar");
     st.dl_title_lbl
         .set_text(&format!("⇄ Movendo: {game_name} → {dest_label}"));
     st.dl_meta_lbl.set_text("0.0%");
@@ -5560,10 +5746,12 @@ fn start_move_now(
                     return glib::ControlFlow::Break;
                 }
                 Ok(MoveEvent::Error { message, .. }) => {
-                    st_poll.active_download.borrow_mut().take();
+                    let was_active = st_poll.active_download.borrow_mut().take().is_some();
                     st_poll.dl_banner.set_visible(false);
-                    play_ui_sound("error", st_poll.cfg.borrow().sounds_enabled);
-                    show_toast(&st_poll, &format!("⚠ Movimentação interrompida: {message}"));
+                    if was_active {
+                        play_ui_sound("error", st_poll.cfg.borrow().sounds_enabled);
+                        show_toast(&st_poll, &format!("⚠ Movimentação interrompida: {message}"));
+                    }
                     return glib::ControlFlow::Break;
                 }
                 Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,

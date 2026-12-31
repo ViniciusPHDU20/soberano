@@ -622,6 +622,10 @@ pub enum InstallEvent {
         game_name: String,
         library_root: PathBuf,
     },
+    Paused {
+        app_id: u32,
+        library_root: PathBuf,
+    },
     AuthRequired {
         app_id: u32,
         message: String,
@@ -671,6 +675,14 @@ pub fn parse_install_event(line: &str) -> Option<InstallEvent> {
                     .unwrap_or(""),
             ),
         }),
+        "paused" => Some(InstallEvent::Paused {
+            app_id,
+            library_root: PathBuf::from(
+                v.get("library_root")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or(""),
+            ),
+        }),
         "error" => {
             let msg = v
                 .get("message")
@@ -699,19 +711,17 @@ pub struct InstallHandle {
 }
 
 impl InstallHandle {
-    /// Signals graceful cancellation via stdin ("cancel" + EOF) so `soberano-steam-rs`
-    /// stops in-flight depot workers cleanly, with a fallback kill if still alive after 1.5s.
-    pub fn cancel(&self) {
+    fn signal_and_reap(&self, cmd: &[u8]) {
         if let Ok(mut sin_g) = self.stdin.lock() {
             if let Some(mut sin) = sin_g.take() {
-                let _ = sin.write_all(b"cancel\n");
+                let _ = sin.write_all(cmd);
                 let _ = sin.flush();
                 drop(sin);
             }
         }
         let child_arc = Arc::clone(&self.child);
         thread::spawn(move || {
-            for _ in 0..15 {
+            for _ in 0..50 {
                 if let Ok(mut g) = child_arc.lock() {
                     match g.as_mut() {
                         Some(c) => {
@@ -733,6 +743,70 @@ impl InstallHandle {
             }
         });
     }
+
+    /// Signals graceful pause via stdin ("pause\n" + EOF) so `soberano-steam-rs` stops
+    /// in-flight CDN workers cleanly while preserving `steamapps/downloading/<appid>/` for SHA-1 resume.
+    pub fn pause(&self) {
+        self.signal_and_reap(b"pause\n");
+    }
+
+    /// Signals graceful cancellation via stdin ("cancel\n" + EOF) so `soberano-steam-rs`
+    /// stops in-flight depot workers and deletes staging dirs cleanly, with a fallback kill after 5s.
+    pub fn cancel(&self) {
+        self.signal_and_reap(b"cancel\n");
+    }
+}
+
+/// Safely discards a paused download staging directory (`<drive>/steamapps/downloading/<app_id>`)
+/// with strict canonical-path confinement (non-symlink direct child of `steamapps/downloading/`).
+pub fn discard_paused_staging(drive: &Path, app_id: u32) -> Result<u64, String> {
+    if app_id == 0 {
+        return Err("AppID inválido.".into());
+    }
+    let dl_root = drive.join("steamapps").join("downloading");
+    if !dl_root.is_dir() {
+        return Ok(0);
+    }
+    let dl_canon = fs::canonicalize(&dl_root)
+        .map_err(|e| format!("Pasta downloading inacessível: {e}"))?;
+    let target = dl_canon.join(app_id.to_string());
+    let Ok(meta) = fs::symlink_metadata(&target) else {
+        return Ok(0);
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Recusando remover staging inválido ou symlink.".into());
+    }
+    let target_canon = fs::canonicalize(&target)
+        .map_err(|e| format!("Falha ao resolver staging: {e}"))?;
+    if target_canon.parent() != Some(dl_canon.as_path()) {
+        return Err("Caminho de staging escapou de steamapps/downloading.".into());
+    }
+    let bytes = dir_size_bytes(&target_canon);
+    fs::remove_dir_all(&target_canon)
+        .map_err(|e| format!("Falha ao descartar staging pausado: {e}"))?;
+    Ok(bytes)
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else { continue };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if let Ok(m) = fs::symlink_metadata(&p) {
+                if m.file_type().is_symlink() {
+                    continue;
+                }
+                if m.is_dir() {
+                    stack.push(p);
+                } else if m.is_file() {
+                    total = total.saturating_add(m.len());
+                }
+            }
+        }
+    }
+    total
 }
 
 impl Drop for InstallHandle {
@@ -782,6 +856,7 @@ pub fn spawn_install_stream(
                 if matches!(
                     ev,
                     InstallEvent::Finished { .. }
+                        | InstallEvent::Paused { .. }
                         | InstallEvent::Error { .. }
                         | InstallEvent::AuthRequired { .. }
                 ) {
@@ -2147,5 +2222,31 @@ mod tests {
         .unwrap_err();
         assert!(crash_err.contains("sinal 9"));
         assert!(crash_err.contains("oom killed"));
+    }
+
+    #[test]
+    fn paused_event_parser_and_confined_discard_staging_work() {
+        assert_eq!(
+            parse_install_event(r#"{"event":"paused","app_id":2183900,"library_root":"/mnt/nvme-data/SteamLibrary"}"#),
+            Some(InstallEvent::Paused {
+                app_id: 2183900,
+                library_root: PathBuf::from("/mnt/nvme-data/SteamLibrary"),
+            })
+        );
+        let base = std::env::temp_dir().join(format!("bp-paused-discard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let stage = base.join("steamapps/downloading/777");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("part.bin"), vec![1u8; 2048]).unwrap();
+        let freed = discard_paused_staging(&base, 777).unwrap();
+        assert_eq!(freed, 2048);
+        assert!(!stage.exists());
+        // Symlink inside downloading/ MUST be rejected
+        let outside = base.join("keep_me");
+        fs::create_dir_all(&outside).unwrap();
+        let _ = std::os::unix::fs::symlink(&outside, base.join("steamapps/downloading/888"));
+        assert!(discard_paused_staging(&base, 888).is_err());
+        assert!(outside.is_dir());
+        let _ = fs::remove_dir_all(&base);
     }
 }

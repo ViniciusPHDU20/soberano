@@ -570,13 +570,15 @@ pub fn verify_staged_manifests(
 struct StagingDirGuard {
     path: PathBuf,
     committed: bool,
+    keep_on_pause: Arc<AtomicBool>,
 }
 
 impl StagingDirGuard {
-    fn new(path: PathBuf) -> Self {
+    fn new(path: PathBuf, keep_on_pause: Arc<AtomicBool>) -> Self {
         Self {
             path,
             committed: false,
+            keep_on_pause,
         }
     }
 
@@ -587,7 +589,10 @@ impl StagingDirGuard {
 
 impl Drop for StagingDirGuard {
     fn drop(&mut self) {
-        if !self.committed && self.path.exists() {
+        if !self.committed
+            && !self.keep_on_pause.load(Ordering::Relaxed)
+            && self.path.exists()
+        {
             let _ = fs::remove_dir_all(&self.path);
         }
     }
@@ -758,6 +763,47 @@ pub async fn download_and_install_depots<F>(
 where
     F: Fn(DownloadProgress) + Send + Sync + 'static,
 {
+    download_and_install_depots_ex(
+        http,
+        cdn_hosts,
+        app_id,
+        game_name,
+        install_dir_name,
+        build_id,
+        owner_steam_id,
+        library_root,
+        specs,
+        cancel,
+        Arc::new(AtomicBool::new(false)),
+        progress_cb,
+    )
+    .await
+}
+
+/// Extended depot downloader with Pause/SHA-1-Resume staging semantics:
+/// - Downloads exclusively into `<library_root>/steamapps/downloading/<app_id>/`
+/// - On explicit Pause (`keep_staging_on_pause == true`), preserves staged files cleanly
+///   so Phase A's SHA-1 chunk resume skips already-downloaded chunks on next launch
+/// - On Cancel or any error (`keep_staging_on_pause == false`), RAII `StagingDirGuard`
+///   deletes the staging directory completely so zero partial files remain on disk
+/// - Verifies full-file SHA-1 + size before atomically publishing to `steamapps/common/`.
+pub async fn download_and_install_depots_ex<F>(
+    http: &reqwest::Client,
+    cdn_hosts: &[String],
+    app_id: u32,
+    game_name: &str,
+    install_dir_name: &str,
+    build_id: u32,
+    owner_steam_id: u64,
+    library_root: &Path,
+    specs: &[DepotDownloadSpec],
+    cancel: Arc<AtomicBool>,
+    keep_staging_on_pause: Arc<AtomicBool>,
+    progress_cb: F,
+) -> Result<(), String>
+where
+    F: Fn(DownloadProgress) + Send + Sync + 'static,
+{
     if cdn_hosts.is_empty() {
         return Err("Nenhum servidor CDN disponível da Steam".to_string());
     }
@@ -768,16 +814,29 @@ where
     let staging_root = library_root
         .join("steamapps")
         .join("downloading")
-        .join(format!(".soberano-stage-{app_id}-{}", std::process::id()));
-    if staging_root.exists() {
-        let _ = fs::remove_dir_all(&staging_root);
-    }
+        .join(app_id.to_string());
+    let resuming_existing = staging_root.is_dir();
     fs::create_dir_all(&staging_root)
         .map_err(|e| format!("Falha criando staging {}: {e}", staging_root.display()))?;
-    let mut staging_guard = StagingDirGuard::new(staging_root.clone());
+    let mut staging_guard =
+        StagingDirGuard::new(staging_root.clone(), Arc::clone(&keep_staging_on_pause));
     let staging_canon = fs::canonicalize(&staging_root)
         .map_err(|e| format!("Falha ao resolver pasta de staging: {e}"))?;
     let install_root = staging_root;
+
+    if resuming_existing {
+        progress_cb(DownloadProgress {
+            app_id,
+            game_name: game_name.to_string(),
+            depot_id: specs.first().map(|s| s.depot_id).unwrap_or(0),
+            bytes_done: 0,
+            bytes_total: 0,
+            speed_bps: 0.0,
+            status: "Retomando staging pausado (verificando chunks via SHA-1)...".to_string(),
+            finished: false,
+            error: None,
+        });
+    }
 
     let mut parsed_manifests: Vec<(DepotManifest, Vec<u8>)> = Vec::new();
     let mut total_bytes = 0u64;
@@ -1139,15 +1198,18 @@ where
             }
         }
     }
-    if let Some(err) = first_err {
-        return Err(err);
-    }
-
-    // Release all pooled file descriptors before verification and atomic publish
+    // Release all pooled file descriptors BEFORE returning on pause/cancel/error or verifying
     if let Ok(mut guard) = fd_pool.lock() {
         guard.clear();
     }
     drop(fd_pool);
+
+    if let Some(err) = first_err {
+        if keep_staging_on_pause.load(Ordering::Relaxed) {
+            return Err("Download pausado pelo usuário".to_string());
+        }
+        return Err(err);
+    }
 
     for exe in exec_files {
         let _ = fs::set_permissions(&exe, fs::Permissions::from_mode(0o755));
@@ -1407,10 +1469,19 @@ mod tests {
 
         // Bad staging fails verification and RAII guard deletes partial content
         {
-            let _guard = StagingDirGuard::new(stage_bad.clone());
+            let _guard = StagingDirGuard::new(stage_bad.clone(), Arc::new(AtomicBool::new(false)));
             assert!(verify_staged_manifests(&stage_bad, &[(manifest.clone(), vec![])]).is_err());
         }
         assert!(!stage_bad.exists());
+
+        // Paused staging preserves staged files for SHA-1 resume
+        let stage_paused = downloading.join("102");
+        fs::create_dir_all(&stage_paused).unwrap();
+        fs::write(stage_paused.join("chunk.bin"), b"keep-for-resume").unwrap();
+        {
+            let _guard = StagingDirGuard::new(stage_paused.clone(), Arc::new(AtomicBool::new(true)));
+        }
+        assert!(stage_paused.join("chunk.bin").is_file());
 
         // Good staging verifies and publishes atomically, replacing existing dir safely
         assert!(verify_staged_manifests(&stage_ok, &[(manifest, vec![])]).is_ok());
@@ -1419,7 +1490,7 @@ mod tests {
         fs::create_dir_all(&final_dir).unwrap();
         fs::write(final_dir.join("old.txt"), b"old").unwrap();
 
-        let mut guard = StagingDirGuard::new(stage_ok.clone());
+        let mut guard = StagingDirGuard::new(stage_ok.clone(), Arc::new(AtomicBool::new(false)));
         let had_backup = publish_staged_install(&stage_ok, &final_dir, &backup_dir).unwrap();
         guard.disarm();
         assert!(had_backup);

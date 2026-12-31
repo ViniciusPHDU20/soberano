@@ -613,12 +613,16 @@ pub fn cmd_install_json(
     };
 
     let cancel = Arc::new(AtomicBool::new(false));
+    let pause_keep_staging = Arc::new(AtomicBool::new(false));
     if cancel_on_stdin {
         let cancel_sig = Arc::clone(&cancel);
-        // Cancel cleanly if parent writes "cancel" or closes its dedicated stdin pipe
+        let pause_sig = Arc::clone(&pause_keep_staging);
+        // Listen for parent commands on dedicated stdin pipe:
+        // - "pause"  -> stop workers gracefully AND preserve steamapps/downloading/<appid> for SHA-1 resume
+        // - "cancel" / EOF -> stop workers AND wipe staging dir completely
         std::thread::spawn(move || {
             use std::io::Read;
-            let mut buf = [0u8; 16];
+            let mut buf = [0u8; 32];
             let mut stdin = io::stdin();
             loop {
                 match stdin.read(&mut buf) {
@@ -627,7 +631,13 @@ pub fn cmd_install_json(
                         break;
                     }
                     Ok(n) => {
-                        if String::from_utf8_lossy(&buf[..n]).contains("cancel") {
+                        let cmd = String::from_utf8_lossy(&buf[..n]);
+                        if cmd.contains("pause") {
+                            pause_sig.store(true, Ordering::Relaxed);
+                            cancel_sig.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        if cmd.contains("cancel") {
                             cancel_sig.store(true, Ordering::Relaxed);
                             break;
                         }
@@ -708,7 +718,7 @@ pub fn cmd_install_json(
                     "Nenhuma chave de depot autorizada para esta conta (jogo não licenciado?).".to_string()
                 }));
             }
-            depot::download_and_install_depots(
+            depot::download_and_install_depots_ex(
                 &http,
                 &hosts,
                 app_id,
@@ -719,6 +729,7 @@ pub fn cmd_install_json(
                 &target_lib,
                 &specs,
                 Arc::clone(&cancel),
+                Arc::clone(&pause_keep_staging),
                 move |p: DownloadProgress| {
                     let pct = if p.bytes_total > 0 {
                         ((p.bytes_done as f64 / p.bytes_total as f64) * 100.0).clamp(0.0, 100.0)
@@ -749,6 +760,14 @@ pub fn cmd_install_json(
                     "app_id": app_id,
                     "game_name": name,
                     "library_root": lib_str,
+                }));
+                0
+            }
+            Err(_) if pause_keep_staging.load(Ordering::Relaxed) => {
+                emit_json(&serde_json::json!({
+                    "event": "paused",
+                    "app_id": app_id,
+                    "library_root": target_lib.to_string_lossy(),
                 }));
                 0
             }
