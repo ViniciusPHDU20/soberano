@@ -1083,6 +1083,58 @@ fn collect_copy_plan(src_root: &Path) -> Result<(Vec<CopyItem>, u64), String> {
     Ok((items, total_bytes))
 }
 
+/// Validates a game move destination BEFORE creating any directories or copying data:
+/// - Rejects nonexistent / non-directory / unapproved libraries when `approved_libs` is supplied
+/// - Rejects moving onto the same library
+/// - Rejects destinations nested inside the source game folder, containing the source game folder,
+///   or nested inside the source library's `steamapps/common` tree.
+pub fn validate_move_destination(
+    src_lib: &Path,
+    safe_src: &Path,
+    dst_lib: &Path,
+    approved_libs: Option<&[PathBuf]>,
+) -> Result<(PathBuf, PathBuf), String> {
+    let src_canon = fs::canonicalize(src_lib)
+        .map_err(|e| format!("Biblioteca de origem inacessível: {e}"))?;
+    let dst_canon = fs::canonicalize(dst_lib)
+        .map_err(|e| format!("Biblioteca de destino inacessível '{}': {e}", dst_lib.display()))?;
+    if !dst_canon.is_dir() {
+        return Err(format!(
+            "Destino '{}' não é um diretório válido.",
+            dst_canon.display()
+        ));
+    }
+    if let Some(libs) = approved_libs {
+        let approved = libs.iter().any(|l| {
+            let lc = fs::canonicalize(l).unwrap_or_else(|_| l.clone());
+            lc == dst_canon
+        });
+        if !approved {
+            return Err(format!(
+                "Recusando mover: '{}' não é uma biblioteca Steam registrada/aprovada.",
+                dst_canon.display()
+            ));
+        }
+    }
+    if src_canon == dst_canon {
+        return Err("O jogo já está instalado neste disco.".into());
+    }
+    if dst_canon.starts_with(safe_src) || safe_src.starts_with(&dst_canon) {
+        return Err(
+            "Destino inválido: não pode estar dentro da pasta do jogo nem conter a pasta de origem."
+                .into(),
+        );
+    }
+    let src_common = src_canon.join("steamapps/common");
+    if dst_canon.starts_with(&src_common) {
+        return Err(
+            "Destino inválido: a biblioteca de destino não pode ficar dentro de steamapps/common da origem."
+                .into(),
+        );
+    }
+    Ok((src_canon, dst_canon))
+}
+
 /// Core crash/cancel-safe cross-drive move engine (testable independently of Steam root).
 pub fn move_game_between_libraries<F>(
     steam_root: &Path,
@@ -1098,23 +1150,19 @@ where
     F: FnMut(u64, u64, f64, &str),
 {
     let safe_src = validate_uninstall_dir(src_lib, src_install_dir)?;
-    let src_canon = fs::canonicalize(src_lib)
-        .map_err(|e| format!("Biblioteca de origem inacessível: {e}"))?;
-    let dst_common = dst_lib.join("steamapps/common");
+    let (src_canon, dst_canon) = validate_move_destination(src_lib, &safe_src, dst_lib, None)?;
+    let dst_common = dst_canon.join("steamapps/common");
     fs::create_dir_all(&dst_common)
         .map_err(|e| format!("Falha ao preparar destino '{}': {e}", dst_common.display()))?;
-    let dst_canon = fs::canonicalize(dst_lib)
-        .map_err(|e| format!("Biblioteca de destino inacessível: {e}"))?;
-
-    if src_canon == dst_canon {
-        return Err("O jogo já está instalado neste disco.".into());
-    }
 
     let folder_name = safe_src
         .file_name()
         .ok_or_else(|| "Nome da pasta do jogo inválido.".to_string())?
         .to_os_string();
     let final_dst = dst_canon.join("steamapps/common").join(&folder_name);
+    if final_dst.starts_with(&safe_src) || safe_src.starts_with(&final_dst) {
+        return Err("Destino final sobrepõe a pasta de origem do jogo.".into());
+    }
     if final_dst.exists() {
         return Err(format!(
             "A pasta '{}' já existe no disco de destino. Remova ou verifique manualmente para evitar sobrescrever.",
@@ -1331,6 +1379,27 @@ pub fn cmd_storage_move_json(app_id: u32, dest_lib: &Path, cancel_on_stdin: bool
         return 1;
     };
 
+    let approved_roots: Vec<PathBuf> = env.libraries.iter().map(|l| l.root.clone()).collect();
+    let safe_src = match validate_uninstall_dir(src_lib, src_install_dir) {
+        Ok(p) => p,
+        Err(e) => {
+            emit_json(&serde_json::json!({
+                "event": "error",
+                "app_id": app_id,
+                "message": e,
+            }));
+            return 1;
+        }
+    };
+    if let Err(e) = validate_move_destination(src_lib, &safe_src, dest_lib, Some(&approved_roots)) {
+        emit_json(&serde_json::json!({
+            "event": "error",
+            "app_id": app_id,
+            "message": e,
+        }));
+        return 1;
+    }
+
     let cancel = Arc::new(AtomicBool::new(false));
     if cancel_on_stdin {
         let cancel_sig = Arc::clone(&cancel);
@@ -1537,6 +1606,43 @@ mod tests {
         assert_eq!(freed, 4096);
         assert!(dst_lib.join("steamapps/common/TestGame/bin/game.bin").is_file());
         assert!(dst_lib.join("steamapps/compatdata/777001/save.dat").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn move_rejects_destination_inside_source_and_unapproved_libraries() {
+        let base = std::env::temp_dir().join(format!(
+            "soberano-stor-guard-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let src_lib = base.join("SteamA");
+        let approved_dst = base.join("SteamB");
+        let rogue_dst = base.join("RandomDir");
+        let game_dir = src_lib.join("steamapps/common/MyGame");
+        let inside_game = game_dir.join("nested_lib");
+        let inside_common = src_lib.join("steamapps/common/OtherLib");
+        fs::create_dir_all(&inside_game).unwrap();
+        fs::create_dir_all(&inside_common).unwrap();
+        fs::create_dir_all(&approved_dst).unwrap();
+        fs::create_dir_all(&rogue_dst).unwrap();
+
+        let safe_src = validate_uninstall_dir(&src_lib, &game_dir).unwrap();
+        let approved = vec![src_lib.clone(), approved_dst.clone()];
+
+        // Destination inside source game folder MUST fail
+        assert!(validate_move_destination(&src_lib, &safe_src, &inside_game, None).is_err());
+        // Destination inside source steamapps/common MUST fail
+        assert!(validate_move_destination(&src_lib, &safe_src, &inside_common, None).is_err());
+        // Unapproved random folder MUST fail when approved_libs is enforced
+        assert!(
+            validate_move_destination(&src_lib, &safe_src, &rogue_dst, Some(&approved)).is_err()
+        );
+        // Approved separate library succeeds
+        assert!(
+            validate_move_destination(&src_lib, &safe_src, &approved_dst, Some(&approved)).is_ok()
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

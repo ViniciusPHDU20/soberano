@@ -9,8 +9,9 @@ use std::ffi::CString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -483,8 +484,12 @@ pub fn spawn_qr_auth_stream() -> Result<(QrAuthHandle, mpsc::Receiver<QrAuthEven
 
     thread::spawn(move || {
         let reader = BufReader::new(stdout);
+        let mut saw_terminal = false;
         for line in reader.lines().map_while(Result::ok) {
             if let Some(ev) = parse_qr_event(&line) {
+                if matches!(ev, QrAuthEvent::Authenticated { .. } | QrAuthEvent::Error(_)) {
+                    saw_terminal = true;
+                }
                 if tx.send(ev).is_err() {
                     break;
                 }
@@ -492,12 +497,87 @@ pub fn spawn_qr_auth_stream() -> Result<(QrAuthHandle, mpsc::Receiver<QrAuthEven
         }
         if let Ok(mut g) = child_wait.lock() {
             if let Some(mut c) = g.take() {
-                let _ = c.wait();
+                if let Ok(st) = c.wait() {
+                    if !st.success() && !saw_terminal {
+                        let _ = tx.send(QrAuthEvent::Error(format!(
+                            "Processo de autenticação QR encerrou inesperadamente ({}).",
+                            format_exit_status(&st)
+                        )));
+                    }
+                }
             }
         }
     });
 
     Ok((QrAuthHandle { child: child_arc }, rx))
+}
+
+fn format_exit_status(status: &ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        format!("exit {code}")
+    } else if let Some(sig) = status.signal() {
+        format!("sinal {sig}")
+    } else {
+        "encerrado anormalmente".to_string()
+    }
+}
+
+fn stderr_snippet(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .last()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Validates process exit status for JSON-returning backend commands.
+/// - If exit status succeeded, returns parsed JSON result.
+/// - If exit status failed:
+///   - If stdout produced a structured JSON error (`ok == false`) with a message, preserves it;
+///   - If stdout was empty, unparseable, OR falsely claimed `ok == true` despite non-zero exit,
+///     returns `Err(...)` with the real exit status and stderr snippet.
+fn validate_json_process_output<T, FParse, FOk, FMsg>(
+    op: &str,
+    out: &Output,
+    parse: FParse,
+    is_ok: FOk,
+    msg_of: FMsg,
+) -> Result<T, String>
+where
+    FParse: FnOnce(&str) -> Result<T, String>,
+    FOk: Fn(&T) -> bool,
+    FMsg: Fn(&T) -> Option<&str>,
+{
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed = parse(&stdout);
+    if out.status.success() {
+        return parsed;
+    }
+    let st_desc = format_exit_status(&out.status);
+    let err_tail = stderr_snippet(out);
+    match parsed {
+        Ok(res) if !is_ok(&res) => {
+            if msg_of(&res).map(|m| !m.trim().is_empty()).unwrap_or(false) {
+                Ok(res)
+            } else if !err_tail.is_empty() {
+                Err(format!("{op} falhou ({st_desc}): {err_tail}"))
+            } else {
+                Err(format!("{op} falhou ({st_desc})."))
+            }
+        }
+        Ok(_) => Err(if err_tail.is_empty() {
+            format!("{op} encerrou com erro ({st_desc}) apesar de stdout indicar sucesso.")
+        } else {
+            format!("{op} encerrou com erro ({st_desc}): {err_tail}")
+        }),
+        Err(parse_err) => Err(if !err_tail.is_empty() {
+            format!("{op} falhou ({st_desc}): {err_tail}")
+        } else {
+            format!("{op} falhou ({st_desc}): {parse_err}")
+        }),
+    }
 }
 
 pub fn logout_steam_account() -> Result<(), String> {
@@ -508,13 +588,21 @@ pub fn logout_steam_account() -> Result<(), String> {
         .arg("--auth-logout-json")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("Falha ao desconectar conta Steam: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
-        Err("Backend retornou erro ao desconectar sessão Steam.".into())
+        let tail = stderr_snippet(&out);
+        let st = format_exit_status(&out.status);
+        if tail.is_empty() {
+            Err(format!(
+                "Backend retornou erro ao desconectar sessão Steam ({st})."
+            ))
+        } else {
+            Err(format!("Erro ao desconectar sessão Steam ({st}): {tail}"))
+        }
     }
 }
 
@@ -688,8 +776,17 @@ pub fn spawn_install_stream(
 
     thread::spawn(move || {
         let reader = BufReader::new(stdout);
+        let mut saw_terminal = false;
         for line in reader.lines().map_while(Result::ok) {
             if let Some(ev) = parse_install_event(&line) {
+                if matches!(
+                    ev,
+                    InstallEvent::Finished { .. }
+                        | InstallEvent::Error { .. }
+                        | InstallEvent::AuthRequired { .. }
+                ) {
+                    saw_terminal = true;
+                }
                 if tx.send(ev).is_err() {
                     break;
                 }
@@ -697,7 +794,17 @@ pub fn spawn_install_stream(
         }
         if let Ok(mut g) = child_wait.lock() {
             if let Some(mut c) = g.take() {
-                let _ = c.wait();
+                if let Ok(st) = c.wait() {
+                    if !st.success() && !saw_terminal {
+                        let _ = tx.send(InstallEvent::Error {
+                            app_id,
+                            message: format!(
+                                "Processo de instalação encerrou inesperadamente ({}).",
+                                format_exit_status(&st)
+                            ),
+                        });
+                    }
+                }
             }
         }
     });
@@ -752,10 +859,16 @@ pub fn uninstall_steam_game_headless(app_id: u32) -> Result<UninstallResult, Str
         .args(["--uninstall", &app_id.to_string(), "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("Falha ao executar desinstalação: {e}"))?;
-    parse_uninstall_json(&String::from_utf8_lossy(&out.stdout))
+    validate_json_process_output(
+        "Desinstalação",
+        &out,
+        parse_uninstall_json,
+        |r| r.ok,
+        |r| r.message.as_deref(),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -805,10 +918,16 @@ pub fn verify_steam_game_headless(app_id: u32) -> Result<VerifyResult, String> {
         .args(["--verify-json", &app_id.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("Falha ao executar verificação SHA-1: {e}"))?;
-    parse_verify_json(&String::from_utf8_lossy(&out.stdout))
+    validate_json_process_output(
+        "Verificação SHA-1",
+        &out,
+        parse_verify_json,
+        |r| r.ok,
+        |r| r.message.as_deref(),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1081,10 +1200,16 @@ pub fn fetch_storage_snapshot() -> Result<StorageSnapshot, String> {
         .arg("--storage-json")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("Falha ao consultar discos: {e}"))?;
-    parse_storage_snapshot_json(&String::from_utf8_lossy(&out.stdout))
+    validate_json_process_output(
+        "Consulta de armazenamento",
+        &out,
+        parse_storage_snapshot_json,
+        |_| true,
+        |_| None,
+    )
 }
 
 pub fn storage_add_library(path: &Path) -> Result<StorageActionResult, String> {
@@ -1096,10 +1221,16 @@ pub fn storage_add_library(path: &Path) -> Result<StorageActionResult, String> {
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("Falha ao adicionar biblioteca: {e}"))?;
-    parse_storage_action_json(&String::from_utf8_lossy(&out.stdout))
+    validate_json_process_output(
+        "Adicionar biblioteca",
+        &out,
+        parse_storage_action_json,
+        |r| r.ok,
+        |r| Some(r.message.as_str()),
+    )
 }
 
 pub fn storage_remove_library(path: &Path) -> Result<StorageActionResult, String> {
@@ -1111,10 +1242,16 @@ pub fn storage_remove_library(path: &Path) -> Result<StorageActionResult, String
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("Falha ao remover biblioteca: {e}"))?;
-    parse_storage_action_json(&String::from_utf8_lossy(&out.stdout))
+    validate_json_process_output(
+        "Remover biblioteca",
+        &out,
+        parse_storage_action_json,
+        |r| r.ok,
+        |r| Some(r.message.as_str()),
+    )
 }
 
 pub fn storage_mount_partition(device: &str) -> Result<StorageActionResult, String> {
@@ -1125,10 +1262,16 @@ pub fn storage_mount_partition(device: &str) -> Result<StorageActionResult, Stri
         .args(["--storage-mount", device])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("Falha ao montar disco: {e}"))?;
-    parse_storage_action_json(&String::from_utf8_lossy(&out.stdout))
+    validate_json_process_output(
+        "Montar partição",
+        &out,
+        parse_storage_action_json,
+        |r| r.ok,
+        |r| Some(r.message.as_str()),
+    )
 }
 
 pub fn storage_clean_cache(lib_path: &Path) -> Result<StorageActionResult, String> {
@@ -1140,10 +1283,16 @@ pub fn storage_clean_cache(lib_path: &Path) -> Result<StorageActionResult, Strin
         .arg(lib_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("Falha ao limpar cache: {e}"))?;
-    parse_storage_action_json(&String::from_utf8_lossy(&out.stdout))
+    validate_json_process_output(
+        "Limpar cache",
+        &out,
+        parse_storage_action_json,
+        |r| r.ok,
+        |r| Some(r.message.as_str()),
+    )
 }
 
 pub fn spawn_storage_move_stream(
@@ -1175,8 +1324,12 @@ pub fn spawn_storage_move_stream(
 
     thread::spawn(move || {
         let reader = BufReader::new(stdout);
+        let mut saw_terminal = false;
         for line in reader.lines().map_while(Result::ok) {
             if let Some(ev) = parse_move_event(&line) {
+                if matches!(ev, MoveEvent::Finished { .. } | MoveEvent::Error { .. }) {
+                    saw_terminal = true;
+                }
                 if tx.send(ev).is_err() {
                     break;
                 }
@@ -1184,7 +1337,17 @@ pub fn spawn_storage_move_stream(
         }
         if let Ok(mut g) = child_wait.lock() {
             if let Some(mut c) = g.take() {
-                let _ = c.wait();
+                if let Ok(st) = c.wait() {
+                    if !st.success() && !saw_terminal {
+                        let _ = tx.send(MoveEvent::Error {
+                            app_id,
+                            message: format!(
+                                "Processo de movimentação encerrou inesperadamente ({}).",
+                                format_exit_status(&st)
+                            ),
+                        });
+                    }
+                }
             }
         }
     });
@@ -1915,5 +2078,74 @@ mod tests {
                 bytes: 1000,
             })
         );
+    }
+
+    #[test]
+    fn process_status_validator_rejects_nonzero_exit_and_surfaces_stderr() {
+        let ok_out = Output {
+            status: ExitStatus::from_raw(0),
+            stdout: br#"{"ok":true,"app_id":730,"name":"CS2","freed_bytes":42}"#.to_vec(),
+            stderr: Vec::new(),
+        };
+        let res = validate_json_process_output(
+            "Desinstalação",
+            &ok_out,
+            parse_uninstall_json,
+            |r| r.ok,
+            |r| r.message.as_deref(),
+        )
+        .unwrap();
+        assert!(res.ok);
+
+        // Non-zero exit MUST fail even if stdout falsely claimed ok:true
+        let lying_out = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: br#"{"ok":true,"app_id":730,"name":"CS2","freed_bytes":42}"#.to_vec(),
+            stderr: b"fatal disk io error\n".to_vec(),
+        };
+        let err = validate_json_process_output(
+            "Desinstalação",
+            &lying_out,
+            parse_uninstall_json,
+            |r| r.ok,
+            |r| r.message.as_deref(),
+        )
+        .unwrap_err();
+        assert!(err.contains("exit 1"));
+        assert!(err.contains("fatal disk io error"));
+
+        // Non-zero exit with structured JSON ok:false preserves user-friendly message
+        let fail_json_out = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: br#"{"ok":false,"app_id":730,"message":"Jogo bloqueado em uso"}"#.to_vec(),
+            stderr: Vec::new(),
+        };
+        let structured = validate_json_process_output(
+            "Desinstalação",
+            &fail_json_out,
+            parse_uninstall_json,
+            |r| r.ok,
+            |r| r.message.as_deref(),
+        )
+        .unwrap();
+        assert!(!structured.ok);
+        assert_eq!(structured.message.as_deref(), Some("Jogo bloqueado em uso"));
+
+        // Killed by signal with empty stdout surfaces signal + stderr
+        let crash_out = Output {
+            status: ExitStatus::from_raw(9), // SIGKILL
+            stdout: Vec::new(),
+            stderr: b"oom killed\n".to_vec(),
+        };
+        let crash_err = validate_json_process_output(
+            "Desinstalação",
+            &crash_out,
+            parse_uninstall_json,
+            |r| r.ok,
+            |r| r.message.as_deref(),
+        )
+        .unwrap_err();
+        assert!(crash_err.contains("sinal 9"));
+        assert!(crash_err.contains("oom killed"));
     }
 }

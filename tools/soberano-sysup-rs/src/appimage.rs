@@ -811,19 +811,365 @@ fn parse_embedded_desktop(raw: &str) -> ParsedDesktop {
     out
 }
 
-pub(crate) fn compute_sha256(path: &Path) -> String {
-    Command::new("sha256sum")
+pub(crate) fn compute_sha256_checked(path: &Path) -> Result<String, String> {
+    let out = Command::new("sha256sum")
         .arg(path)
         .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .split_whitespace()
+        .map_err(|e| format!("Falha ao executar sha256sum: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "sha256sum retornou erro ({}) para {}",
+            out.status,
+            path.display()
+        ));
+    }
+    let hex = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(hex)
+    } else {
+        Err(format!("Saída SHA-256 inválida para {}", path.display()))
+    }
+}
+
+pub(crate) fn compute_sha256(path: &Path) -> String {
+    compute_sha256_checked(path).unwrap_or_default()
+}
+
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+fn is_forbidden_system_or_sensitive_path(path: &Path) -> bool {
+    const SYSTEM_PREFIXES: &[&str] = &[
+        "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev",
+        "/var", "/root",
+    ];
+    for pref in SYSTEM_PREFIXES {
+        if path.starts_with(pref) {
+            return true;
+        }
+    }
+    let home = home_dir();
+    let sensitive_dirs = [
+        home.join(".ssh"),
+        home.join(".gnupg"),
+        config_home().join("soberano"),
+    ];
+    for s in sensitive_dirs {
+        if path == s || path.starts_with(&s) {
+            return true;
+        }
+    }
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        if matches!(
+            name,
+            ".bashrc" | ".zshrc" | ".profile" | ".bash_profile" | ".xinitrc" | "passwd" | "shadow"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validates a registry `exec_path` before executing, updating, rolling back, or deleting.
+pub(crate) fn validate_registered_exec_path(
+    exec_path: &Path,
+    install_dir: &Path,
+    managed_copy: bool,
+    must_exist: bool,
+) -> Result<PathBuf, String> {
+    if !exec_path.is_absolute() || has_parent_dir_component(exec_path) {
+        return Err(format!(
+            "Caminho de AppImage inválido no registro: '{}'",
+            exec_path.display()
+        ));
+    }
+    if is_forbidden_system_or_sensitive_path(exec_path) {
+        return Err(format!(
+            "Caminho bloqueado por segurança no registro: '{}'",
+            exec_path.display()
+        ));
+    }
+    let file_name = exec_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Nome de arquivo inválido no registro.".to_string())?;
+    if !file_name.to_ascii_lowercase().ends_with(".appimage") {
+        return Err(format!(
+            "Arquivo registrado não tem extensão .AppImage: '{}'",
+            exec_path.display()
+        ));
+    }
+    let parent = exec_path
+        .parent()
+        .ok_or_else(|| "Diretório pai ausente no registro.".to_string())?;
+    let parent_canon = fs::canonicalize(parent).map_err(|e| {
+        format!(
+            "Diretório do AppImage inacessível '{}': {e}",
+            parent.display()
+        )
+    })?;
+    if is_forbidden_system_or_sensitive_path(&parent_canon) {
+        return Err(format!(
+            "Diretório canônico bloqueado por segurança: '{}'",
+            parent_canon.display()
+        ));
+    }
+    if managed_copy {
+        let install_canon = fs::canonicalize(install_dir)
+            .unwrap_or_else(|_| install_dir.to_path_buf());
+        if !parent_canon.starts_with(&install_canon) {
+            return Err(format!(
+                "AppImage gerenciado fora da pasta configurada ('{}' não está em '{}').",
+                parent_canon.display(),
+                install_canon.display()
+            ));
+        }
+    }
+    let resolved = parent_canon.join(file_name);
+    if is_forbidden_system_or_sensitive_path(&resolved) {
+        return Err(format!(
+            "Caminho resolvido bloqueado por segurança: '{}'",
+            resolved.display()
+        ));
+    }
+    match fs::symlink_metadata(&resolved) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(format!(
+                    "Recusando operar em symlink ou não-arquivo no registro: '{}'",
+                    resolved.display()
+                ));
+            }
+        }
+        Err(_) if must_exist => {
+            return Err(format!("Binário ausente em '{}'.", resolved.display()));
+        }
+        Err(_) => {}
+    }
+    Ok(resolved)
+}
+
+/// Validates a registry `.desktop` path strictly inside `~/.local/share/applications/soberano-appimage-*.desktop`.
+pub(crate) fn validate_registered_desktop_path(
+    desktop_path: &Path,
+    slug: &str,
+) -> Result<PathBuf, String> {
+    if !desktop_path.is_absolute() || has_parent_dir_component(desktop_path) {
+        return Err(format!(
+            "Caminho .desktop inválido no registro: '{}'",
+            desktop_path.display()
+        ));
+    }
+    let fname = desktop_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Nome de arquivo .desktop inválido.".to_string())?;
+    let expected = format!("{DESKTOP_PREFIX}{slug}.desktop");
+    if fname != expected
+        && !(fname.starts_with(DESKTOP_PREFIX) && fname.ends_with(".desktop"))
+    {
+        return Err(format!(
+            "Arquivo .desktop fora do padrão gerenciado: '{fname}'"
+        ));
+    }
+    let apps_dir = applications_dir();
+    let apps_canon = fs::canonicalize(&apps_dir).unwrap_or(apps_dir);
+    let parent = desktop_path
+        .parent()
+        .ok_or_else(|| "Diretório pai de .desktop ausente.".to_string())?;
+    let parent_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    if parent_canon != apps_canon {
+        return Err(format!(
+            "Arquivo .desktop fora de '{}': '{}'",
+            apps_canon.display(),
+            desktop_path.display()
+        ));
+    }
+    let safe_path = apps_canon.join(fname);
+    if let Ok(meta) = fs::symlink_metadata(&safe_path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Recusando operar em symlink .desktop: '{}'",
+                safe_path.display()
+            ));
+        }
+    }
+    Ok(safe_path)
+}
+
+/// Validates a registry `~/.local/bin/<slug>` symlink strictly inside `~/.local/bin`.
+pub(crate) fn validate_registered_bin_symlink(sym: &Path) -> Result<PathBuf, String> {
+    if !sym.is_absolute() || has_parent_dir_component(sym) {
+        return Err(format!("Symlink inválido no registro: '{}'", sym.display()));
+    }
+    let fname = sym
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Nome de symlink inválido.".to_string())?;
+    let bin_dir = local_bin_dir();
+    let bin_canon = fs::canonicalize(&bin_dir).unwrap_or(bin_dir);
+    let parent = sym
+        .parent()
+        .ok_or_else(|| "Diretório pai do symlink ausente.".to_string())?;
+    let parent_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    if parent_canon != bin_canon {
+        return Err(format!(
+            "Symlink fora de ~/.local/bin: '{}'",
+            sym.display()
+        ));
+    }
+    let safe = bin_canon.join(fname);
+    let meta = fs::symlink_metadata(&safe)
+        .map_err(|_| format!("Symlink ausente: '{}'", safe.display()))?;
+    if !meta.file_type().is_symlink() {
+        return Err(format!(
+            "Recusando remover arquivo comum em ~/.local/bin (não é symlink): '{}'",
+            safe.display()
+        ));
+    }
+    Ok(safe)
+}
+
+/// Validates that a release asset download URL strictly points to an official GitHub HTTPS release host.
+pub(crate) fn validate_github_download_url(url: &str, expected_repo: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://")
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("URL de download bloqueada (exige HTTPS limpo).".to_string());
+    }
+    let rest = &trimmed["https://".len()..];
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => return Err("URL de download sem caminho de release.".to_string()),
+    };
+    if authority.contains('@') || authority.contains(':') {
+        return Err("URL de download com autoridade/porta não permitida.".to_string());
+    }
+    let host = authority.to_ascii_lowercase();
+    match host.as_str() {
+        "github.com" => {
+            let repo_clean = validate_github_repo(expected_repo)?;
+            if repo_clean.is_empty() {
+                return Err("Repositório GitHub ausente para validar URL.".to_string());
+            }
+            let expected_prefix = format!("/{}/releases/download/", repo_clean.to_ascii_lowercase());
+            if !path.to_ascii_lowercase().starts_with(&expected_prefix) {
+                return Err(format!(
+                    "URL de download não pertence às releases oficiais de {repo_clean}."
+                ));
+            }
+            Ok(())
+        }
+        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => Ok(()),
+        _ => Err(format!(
+            "Host de download não autorizado para AppImage: '{host}'"
+        )),
+    }
+}
+
+/// Parses standard `SHA256SUMS` / `<asset>.sha256` files and returns the 64-hex SHA-256 matching `asset_name`.
+pub(crate) fn extract_sha256_from_checksums(body: &str, asset_name: &str) -> Option<String> {
+    let target_lower = asset_name.to_ascii_lowercase();
+    let mut single_line_hex: Option<String> = None;
+    let mut non_empty_lines = 0usize;
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        non_empty_lines += 1;
+        let mut parts = line.split_whitespace();
+        let Some(first) = parts.next() else { continue };
+        let hex = first.trim_start_matches("sha256:").to_ascii_lowercase();
+        if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        if let Some(rest_name) = parts.next() {
+            let cleaned = rest_name
+                .trim_start_matches('*')
+                .rsplit('/')
                 .next()
-                .map(|s| s.to_ascii_lowercase())
-        })
-        .unwrap_or_default()
+                .unwrap_or(rest_name)
+                .to_ascii_lowercase();
+            if cleaned == target_lower {
+                return Some(hex);
+            }
+        } else {
+            single_line_hex = Some(hex);
+        }
+    }
+    if non_empty_lines == 1 {
+        single_line_hex
+    } else {
+        None
+    }
+}
+
+fn find_companion_checksum_asset<'a>(
+    assets: &'a [ReleaseAsset],
+    target_name: &str,
+) -> Option<&'a ReleaseAsset> {
+    let t_low = target_name.to_ascii_lowercase();
+    let exact_names = [
+        format!("{t_low}.sha256"),
+        format!("{t_low}.sha256sum"),
+        format!("{t_low}.sha256.txt"),
+    ];
+    if let Some(a) = assets
+        .iter()
+        .find(|a| exact_names.contains(&a.name.to_ascii_lowercase()))
+    {
+        return Some(a);
+    }
+    assets.iter().find(|a| {
+        let n = a.name.to_ascii_lowercase();
+        matches!(
+            n.as_str(),
+            "sha256sums"
+                | "sha256sums.txt"
+                | "checksums.txt"
+                | "checksums-sha256.txt"
+                | "sha256.txt"
+        )
+    })
+}
+
+fn fetch_companion_sha256(
+    assets: &[ReleaseAsset],
+    asset_name: &str,
+    repo: &str,
+) -> Option<String> {
+    let csum = find_companion_checksum_asset(assets, asset_name)?;
+    if csum.size > 512 * 1024 {
+        return None;
+    }
+    validate_github_download_url(&csum.download_url, repo).ok()?;
+    let out = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--max-time",
+            "15",
+            "-H",
+            "User-Agent: Soberano-SysUp/1.0",
+            &csum.download_url,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    extract_sha256_from_checksums(&body, asset_name)
 }
 
 fn toml_escape(s: &str) -> String {
@@ -1413,13 +1759,15 @@ pub(crate) fn set_install_dir(new_dir: &Path) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn launch_integrated_app(app: &AppImageEntry) -> Result<(), String> {
-    if !app.exec_path.is_file() {
-        return Err(format!(
-            "Binário ausente em '{}'.",
-            app.exec_path.display()
-        ));
-    }
-    let mut cmd = Command::new(&app.exec_path);
+    let reg = load_registry();
+    let safe_exec = validate_registered_exec_path(
+        &app.exec_path,
+        &reg.install_dir,
+        app.managed_copy,
+        true,
+    )?;
+    let _ = inspect_elf_appimage(&safe_exec)?;
+    let mut cmd = Command::new(&safe_exec);
     if app.wayland_flags {
         cmd.env("ELECTRON_OZONE_PLATFORM_HINT", "auto");
         cmd.env("SDL_VIDEODRIVER", "wayland");
@@ -1436,7 +1784,7 @@ pub(crate) fn launch_integrated_app(app: &AppImageEntry) -> Result<(), String> {
 }
 
 /// Cleanly removes desktop entry, extracted icon, `~/.local/bin` symlink, `.prev` backup,
-/// and optionally the `.AppImage` binary itself.
+/// and optionally the `.AppImage` binary itself — strictly confining every path read from the registry.
 pub(crate) fn uninstall_appimage(slug: &str, delete_binary: bool) -> Result<String, String> {
     ensure_not_root()?;
     let mut reg = load_registry();
@@ -1445,34 +1793,64 @@ pub(crate) fn uninstall_appimage(slug: &str, delete_binary: bool) -> Result<Stri
         .iter()
         .position(|a| a.slug == slug)
         .ok_or_else(|| format!("AppImage '{slug}' não encontrado no registro."))?;
+    let install_dir = reg.install_dir.clone();
+    let app = &reg.apps[idx];
+
+    let safe_desktop = validate_registered_desktop_path(&app.desktop_path, &app.slug).ok();
+    let safe_exec = validate_registered_exec_path(
+        &app.exec_path,
+        &install_dir,
+        app.managed_copy,
+        false,
+    );
+    if delete_binary && safe_exec.is_err() {
+        return Err(safe_exec.unwrap_err());
+    }
+    let safe_sym = app
+        .bin_symlink
+        .as_deref()
+        .and_then(|s| validate_registered_bin_symlink(s).ok());
+
     let app = reg.apps.remove(idx);
 
-    if app.desktop_path.is_file() {
-        let _ = fs::remove_file(&app.desktop_path);
-    }
-    let icon_p = PathBuf::from(&app.icon_path);
-    if icon_p.is_file()
-        && icon_p.starts_with(hicolor_icons_root())
-        && icon_p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.starts_with(ICON_PREFIX))
-            .unwrap_or(false)
-    {
-        let _ = fs::remove_file(&icon_p);
-    }
-    if let Some(sym) = &app.bin_symlink {
-        if sym.is_symlink() {
-            let _ = fs::remove_file(sym);
+    if let Some(dp) = safe_desktop {
+        if dp.is_file() {
+            let _ = fs::remove_file(&dp);
         }
     }
-    let prev = app.prev_backup_path();
-    if prev.is_file() {
-        let _ = fs::remove_file(&prev);
+    let icon_p = PathBuf::from(&app.icon_path);
+    if let Ok(meta) = fs::symlink_metadata(&icon_p) {
+        if !meta.file_type().is_symlink() && meta.is_file() {
+            if let (Ok(ic), Ok(root_c)) = (
+                fs::canonicalize(&icon_p),
+                fs::canonicalize(hicolor_icons_root()),
+            ) {
+                if ic.starts_with(&root_c)
+                    && ic
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.starts_with(ICON_PREFIX))
+                        .unwrap_or(false)
+                {
+                    let _ = fs::remove_file(&ic);
+                }
+            }
+        }
     }
-    if delete_binary && app.exec_path.is_file() {
-        fs::remove_file(&app.exec_path)
-            .map_err(|e| format!("Falha ao remover binário '{}': {e}", app.exec_path.display()))?;
+    if let Some(sym) = safe_sym {
+        let _ = fs::remove_file(sym);
+    }
+    if let Ok(exec_ok) = safe_exec {
+        let prev = PathBuf::from(format!("{}.prev", exec_ok.display()));
+        if let Ok(pm) = fs::symlink_metadata(&prev) {
+            if !pm.file_type().is_symlink() && pm.is_file() {
+                let _ = fs::remove_file(&prev);
+            }
+        }
+        if delete_binary && exec_ok.is_file() {
+            fs::remove_file(&exec_ok)
+                .map_err(|e| format!("Falha ao remover binário '{}': {e}", exec_ok.display()))?;
+        }
     }
 
     save_registry(&reg)?;
@@ -1963,6 +2341,9 @@ pub(crate) fn check_github_update(app: &AppImageEntry) -> Result<ReleaseUpdate, 
     let out = Command::new("curl")
         .args([
             "-fsSL",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
             "--max-time",
             "15",
             "-H",
@@ -1982,6 +2363,11 @@ pub(crate) fn check_github_update(app: &AppImageEntry) -> Result<ReleaseUpdate, 
     let (tag, assets) = parse_github_release_json(&body)?;
     let asset = pick_release_asset(&assets, &app.asset_pattern)
         .ok_or_else(|| format!("Release {tag} de {repo} não contém arquivo .AppImage compatível."))?;
+    validate_github_download_url(&asset.download_url, &repo)?;
+    let expected_sha256 = asset
+        .sha256_digest
+        .clone()
+        .or_else(|| fetch_companion_sha256(&assets, &asset.name, &repo));
     let latest_clean = tag.trim_start_matches(['v', 'V']).to_string();
     let update_available = is_newer_version(&app.version, &latest_clean);
     Ok(ReleaseUpdate {
@@ -1992,24 +2378,52 @@ pub(crate) fn check_github_update(app: &AppImageEntry) -> Result<ReleaseUpdate, 
         asset_name: asset.name.clone(),
         download_url: asset.download_url.clone(),
         asset_size: asset.size,
-        expected_sha256: asset.sha256_digest.clone(),
+        expected_sha256,
     })
 }
 
-/// Downloads a new release, validates ELF + optional SHA-256, swaps atomically keeping `.prev`.
+/// Downloads a new release, enforces GitHub HTTPS origin + fail-closed SHA-256 + ELF validation,
+/// confines all registry paths, and swaps atomically keeping `.prev`.
 pub(crate) fn apply_github_update(upd: &ReleaseUpdate) -> Result<AppImageEntry, String> {
     ensure_not_root()?;
-    if !upd.download_url.starts_with("https://") {
-        return Err("URL de download bloqueada (exige HTTPS).".to_string());
-    }
     let mut reg = load_registry();
     let idx = reg
         .apps
         .iter()
         .position(|a| a.slug == upd.slug)
         .ok_or_else(|| format!("AppImage '{}' não está registrado.", upd.slug))?;
-    let exec_path = reg.apps[idx].exec_path.clone();
-    let prev_path = reg.apps[idx].prev_backup_path();
+    let expected_repo = reg.apps[idx].github_repo.clone();
+    validate_github_download_url(&upd.download_url, &expected_repo)?;
+
+    let expected_sha = upd
+        .expected_sha256
+        .as_deref()
+        .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            format!(
+                "Release '{}' não fornece SHA-256 verificável (digest/SHA256SUMS ausente) — atualização bloqueada por segurança.",
+                upd.asset_name
+            )
+        })?
+        .to_ascii_lowercase();
+
+    let exec_path = validate_registered_exec_path(
+        &reg.apps[idx].exec_path,
+        &reg.install_dir,
+        reg.apps[idx].managed_copy,
+        false,
+    )?;
+    let safe_desktop =
+        validate_registered_desktop_path(&reg.apps[idx].desktop_path, &reg.apps[idx].slug)?;
+    let prev_path = PathBuf::from(format!("{}.prev", exec_path.display()));
+    if let Ok(pm) = fs::symlink_metadata(&prev_path) {
+        if pm.file_type().is_symlink() {
+            return Err(format!(
+                "Recusando sobrescrever backup symlink: '{}'",
+                prev_path.display()
+            ));
+        }
+    }
 
     let tmp_dl = PathBuf::from(format!(
         "{}.download.{}",
@@ -2019,6 +2433,9 @@ pub(crate) fn apply_github_update(upd: &ReleaseUpdate) -> Result<AppImageEntry, 
     let status = Command::new("curl")
         .args([
             "-fSL",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
             "--retry",
             "2",
             "--max-time",
@@ -2036,6 +2453,25 @@ pub(crate) fn apply_github_update(upd: &ReleaseUpdate) -> Result<AppImageEntry, 
         return Err(format!("Download falhou para {}.", upd.asset_name));
     }
 
+    // Fail-closed SHA-256 verification BEFORE ELF parsing or touching the live AppImage
+    let actual_sha = match compute_sha256_checked(&tmp_dl) {
+        Ok(h) => h,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_dl);
+            return Err(format!(
+                "Falha ao verificar SHA-256 de {}: {err}",
+                upd.asset_name
+            ));
+        }
+    };
+    if actual_sha != expected_sha {
+        let _ = fs::remove_file(&tmp_dl);
+        return Err(format!(
+            "SHA-256 divergente para {} (esperado {expected_sha}, obtido {actual_sha}).",
+            upd.asset_name
+        ));
+    }
+
     // Validate ELF header before touching the live AppImage
     let elf = match inspect_elf_appimage(&tmp_dl) {
         Ok(e) => e,
@@ -2044,16 +2480,6 @@ pub(crate) fn apply_github_update(upd: &ReleaseUpdate) -> Result<AppImageEntry, 
             return Err(format!("Arquivo baixado inválido: {err}"));
         }
     };
-    let actual_sha = compute_sha256(&tmp_dl);
-    if let Some(exp) = &upd.expected_sha256 {
-        if !actual_sha.is_empty() && actual_sha != *exp {
-            let _ = fs::remove_file(&tmp_dl);
-            return Err(format!(
-                "SHA-256 divergente para {} (esperado {exp}, obtido {actual_sha}).",
-                upd.asset_name
-            ));
-        }
-    }
     fs::set_permissions(&tmp_dl, fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("Falha ao aplicar chmod +x: {e}"))?;
 
@@ -2075,6 +2501,8 @@ pub(crate) fn apply_github_update(upd: &ReleaseUpdate) -> Result<AppImageEntry, 
     let slug = reg.apps[idx].slug.clone();
     {
         let app = &mut reg.apps[idx];
+        app.exec_path = exec_path.clone();
+        app.desktop_path = safe_desktop.clone();
         app.version = if !meta.version.is_empty() {
             meta.version
         } else {
@@ -2088,7 +2516,7 @@ pub(crate) fn apply_github_update(upd: &ReleaseUpdate) -> Result<AppImageEntry, 
         app.sha256 = actual_sha;
         app.size_bytes = fs::metadata(&exec_path).map(|m| m.len()).unwrap_or(0);
         app.installed_at = now_unix_secs();
-        fs::write(&app.desktop_path, render_desktop_entry(app))
+        fs::write(&safe_desktop, render_desktop_entry(app))
             .map_err(|e| format!("Falha ao atualizar .desktop: {e}"))?;
     }
     let updated = reg.apps[idx].clone();
@@ -2097,7 +2525,7 @@ pub(crate) fn apply_github_update(upd: &ReleaseUpdate) -> Result<AppImageEntry, 
     Ok(updated)
 }
 
-/// Restores `<exec_path>.prev` back to `<exec_path>` atomically.
+/// Restores `<exec_path>.prev` back to `<exec_path>` atomically after strict path validation.
 pub(crate) fn rollback_appimage(slug: &str) -> Result<AppImageEntry, String> {
     ensure_not_root()?;
     let mut reg = load_registry();
@@ -2106,10 +2534,19 @@ pub(crate) fn rollback_appimage(slug: &str) -> Result<AppImageEntry, String> {
         .iter()
         .position(|a| a.slug == slug)
         .ok_or_else(|| format!("AppImage '{slug}' não encontrado no registro."))?;
-    let exec_path = reg.apps[idx].exec_path.clone();
-    let prev_path = reg.apps[idx].prev_backup_path();
-    if !prev_path.is_file() {
-        return Err("Nenhum backup anterior (.prev) disponível para rollback.".to_string());
+    let exec_path = validate_registered_exec_path(
+        &reg.apps[idx].exec_path,
+        &reg.install_dir,
+        reg.apps[idx].managed_copy,
+        false,
+    )?;
+    let safe_desktop =
+        validate_registered_desktop_path(&reg.apps[idx].desktop_path, &reg.apps[idx].slug)?;
+    let prev_path = PathBuf::from(format!("{}.prev", exec_path.display()));
+    let prev_meta = fs::symlink_metadata(&prev_path)
+        .map_err(|_| "Nenhum backup anterior (.prev) disponível para rollback.".to_string())?;
+    if prev_meta.file_type().is_symlink() || !prev_meta.is_file() {
+        return Err("Backup .prev inválido ou symlink bloqueado por segurança.".to_string());
     }
 
     let tmp_swap = PathBuf::from(format!("{}.swap.{}", exec_path.display(), std::process::id()));
@@ -2130,10 +2567,12 @@ pub(crate) fn rollback_appimage(slug: &str) -> Result<AppImageEntry, String> {
     let meta = extract_metadata_safe(&exec_path, &elf);
     {
         let app = &mut reg.apps[idx];
+        app.exec_path = exec_path.clone();
+        app.desktop_path = safe_desktop.clone();
         app.version = meta.version;
-        app.sha256 = compute_sha256(&exec_path);
+        app.sha256 = compute_sha256_checked(&exec_path).unwrap_or_default();
         app.size_bytes = fs::metadata(&exec_path).map(|m| m.len()).unwrap_or(0);
-        fs::write(&app.desktop_path, render_desktop_entry(app))
+        fs::write(&safe_desktop, render_desktop_entry(app))
             .map_err(|e| format!("Falha ao atualizar .desktop após rollback: {e}"))?;
     }
     let restored = reg.apps[idx].clone();
@@ -2465,5 +2904,80 @@ mod tests {
         let _ = symlink(&good_png, &good_link);
         let (_, ext) = read_confined_icon(&root_canon, &good_link).unwrap();
         assert_eq!(ext, "png");
+    }
+
+    #[test]
+    fn github_download_url_and_checksum_validators_enforce_origin_and_hash() {
+        assert!(validate_github_download_url(
+            "https://github.com/ebkr/r2modmanPlus/releases/download/v3.2.23/r2modman.AppImage",
+            "ebkr/r2modmanPlus"
+        )
+        .is_ok());
+        assert!(validate_github_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/foo",
+            "ebkr/r2modmanPlus"
+        )
+        .is_ok());
+        // Wrong repo, wrong host, HTTP, userinfo spoof MUST fail
+        assert!(validate_github_download_url(
+            "https://github.com/evil/repo/releases/download/v1/x.AppImage",
+            "ebkr/r2modmanPlus"
+        )
+        .is_err());
+        assert!(validate_github_download_url(
+            "https://github.com@evil.example/ebkr/r2modmanPlus/releases/download/v1/x.AppImage",
+            "ebkr/r2modmanPlus"
+        )
+        .is_err());
+        assert!(validate_github_download_url(
+            "http://github.com/ebkr/r2modmanPlus/releases/download/v1/x.AppImage",
+            "ebkr/r2modmanPlus"
+        )
+        .is_err());
+        assert!(validate_github_download_url(
+            "https://evil.example/r2modman.AppImage",
+            "ebkr/r2modmanPlus"
+        )
+        .is_err());
+
+        let sums = "\
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.tar.gz\n\
+0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *dist/r2modman-3.2.23-x86_64.AppImage\n";
+        assert_eq!(
+            extract_sha256_from_checksums(sums, "r2modman-3.2.23-x86_64.AppImage").as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
+        assert!(extract_sha256_from_checksums(sums, "missing.AppImage").is_none());
+    }
+
+    #[test]
+    fn registry_path_validators_block_tampered_paths_and_symlinks() {
+        let tmp = make_private_temp_dir("reg-paths").unwrap();
+        let install_dir = tmp.0.join("Applications");
+        let outside_dir = tmp.0.join("Outside");
+        fs::create_dir_all(&install_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let good_app = install_dir.join("cool.AppImage");
+        fs::write(&good_app, b"dummy").unwrap();
+        let outside_app = outside_dir.join("cool.AppImage");
+        fs::write(&outside_app, b"dummy").unwrap();
+        let sym_app = install_dir.join("evil.AppImage");
+        let _ = symlink("/etc/hosts", &sym_app);
+
+        assert!(validate_registered_exec_path(&good_app, &install_dir, true, true).is_ok());
+        // Managed copy outside install_dir MUST fail
+        assert!(validate_registered_exec_path(&outside_app, &install_dir, true, true).is_err());
+        // Symlink MUST fail
+        assert!(validate_registered_exec_path(&sym_app, &install_dir, true, true).is_err());
+        // Non-.AppImage / system file / traversal MUST fail
+        assert!(validate_registered_exec_path(Path::new("/usr/bin/bash"), &install_dir, false, false).is_err());
+        assert!(validate_registered_exec_path(&home_dir().join(".bashrc"), &install_dir, false, false).is_err());
+        assert!(validate_registered_exec_path(&install_dir.join("../Outside/cool.AppImage"), &install_dir, false, false).is_err());
+
+        // Tampered .desktop outside applications_dir or missing prefix MUST fail
+        assert!(validate_registered_desktop_path(&home_dir().join(".bashrc"), "cool").is_err());
+        assert!(validate_registered_desktop_path(&applications_dir().join("firefox.desktop"), "cool").is_err());
+        assert!(validate_registered_desktop_path(&applications_dir().join("soberano-appimage-cool.desktop"), "cool").is_ok());
     }
 }

@@ -403,6 +403,232 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// Validates a Steam PICS `installdir` folder name strictly as a single safe directory component
+/// inside `steamapps/common/` (blocks empty names, `.`, `..`, hidden staging prefixes, separators,
+/// NUL bytes and control characters).
+pub fn validate_install_dir_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name.chars().any(|c| c.is_control())
+    {
+        return Err(format!(
+            "Nome de pasta de instalação inválido nos metadados Steam: '{raw}'"
+        ));
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(name.to_string()),
+        _ => Err(format!(
+            "Nome de pasta de instalação não é um componente simples: '{raw}'"
+        )),
+    }
+}
+
+/// Validates that a symlink entry declared by a Steam depot manifest stays strictly inside
+/// `install_root` (rejects empty, NUL, absolute targets, drive prefixes, and `..` escapes).
+pub fn validate_manifest_symlink(
+    install_root: &Path,
+    link_path: &Path,
+    link_target: &str,
+) -> Result<(), String> {
+    let trimmed = link_target.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Symlink vazio ou inválido no manifest Steam.".to_string());
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.starts_with('/')
+        || (normalized.len() >= 2 && normalized.as_bytes()[1] == b':')
+    {
+        return Err(format!(
+            "Symlink absoluto bloqueado no manifest Steam: '{link_target}'"
+        ));
+    }
+    let rel_parent = link_path
+        .parent()
+        .and_then(|p| p.strip_prefix(install_root).ok())
+        .ok_or_else(|| format!("Caminho de symlink fora da raiz: {}", link_path.display()))?;
+    let mut depth_stack: Vec<String> = rel_parent
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+            _ => None,
+        })
+        .collect();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(s) => depth_stack.push(s.to_string_lossy().to_string()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth_stack.pop().is_none() {
+                    return Err(format!(
+                        "Symlink escapa da pasta de instalação: '{link_target}'"
+                    ));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "Destino de symlink proibido no manifest Steam: '{link_target}'"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_parent_confined(root_canon: &Path, target: &Path) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| format!("Caminho sem diretório pai: {}", target.display()))?;
+    let parent_canon = fs::canonicalize(parent)
+        .map_err(|e| format!("Falha ao validar diretório '{}': {e}", parent.display()))?;
+    if !parent_canon.starts_with(root_canon) {
+        return Err(format!(
+            "Escrita bloqueada fora da pasta de staging: {}",
+            target.display()
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(target) {
+        if meta.file_type().is_symlink() {
+            fs::remove_file(target)
+                .map_err(|e| format!("Falha ao limpar symlink antes de gravar {}: {e}", target.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Verifies every regular file declared by `parsed_manifests` inside `staging_root`
+/// (existence, non-symlink, exact size, and full-file SHA-1 digest when provided).
+pub fn verify_staged_manifests(
+    staging_root: &Path,
+    parsed_manifests: &[(DepotManifest, Vec<u8>)],
+) -> Result<(), String> {
+    let root_canon = fs::canonicalize(staging_root)
+        .map_err(|e| format!("Pasta de staging inacessível: {e}"))?;
+    for (manifest, _) in parsed_manifests {
+        for entry in &manifest.files {
+            if entry.directory || entry.symlink.is_some() {
+                continue;
+            }
+            let target = safe_join(staging_root, &entry.name)?;
+            let meta = fs::symlink_metadata(&target).map_err(|_| {
+                format!(
+                    "Arquivo ausente na verificação pós-download: '{}'",
+                    entry.name
+                )
+            })?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(format!(
+                    "Tipo de arquivo inesperado no staging: '{}'",
+                    entry.name
+                ));
+            }
+            let target_canon = fs::canonicalize(&target)
+                .map_err(|e| format!("Falha ao validar '{}': {e}", entry.name))?;
+            if !target_canon.starts_with(&root_canon) {
+                return Err(format!("Arquivo fora do staging: '{}'", entry.name));
+            }
+            if meta.len() != entry.size {
+                return Err(format!(
+                    "Tamanho divergente em '{}': esperado {} B, gravado {} B",
+                    entry.name,
+                    entry.size,
+                    meta.len()
+                ));
+            }
+            if entry.sha.len() == 20 {
+                let mut f = File::open(&target)
+                    .map_err(|e| format!("Falha ao ler '{}' para SHA-1: {e}", entry.name))?;
+                let mut hasher = Sha1::new();
+                let mut buf = [0u8; 65536];
+                loop {
+                    let n = f
+                        .read(&mut buf)
+                        .map_err(|e| format!("Erro lendo '{}': {e}", entry.name))?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                }
+                if hasher.finalize().as_slice() != entry.sha.as_slice() {
+                    return Err(format!(
+                        "SHA-1 corrompido na verificação final de '{}'",
+                        entry.name
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+struct StagingDirGuard {
+    path: PathBuf,
+    committed: bool,
+}
+
+impl StagingDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            committed: false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if !self.committed && self.path.exists() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// Atomically publishes a verified `staging_root` to `final_install_root`.
+/// If `final_install_root` already exists (repair/update), moves it to `backup_root`
+/// first and restores it automatically if publishing fails.
+pub fn publish_staged_install(
+    staging_root: &Path,
+    final_install_root: &Path,
+    backup_root: &Path,
+) -> Result<bool, String> {
+    if let Some(parent) = final_install_root.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Falha ao criar {}: {e}", parent.display()))?;
+    }
+    let mut had_backup = false;
+    if final_install_root.exists() {
+        if backup_root.exists() {
+            let _ = fs::remove_dir_all(backup_root);
+        }
+        fs::rename(final_install_root, backup_root).map_err(|e| {
+            format!(
+                "Falha ao mover instalação anterior para backup temporário: {e}"
+            )
+        })?;
+        had_backup = true;
+    }
+    if let Err(e) = fs::rename(staging_root, final_install_root) {
+        if had_backup {
+            let _ = fs::rename(backup_root, final_install_root);
+        }
+        return Err(format!(
+            "Falha ao publicar pasta verificada em {}: {e}",
+            final_install_root.display()
+        ));
+    }
+    Ok(had_backup)
+}
+
 /// Verifies an installed game against any cached `depotcache/<depot>_<manifest>.manifest`.
 pub fn verify_installed_game(
     library_root: &Path,
@@ -535,13 +761,23 @@ where
     if cdn_hosts.is_empty() {
         return Err("Nenhum servidor CDN disponível da Steam".to_string());
     }
+    let safe_dir_name = validate_install_dir_name(install_dir_name)?;
     let progress_cb = Arc::new(progress_cb);
-    let install_root = library_root
+    let common_dir = library_root.join("steamapps").join("common");
+    let final_install_root = common_dir.join(&safe_dir_name);
+    let staging_root = library_root
         .join("steamapps")
-        .join("common")
-        .join(install_dir_name);
-    fs::create_dir_all(&install_root)
-        .map_err(|e| format!("Falha criando {}: {e}", install_root.display()))?;
+        .join("downloading")
+        .join(format!(".soberano-stage-{app_id}-{}", std::process::id()));
+    if staging_root.exists() {
+        let _ = fs::remove_dir_all(&staging_root);
+    }
+    fs::create_dir_all(&staging_root)
+        .map_err(|e| format!("Falha criando staging {}: {e}", staging_root.display()))?;
+    let mut staging_guard = StagingDirGuard::new(staging_root.clone());
+    let staging_canon = fs::canonicalize(&staging_root)
+        .map_err(|e| format!("Falha ao resolver pasta de staging: {e}"))?;
+    let install_root = staging_root;
 
     let mut parsed_manifests: Vec<(DepotManifest, Vec<u8>)> = Vec::new();
     let mut total_bytes = 0u64;
@@ -640,10 +876,14 @@ where
                     .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
             }
             if let Some(link) = &entry.symlink {
+                validate_manifest_symlink(&install_root, &target, link)?;
+                ensure_parent_confined(&staging_canon, &target)?;
                 let _ = fs::remove_file(&target);
-                let _ = std::os::unix::fs::symlink(link, &target);
+                std::os::unix::fs::symlink(link, &target)
+                    .map_err(|e| format!("symlink {}: {e}", target.display()))?;
                 continue;
             }
+            ensure_parent_confined(&staging_canon, &target)?;
             if entry.executable {
                 exec_files.push(target.clone());
             }
@@ -903,9 +1143,61 @@ where
         return Err(err);
     }
 
+    // Release all pooled file descriptors before verification and atomic publish
+    if let Ok(mut guard) = fd_pool.lock() {
+        guard.clear();
+    }
+    drop(fd_pool);
+
     for exe in exec_files {
         let _ = fs::set_permissions(&exe, fs::Permissions::from_mode(0o755));
     }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Download cancelado pelo usuário".to_string());
+    }
+
+    // Verify staged files (size + full-file SHA-1) BEFORE publishing to steamapps/common
+    progress_cb(DownloadProgress {
+        app_id,
+        game_name: game_name.to_string(),
+        depot_id: 0,
+        bytes_done: total_bytes,
+        bytes_total: total_bytes,
+        speed_bps: 0.0,
+        status: "Verificando integridade SHA-1 no staging...".to_string(),
+        finished: false,
+        error: None,
+    });
+    let verify_root = install_root.clone();
+    let verify_manifests: Vec<(DepotManifest, Vec<u8>)> = parsed_manifests
+        .iter()
+        .map(|(m, _)| {
+            (
+                DepotManifest {
+                    depot_id: m.depot_id,
+                    gid: m.gid,
+                    encrypted_names: m.encrypted_names,
+                    files: m.files.clone(),
+                    original_size: m.original_size,
+                    compressed_size: m.compressed_size,
+                },
+                Vec::new(),
+            )
+        })
+        .collect();
+    tokio::task::spawn_blocking(move || verify_staged_manifests(&verify_root, &verify_manifests))
+        .await
+        .map_err(|e| format!("Falha na tarefa de verificação: {e}"))??;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Download cancelado pelo usuário".to_string());
+    }
+
+    // Atomically publish staged directory to steamapps/common/<safe_dir_name>
+    let backup_root = common_dir.join(format!(".soberano-backup-{app_id}-{}", std::process::id()));
+    let had_backup = publish_staged_install(&install_root, &final_install_root, &backup_root)?;
+    staging_guard.disarm();
 
     // Persist decrypted manifests to depotcache so verify + official Steam recognize them
     let dc_dir = library_root.join("depotcache");
@@ -915,13 +1207,13 @@ where
         let _ = fs::write(&dc_file, manifest.to_depotcache_bytes());
     }
 
-    // Write valid official Steam appmanifest_<appid>.acf atomically
+    // Write valid official Steam appmanifest_<appid>.acf atomically; rollback publish on failure
     let mut app_state = VdfObj::default();
     app_state.set_str("appid", app_id.to_string());
     app_state.set_str("Universe", "1");
     app_state.set_str("name", game_name);
     app_state.set_str("StateFlags", "4");
-    app_state.set_str("installdir", install_dir_name);
+    app_state.set_str("installdir", &safe_dir_name);
     app_state.set_str("LastUpdated", now_unix_u32().to_string());
     app_state.set_str("LastPlayed", "0");
     app_state.set_str("SizeOnDisk", total_bytes.to_string());
@@ -944,7 +1236,16 @@ where
     let acf_path = library_root
         .join("steamapps")
         .join(format!("appmanifest_{app_id}.acf"));
-    vdf::write_atomic(&acf_path, &root_vdf)?;
+    if let Err(e) = vdf::write_atomic(&acf_path, &root_vdf) {
+        let _ = fs::remove_dir_all(&final_install_root);
+        if had_backup {
+            let _ = fs::rename(&backup_root, &final_install_root);
+        }
+        return Err(format!("Falha ao gravar appmanifest após publicação: {e}"));
+    }
+    if had_backup {
+        let _ = fs::remove_dir_all(&backup_root);
+    }
 
     progress_cb(DownloadProgress {
         app_id,
@@ -1043,6 +1344,90 @@ mod tests {
             safe_join(root, "bin\\game.exe").unwrap(),
             PathBuf::from("/tmp/game/bin/game.exe")
         );
+    }
+
+    #[test]
+    fn install_dir_name_and_symlink_validators_block_escapes() {
+        assert_eq!(
+            validate_install_dir_name("Space Marine 2").unwrap(),
+            "Space Marine 2"
+        );
+        assert!(validate_install_dir_name("").is_err());
+        assert!(validate_install_dir_name(".").is_err());
+        assert!(validate_install_dir_name("..").is_err());
+        assert!(validate_install_dir_name("../escape").is_err());
+        assert!(validate_install_dir_name("sub/dir").is_err());
+        assert!(validate_install_dir_name("sub\\dir").is_err());
+        assert!(validate_install_dir_name(".hidden").is_err());
+
+        let root = Path::new("/tmp/stage_game");
+        assert!(validate_manifest_symlink(root, &root.join("bin/lib.so"), "../lib/lib.so.1").is_ok());
+        assert!(validate_manifest_symlink(root, &root.join("bin/lib.so"), "../../etc/passwd").is_err());
+        assert!(validate_manifest_symlink(root, &root.join("bin/lib.so"), "/etc/passwd").is_err());
+        assert!(validate_manifest_symlink(root, &root.join("a"), "..").is_err());
+        assert!(validate_manifest_symlink(root, &root.join("a"), "").is_err());
+    }
+
+    #[test]
+    fn staging_verify_publish_and_guard_cleanup_work() {
+        let base = std::env::temp_dir().join(format!(
+            "soberano_steam_stage_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let common = base.join("steamapps/common");
+        let downloading = base.join("steamapps/downloading");
+        let stage_ok = downloading.join(".soberano-stage-100");
+        let stage_bad = downloading.join(".soberano-stage-101");
+        fs::create_dir_all(stage_ok.join("bin")).unwrap();
+        fs::create_dir_all(stage_bad.join("bin")).unwrap();
+        fs::create_dir_all(&common).unwrap();
+
+        let payload = b"verified-game-binary";
+        let sha = Sha1::digest(payload).to_vec();
+        fs::write(stage_ok.join("bin/app"), payload).unwrap();
+        fs::write(stage_bad.join("bin/app"), b"corrupted-game-bin!!").unwrap();
+
+        let manifest = DepotManifest {
+            depot_id: 1,
+            gid: 2,
+            encrypted_names: false,
+            files: vec![DepotFileEntry {
+                name: "bin/app".to_string(),
+                size: payload.len() as u64,
+                sha,
+                chunks: vec![],
+                directory: false,
+                executable: true,
+                symlink: None,
+            }],
+            original_size: payload.len() as u64,
+            compressed_size: 0,
+        };
+
+        // Bad staging fails verification and RAII guard deletes partial content
+        {
+            let _guard = StagingDirGuard::new(stage_bad.clone());
+            assert!(verify_staged_manifests(&stage_bad, &[(manifest.clone(), vec![])]).is_err());
+        }
+        assert!(!stage_bad.exists());
+
+        // Good staging verifies and publishes atomically, replacing existing dir safely
+        assert!(verify_staged_manifests(&stage_ok, &[(manifest, vec![])]).is_ok());
+        let final_dir = common.join("GameA");
+        let backup_dir = common.join(".soberano-backup-100");
+        fs::create_dir_all(&final_dir).unwrap();
+        fs::write(final_dir.join("old.txt"), b"old").unwrap();
+
+        let mut guard = StagingDirGuard::new(stage_ok.clone());
+        let had_backup = publish_staged_install(&stage_ok, &final_dir, &backup_dir).unwrap();
+        guard.disarm();
+        assert!(had_backup);
+        assert!(final_dir.join("bin/app").is_file());
+        assert!(backup_dir.join("old.txt").is_file());
+        assert!(!stage_ok.exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

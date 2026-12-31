@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -391,12 +391,39 @@ impl ChordState {
 struct OpenDevice {
     file: File,
     name: String,
+    ino: u64,
+    rdev: u64,
     abs_x: InputAbsInfo,
     abs_y: InputAbsInfo,
     abs_z: Option<InputAbsInfo>,
     abs_rz: Option<InputAbsInfo>,
     dirs: DirTracker,
     chords: ChordState,
+}
+
+/// Returns `true` when an open `/dev/input/eventX` node no longer exists or has been
+/// replaced by a different device inode / device number after unplug/reconnect.
+pub(crate) fn is_device_identity_stale(
+    old_ino: u64,
+    old_rdev: u64,
+    current_meta: Option<(u64, u64)>,
+) -> bool {
+    match current_meta {
+        Some((ino, rdev)) => ino != old_ino || rdev != old_rdev,
+        None => true,
+    }
+}
+
+fn device_fd_is_alive(dev: &OpenDevice) -> bool {
+    let mut name_buf = [0u8; 64];
+    let rc = unsafe {
+        libc::ioctl(
+            dev.file.as_raw_fd(),
+            eviocgname(name_buf.len()) as _,
+            name_buf.as_mut_ptr(),
+        )
+    };
+    rc >= 0
 }
 
 pub struct GamepadHandle {
@@ -437,8 +464,14 @@ pub fn spawn_gamepad_listener(tx: mpsc::Sender<GamepadEvent>) -> GamepadHandle {
             let mut buf = vec![0u8; ev_size * 16];
 
             for (path, dev) in devices.iter_mut() {
+                let mut disconnected = false;
                 loop {
                     match dev.file.read(&mut buf) {
+                        Ok(0) => {
+                            disconnected = true;
+                            dead_paths.push(path.clone());
+                            break;
+                        }
                         Ok(n) if n >= ev_size => {
                             let count = n / ev_size;
                             for i in 0..count {
@@ -451,12 +484,21 @@ pub fn spawn_gamepad_listener(tx: mpsc::Sender<GamepadEvent>) -> GamepadHandle {
                             }
                         }
                         Ok(_) => break,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                         Err(_) => {
+                            disconnected = true;
                             dead_paths.push(path.clone());
                             break;
                         }
                     }
+                }
+
+                // Clear directional repeat immediately on disconnect so no phantom ticks fire
+                if disconnected {
+                    dev.dirs = DirTracker::default();
+                    dev.chords = ChordState::default();
+                    continue;
                 }
 
                 // Smooth stick / D-pad hold auto-repeat
@@ -496,6 +538,13 @@ pub fn spawn_gamepad_listener(tx: mpsc::Sender<GamepadEvent>) -> GamepadHandle {
 }
 
 fn scan_and_attach_devices(devices: &mut HashMap<PathBuf, OpenDevice>) {
+    // Prune disconnected, unlinked, or recycled /dev/input/eventX handles BEFORE scanning
+    // so reconnecting a gamepad onto the same event node immediately re-opens the fresh fd.
+    devices.retain(|path, dev| {
+        let cur_meta = fs::metadata(path).ok().map(|m| (m.ino(), m.rdev()));
+        !is_device_identity_stale(dev.ino, dev.rdev, cur_meta) && device_fd_is_alive(dev)
+    });
+
     let Ok(rd) = fs::read_dir("/dev/input") else {
         return;
     };
@@ -565,9 +614,16 @@ fn try_open_gamepad(path: &PathBuf) -> Option<OpenDevice> {
         (z_ok, rz_ok)
     };
 
+    let (ino, rdev) = file
+        .metadata()
+        .map(|m| (m.ino(), m.rdev()))
+        .unwrap_or((0, 0));
+
     Some(OpenDevice {
         file,
         name,
+        ino,
+        rdev,
         abs_x,
         abs_y,
         abs_z: has_z.then_some(abs_z),
@@ -858,5 +914,13 @@ mod tests {
         assert!(normalize_trigger(180, 0, 255, false));
         assert!(normalize_trigger(110, 0, 255, true));
         assert!(!normalize_trigger(40, 0, 255, true));
+    }
+
+    #[test]
+    fn device_identity_check_detects_unplug_and_node_recycling() {
+        assert!(!is_device_identity_stale(100, 3328, Some((100, 3328))));
+        assert!(is_device_identity_stale(100, 3328, None));
+        assert!(is_device_identity_stale(100, 3328, Some((101, 3328))));
+        assert!(is_device_identity_stale(100, 3328, Some((100, 3329))));
     }
 }
