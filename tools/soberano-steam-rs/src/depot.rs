@@ -12,7 +12,7 @@ use prost::Message;
 use sha1::{Digest, Sha1};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read};
-use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,6 +35,8 @@ const FLAG_DIRECTORY: u32 = 64;
 const FLAG_SYMLINK: u32 = 512;
 
 const MAX_CHUNK_SIZE: usize = 32 * 1024 * 1024;
+const MAX_HTTP_CHUNK_BYTES: usize = 36 * 1024 * 1024;
+const MAX_HTTP_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MANIFEST_SIZE: usize = 256 * 1024 * 1024;
 const MAX_PREALLOC: usize = 1024 * 1024;
 
@@ -481,6 +483,180 @@ pub fn validate_manifest_symlink(
     Ok(())
 }
 
+struct ByteBudget {
+    max_bytes: usize,
+    received: usize,
+}
+
+impl ByteBudget {
+    fn new(max_bytes: usize, content_length: Option<u64>, label: &str) -> Result<Self, String> {
+        if let Some(len) = content_length {
+            if len > max_bytes as u64 {
+                return Err(format!(
+                    "Resposta HTTP ({label}) excede limite de {max_bytes} B (Content-Length={len} B)"
+                ));
+            }
+        }
+        Ok(Self {
+            max_bytes,
+            received: 0,
+        })
+    }
+
+    fn record(&mut self, n: usize, label: &str) -> Result<(), String> {
+        let next = self
+            .received
+            .checked_add(n)
+            .ok_or_else(|| format!("Overflow de tamanho HTTP em {label}"))?;
+        if next > self.max_bytes {
+            return Err(format!(
+                "Stream HTTP ({label}) excedeu limite máximo de {} B (recebido >= {next} B)",
+                self.max_bytes
+            ));
+        }
+        self.received = next;
+        Ok(())
+    }
+}
+
+async fn read_body_limited(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    cancel: &AtomicBool,
+    label: &str,
+    cancel_msg: &str,
+) -> Result<Vec<u8>, String> {
+    let cl = resp.content_length();
+    let mut budget = ByteBudget::new(max_bytes, cl, label)?;
+    let initial_cap = cl
+        .map(|l| (l as usize).min(max_bytes).min(MAX_PREALLOC))
+        .unwrap_or(0);
+    let mut out = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Erro lendo stream HTTP ({label}): {e}"))?
+    {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancel_msg.to_string());
+        }
+        budget.record(chunk.len(), label)?;
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// Validates manifest structure and guarantees every non-empty regular file and chunk carries
+/// a valid 20-byte SHA-1 hash before starting downloads or reusing paused staging files.
+pub fn validate_manifest_integrity(manifest: &DepotManifest) -> Result<(), String> {
+    if manifest.encrypted_names {
+        return Err(format!(
+            "Manifest do depot {} ainda está com nomes criptografados.",
+            manifest.depot_id
+        ));
+    }
+    for entry in &manifest.files {
+        let _ = safe_join(Path::new("/staging_check"), &entry.name)?;
+        if entry.directory || entry.symlink.is_some() {
+            continue;
+        }
+        if entry.size > 0 && entry.sha.len() != 20 {
+            return Err(format!(
+                "Manifest do depot {} sem SHA-1 válido para '{}' ({} B) — recusando prosseguir sem verificação de hash.",
+                manifest.depot_id, entry.name, entry.size
+            ));
+        }
+        for chunk in &entry.chunks {
+            if chunk.sha.len() != 20 {
+                return Err(format!(
+                    "Chunk sem SHA-1 de 20 bytes no depot {} ('{}').",
+                    manifest.depot_id, entry.name
+                ));
+            }
+            if chunk.size as usize > MAX_CHUNK_SIZE {
+                return Err(format!(
+                    "Chunk excede limite de {MAX_CHUNK_SIZE} B no depot {} ('{}').",
+                    manifest.depot_id, entry.name
+                ));
+            }
+            let end = chunk
+                .offset
+                .checked_add(chunk.size as u64)
+                .ok_or_else(|| format!("Overflow de offset em '{}'", entry.name))?;
+            if end > entry.size {
+                return Err(format!(
+                    "Chunk fora dos limites do arquivo '{}' ({end} > {}).",
+                    entry.name, entry.size
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Safely creates directory components under `staging_root` ONE component at a time,
+/// rejecting any pre-existing symlink along the path so paused staging reuse can never escape.
+fn ensure_confined_staging_dir(
+    staging_canon: &Path,
+    rel: &str,
+    include_leaf: bool,
+) -> Result<PathBuf, String> {
+    let rel_clean = rel.trim_start_matches('/').replace('\\', "/");
+    let comps: Vec<Component<'_>> = Path::new(&rel_clean).components().collect();
+    let mut normal_parts = Vec::new();
+    for c in comps {
+        match c {
+            Component::Normal(p) => normal_parts.push(p),
+            Component::CurDir => {}
+            _ => return Err(format!("Caminho inseguro no manifest: '{rel}'")),
+        }
+    }
+    let dir_count = if include_leaf {
+        normal_parts.len()
+    } else {
+        normal_parts.len().saturating_sub(1)
+    };
+    let mut cur = staging_canon.to_path_buf();
+    for part in &normal_parts[..dir_count] {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "Symlink preexistente bloqueado no staging: '{}'",
+                        cur.display()
+                    ));
+                }
+                if !meta.is_dir() {
+                    return Err(format!(
+                        "Componente de diretório no staging não é pasta real: '{}'",
+                        cur.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&cur)
+                    .map_err(|err| format!("mkdir {}: {err}", cur.display()))?;
+            }
+            Err(e) => return Err(format!("Erro inspecionando '{}': {e}", cur.display())),
+        }
+        let cur_canon = fs::canonicalize(&cur)
+            .map_err(|e| format!("Falha ao canonicalizar '{}': {e}", cur.display()))?;
+        if !cur_canon.starts_with(staging_canon) {
+            return Err(format!(
+                "Diretório escapou da raiz de staging: '{}'",
+                cur.display()
+            ));
+        }
+    }
+    if !include_leaf {
+        if let Some(leaf) = normal_parts.last() {
+            cur.push(leaf);
+        }
+    }
+    Ok(cur)
+}
+
 fn ensure_parent_confined(root_canon: &Path, target: &Path) -> Result<(), String> {
     let parent = target
         .parent()
@@ -495,15 +671,17 @@ fn ensure_parent_confined(root_canon: &Path, target: &Path) -> Result<(), String
     }
     if let Ok(meta) = fs::symlink_metadata(target) {
         if meta.file_type().is_symlink() {
-            fs::remove_file(target)
-                .map_err(|e| format!("Falha ao limpar symlink antes de gravar {}: {e}", target.display()))?;
+            return Err(format!(
+                "Symlink preexistente bloqueado no destino de arquivo: '{}'",
+                target.display()
+            ));
         }
     }
     Ok(())
 }
 
 /// Verifies every regular file declared by `parsed_manifests` inside `staging_root`
-/// (existence, non-symlink, exact size, and full-file SHA-1 digest when provided).
+/// (existence, non-symlink, exact size, and mandatory full-file SHA-1 digest for non-empty files).
 pub fn verify_staged_manifests(
     staging_root: &Path,
     parsed_manifests: &[(DepotManifest, Vec<u8>)],
@@ -515,7 +693,7 @@ pub fn verify_staged_manifests(
             if entry.directory || entry.symlink.is_some() {
                 continue;
             }
-            let target = safe_join(staging_root, &entry.name)?;
+            let target = safe_join(&root_canon, &entry.name)?;
             let meta = fs::symlink_metadata(&target).map_err(|_| {
                 format!(
                     "Arquivo ausente na verificação pós-download: '{}'",
@@ -541,8 +719,17 @@ pub fn verify_staged_manifests(
                     meta.len()
                 ));
             }
+            if entry.size > 0 && entry.sha.len() != 20 {
+                return Err(format!(
+                    "Verificação SHA-1 indisponível (hash ausente/inválido no manifest) para '{}'.",
+                    entry.name
+                ));
+            }
             if entry.sha.len() == 20 {
-                let mut f = File::open(&target)
+                let mut f = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&target)
                     .map_err(|e| format!("Falha ao ler '{}' para SHA-1: {e}", entry.name))?;
                 let mut hasher = Sha1::new();
                 let mut buf = [0u8; 65536];
@@ -882,14 +1069,30 @@ where
             };
             match http.get(&url).timeout(std::time::Duration::from_secs(15)).send().await {
                 Ok(resp) => match resp.error_for_status() {
-                    Ok(ok_resp) => match ok_resp.bytes().await {
-                        Ok(b) if !b.is_empty() => {
-                            zipped_opt = Some(b);
-                            break;
+                    Ok(ok_resp) => {
+                        let cancel_msg = if keep_staging_on_pause.load(Ordering::Relaxed) {
+                            "Download pausado pelo usuário"
+                        } else {
+                            "Download cancelado pelo usuário"
+                        };
+                        match read_body_limited(
+                            ok_resp,
+                            MAX_HTTP_MANIFEST_BYTES,
+                            &cancel,
+                            &format!("manifest {}", spec.depot_id),
+                            cancel_msg,
+                        )
+                        .await
+                        {
+                            Ok(b) if !b.is_empty() => {
+                                zipped_opt = Some(b);
+                                break;
+                            }
+                            Ok(_) => last_err = format!("CDN {host}: manifest vazio"),
+                            Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
+                            Err(e) => last_err = format!("CDN {host} body: {e}"),
                         }
-                        Ok(_) => last_err = format!("CDN {host}: manifest vazio"),
-                        Err(e) => last_err = format!("CDN {host} body: {e}"),
-                    },
+                    }
                     Err(e) => last_err = format!("CDN {host} HTTP: {e}"),
                 },
                 Err(e) => last_err = format!("CDN {host}: {e}"),
@@ -898,6 +1101,7 @@ where
         let zipped = zipped_opt.ok_or_else(|| format!("CDN manifest {}: {last_err}", spec.depot_id))?;
         let mut manifest = DepotManifest::from_cdn_zip(&zipped)?;
         manifest.decrypt_names(&spec.depot_key)?;
+        validate_manifest_integrity(&manifest)?;
         total_bytes = total_bytes.saturating_add(manifest.original_size);
         parsed_manifests.push((manifest, spec.depot_key.clone()));
     }
@@ -924,20 +1128,19 @@ where
             if cancel.load(Ordering::Relaxed) {
                 return Err("Download cancelado pelo usuário".to_string());
             }
-            let target = safe_join(&install_root, &entry.name)?;
             if entry.directory {
-                fs::create_dir_all(&target)
-                    .map_err(|e| format!("mkdir {}: {e}", target.display()))?;
+                let _ = ensure_confined_staging_dir(&staging_canon, &entry.name, true)?;
                 continue;
             }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-            }
+            let target = ensure_confined_staging_dir(&staging_canon, &entry.name, false)?;
             if let Some(link) = &entry.symlink {
-                validate_manifest_symlink(&install_root, &target, link)?;
+                validate_manifest_symlink(&staging_canon, &target, link)?;
                 ensure_parent_confined(&staging_canon, &target)?;
-                let _ = fs::remove_file(&target);
+                if let Ok(meta) = fs::symlink_metadata(&target) {
+                    if meta.file_type().is_symlink() {
+                        let _ = fs::remove_file(&target);
+                    }
+                }
                 std::os::unix::fs::symlink(link, &target)
                     .map_err(|e| format!("symlink {}: {e}", target.display()))?;
                 continue;
@@ -947,8 +1150,8 @@ where
                 exec_files.push(target.clone());
             }
 
-            let existed_same_size = fs::metadata(&target)
-                .map(|m| m.is_file() && m.len() == entry.size)
+            let existed_same_size = fs::symlink_metadata(&target)
+                .map(|m| !m.file_type().is_symlink() && m.is_file() && m.len() == entry.size)
                 .unwrap_or(false);
             let target_arc = Arc::new(target.clone());
             let label_arc: Arc<str> = Arc::from(entry.name.as_str());
@@ -958,6 +1161,7 @@ where
                     .create(true)
                     .read(true)
                     .write(true)
+                    .custom_flags(libc::O_NOFOLLOW)
                     .open(&target)
                     .map_err(|e| format!("open {}: {e}", target.display()))?;
                 if !existed_same_size {
@@ -1089,25 +1293,36 @@ where
                     .send()
                     .await
                 {
-                    Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                        Ok(raw) => {
-                            let key_b = Arc::clone(&job.key);
-                            let sha_b = job.sha.clone();
-                            let dec_res = tokio::task::spawn_blocking(move || {
-                                decode_and_verify_chunk(&raw, &key_b, &sha_b)
-                            })
-                            .await
-                            .map_err(|e| format!("join decode: {e}"))?;
-                            match dec_res {
-                                Ok(plain) => {
-                                    plain_opt = Some(plain);
-                                    break;
+                    Ok(resp) if resp.status().is_success() => {
+                        match read_body_limited(
+                            resp,
+                            MAX_HTTP_CHUNK_BYTES,
+                            &cancel_c,
+                            &format!("chunk {sha_hex}"),
+                            "Download cancelado pelo usuário",
+                        )
+                        .await
+                        {
+                            Ok(raw) => {
+                                let key_b = Arc::clone(&job.key);
+                                let sha_b = job.sha.clone();
+                                let dec_res = tokio::task::spawn_blocking(move || {
+                                    decode_and_verify_chunk(&raw, &key_b, &sha_b)
+                                })
+                                .await
+                                .map_err(|e| format!("join decode: {e}"))?;
+                                match dec_res {
+                                    Ok(plain) => {
+                                        plain_opt = Some(plain);
+                                        break;
+                                    }
+                                    Err(e) => last_err = e,
                                 }
-                                Err(e) => last_err = e,
                             }
+                            Err(e) if cancel_c.load(Ordering::Relaxed) => return Err(e),
+                            Err(e) => last_err = e,
                         }
-                        Err(e) => last_err = e.to_string(),
-                    },
+                    }
                     Ok(resp) => last_err = format!("HTTP {}", resp.status()),
                     Err(e) => last_err = e.to_string(),
                 }
@@ -1135,6 +1350,7 @@ where
                         let opened = Arc::new(
                             OpenOptions::new()
                                 .write(true)
+                                .custom_flags(libc::O_NOFOLLOW)
                                 .open(path_w.as_ref())?,
                         );
                         guard.insert((*path_w).clone(), Arc::clone(&opened));
@@ -1497,6 +1713,62 @@ mod tests {
         assert!(final_dir.join("bin/app").is_file());
         assert!(backup_dir.join("old.txt").is_file());
         assert!(!stage_ok.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn staging_blocks_preexisting_dir_symlink_and_missing_sha1_and_http_budget() {
+        // 1) Pre-existing symlink directory inside paused staging MUST be rejected before mkdir/write
+        let base = std::env::temp_dir().join(format!(
+            "soberano_steam_sym_stage_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let stage = base.join("stage");
+        let outside = base.join("outside");
+        fs::create_dir_all(&stage).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let stage_canon = fs::canonicalize(&stage).unwrap();
+        std::os::unix::fs::symlink(&outside, stage_canon.join("bin")).unwrap();
+
+        assert!(ensure_confined_staging_dir(&stage_canon, "bin/evil_dir", true).is_err());
+        assert!(ensure_confined_staging_dir(&stage_canon, "bin/evil.bin", false).is_err());
+        assert!(!outside.join("evil_dir").exists());
+        assert!(!outside.join("evil.bin").exists());
+
+        // Safe non-symlink nested directory creation works
+        let ok_file = ensure_confined_staging_dir(&stage_canon, "data/sub/file.pak", false).unwrap();
+        assert!(ok_file.starts_with(&stage_canon));
+        assert!(stage_canon.join("data/sub").is_dir());
+
+        // 2) Manifest without valid SHA-1 for non-empty file MUST fail integrity validation & staging verify
+        let bad_manifest = DepotManifest {
+            depot_id: 99,
+            gid: 1,
+            encrypted_names: false,
+            files: vec![DepotFileEntry {
+                name: "data/sub/file.pak".to_string(),
+                size: 10,
+                sha: vec![], // missing SHA-1!
+                chunks: vec![],
+                directory: false,
+                executable: false,
+                symlink: None,
+            }],
+            original_size: 10,
+            compressed_size: 10,
+        };
+        assert!(validate_manifest_integrity(&bad_manifest).is_err());
+        fs::write(&ok_file, b"0123456789").unwrap();
+        assert!(verify_staged_manifests(&stage_canon, &[(bad_manifest, vec![])]).is_err());
+
+        // 3) ByteBudget enforces Content-Length AND streaming byte count when header is absent/spoofed
+        assert!(ByteBudget::new(1024, Some(2048), "chunk").is_err());
+        let mut b = ByteBudget::new(100, None, "chunk").unwrap();
+        assert!(b.record(60, "chunk").is_ok());
+        assert!(b.record(40, "chunk").is_ok());
+        assert!(b.record(1, "chunk").is_err());
 
         let _ = fs::remove_dir_all(&base);
     }

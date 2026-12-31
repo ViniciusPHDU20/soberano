@@ -1150,7 +1150,25 @@ where
     F: FnMut(u64, u64, f64, &str),
 {
     let safe_src = validate_uninstall_dir(src_lib, src_install_dir)?;
-    let (src_canon, dst_canon) = validate_move_destination(src_lib, &safe_src, dst_lib, None)?;
+    // Enforce registered/approved library check directly inside the core Rust API too
+    // (not only in the CLI wrapper).
+    let approved_roots: Vec<PathBuf> = {
+        let mut roots = vec![steam_root.to_path_buf()];
+        let vdf_path = steam_root.join("steamapps/libraryfolders.vdf");
+        if let Ok(raw) = fs::read_to_string(&vdf_path) {
+            for e in parse_libraryfolders_vdf(&raw) {
+                roots.push(PathBuf::from(e.path));
+            }
+        }
+        roots
+    };
+    let enforce_approved = steam_root.join("steamapps/libraryfolders.vdf").is_file();
+    let (src_canon, dst_canon) = validate_move_destination(
+        src_lib,
+        &safe_src,
+        dst_lib,
+        enforce_approved.then_some(approved_roots.as_slice()),
+    )?;
     let dst_common = dst_canon.join("steamapps/common");
     fs::create_dir_all(&dst_common)
         .map_err(|e| format!("Falha ao preparar destino '{}': {e}", dst_common.display()))?;
@@ -1573,6 +1591,29 @@ mod tests {
         assert!(err.is_err());
         assert!(game_dir.join("bin/game.bin").is_file());
         assert!(!dst_lib.join("steamapps/common/TestGame").exists());
+
+        // 1b) If libraryfolders.vdf exists, core API itself rejects unapproved dst_lib!
+        let vdf_seed = format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
+            steam_root.display()
+        );
+        fs::write(steam_root.join("steamapps/libraryfolders.vdf"), vdf_seed).unwrap();
+        let unapproved_err = move_game_between_libraries(
+            &steam_root,
+            &steam_root,
+            &dst_lib,
+            777001,
+            "TestGame",
+            &game_dir,
+            Arc::new(AtomicBool::new(false)),
+            |_, _, _, _| {},
+        );
+        assert!(unapproved_err.is_err());
+        assert!(game_dir.join("bin/game.bin").is_file());
+        assert!(!dst_lib.join("steamapps/common/TestGame").exists());
+
+        // Register dst_lib properly via libraryfolders.vdf before running full move
+        add_steam_library_to_root(&steam_root, dst_lib.parent().unwrap()).unwrap();
 
         // 2) Full move commits dst folder, dst .acf, libraryfolders.vdf, then cleans source
         let ok_flag = Arc::new(AtomicBool::new(false));

@@ -4791,33 +4791,50 @@ fn cancel_active_download(st: &Rc<AppState>) {
         return;
     }
 
-    // Also allow discarding a paused download cleanly (wiping its staging folder to reclaim disk)
+    // Also allow discarding a paused download cleanly (wiping its staging folder to reclaim disk).
+    // NEVER report success if staging removal failed — keep paused state and surface the real error!
     let paused = st.paused_download.borrow_mut().take();
     if let Some(p) = paused {
-        let freed = p
-            .drive
-            .as_deref()
-            .and_then(|d| discard_paused_staging(d, p.app_id).ok())
-            .unwrap_or(0);
-        st.dl_banner.set_visible(false);
-        st.btn_dl_pause.set_label("⏸ Pausar");
-        st.btn_dl_pause.remove_css_class("bp-btn-primary");
-        st.btn_dl_pause.add_css_class("bp-action-row");
-        st.btn_dl_cancel.set_label("✕ Cancelar");
-        play_ui_sound("close", st.cfg.borrow().sounds_enabled);
-        if freed > 0 {
-            show_toast(
-                st,
-                &format!(
-                    "Download pausado de '{}' descartado ({} liberados).",
-                    p.game_name,
-                    format_bytes(freed)
-                ),
-            );
-        } else {
-            show_toast(st, &format!("Download pausado de '{}' descartado.", p.game_name));
+        let discard_res = match p.drive.as_deref() {
+            Some(d) => discard_paused_staging(d, p.app_id),
+            None => Ok(0),
+        };
+        match discard_res {
+            Ok(freed) => {
+                st.dl_banner.set_visible(false);
+                st.btn_dl_pause.set_label("⏸ Pausar");
+                st.btn_dl_pause.remove_css_class("bp-btn-primary");
+                st.btn_dl_pause.add_css_class("bp-action-row");
+                st.btn_dl_cancel.set_label("✕ Cancelar");
+                play_ui_sound("close", st.cfg.borrow().sounds_enabled);
+                if freed > 0 {
+                    show_toast(
+                        st,
+                        &format!(
+                            "Staging de '{}' removido ({} liberados).",
+                            p.game_name,
+                            format_bytes(freed)
+                        ),
+                    );
+                } else {
+                    show_toast(
+                        st,
+                        &format!("Download pausado de '{}' cancelado (nenhum staging pendente).", p.game_name),
+                    );
+                }
+                rebuild_library_view(st);
+            }
+            Err(err) => {
+                *st.paused_download.borrow_mut() = Some(p.clone());
+                st.dl_status_lbl
+                    .set_text(&format!("⚠ Falha ao remover staging: {err}"));
+                play_ui_sound("error", st.cfg.borrow().sounds_enabled);
+                show_toast(
+                    st,
+                    &format!("⚠ Não foi possível remover staging de '{}': {err}", p.game_name),
+                );
+            }
         }
-        rebuild_library_view(st);
     }
 }
 

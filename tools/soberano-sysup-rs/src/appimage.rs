@@ -12,10 +12,42 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
+
+fn create_unique_temp_file(base_path: &Path, tag: &str) -> Result<(PathBuf, File), String> {
+    let parent = base_path
+        .parent()
+        .ok_or_else(|| format!("Caminho sem diretório pai: {}", base_path.display()))?;
+    let name = base_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("appimage");
+    for _ in 0..32 {
+        let seq = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let cand = parent.join(format!(".{name}.{tag}.{}.{seq}.{nanos}", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&cand)
+        {
+            Ok(f) => return Ok((cand, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Falha ao criar arquivo temporário exclusivo: {e}")),
+        }
+    }
+    Err("Não foi possível alocar nome único para arquivo temporário.".to_string())
+}
 
 const DESKTOP_PREFIX: &str = "soberano-appimage-";
 const ICON_PREFIX: &str = "soberano-appimage-";
@@ -835,10 +867,6 @@ pub(crate) fn compute_sha256_checked(path: &Path) -> Result<String, String> {
     }
 }
 
-pub(crate) fn compute_sha256(path: &Path) -> String {
-    compute_sha256_checked(path).unwrap_or_default()
-}
-
 fn has_parent_dir_component(path: &Path) -> bool {
     path.components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -1036,6 +1064,135 @@ pub(crate) fn validate_registered_bin_symlink(sym: &Path) -> Result<PathBuf, Str
     Ok(safe)
 }
 
+/// Validates a user-configured AppImage install directory uniformly before creating or saving it.
+pub(crate) fn validate_install_dir(dir: &Path) -> Result<PathBuf, String> {
+    if !dir.is_absolute() || has_parent_dir_component(dir) {
+        return Err(format!(
+            "Diretório de instalação inválido (exige caminho absoluto sem '..'): '{}'",
+            dir.display()
+        ));
+    }
+    if is_forbidden_system_or_sensitive_path(dir) {
+        return Err(format!(
+            "Diretório de instalação bloqueado por segurança: '{}'",
+            dir.display()
+        ));
+    }
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "Diretório de instalação não pode ser symlink ou arquivo: '{}'",
+                dir.display()
+            ));
+        }
+    }
+    Ok(dir.to_path_buf())
+}
+
+/// Parses an HTTP `Location:` header from raw response headers produced by `curl -D`.
+pub(crate) fn extract_redirect_location(headers: &str) -> Option<String> {
+    let mut loc: Option<String> = None;
+    for line in headers.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.eq_ignore_ascii_case("location") {
+                let target = v.trim();
+                if !target.is_empty() && !target.chars().any(|c| c.is_control()) {
+                    loc = Some(target.to_string());
+                }
+            }
+        }
+    }
+    loc
+}
+
+fn resolve_redirect_url(base_url: &str, location: &str) -> Result<String, String> {
+    let trimmed = location.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return Ok(trimmed.to_string());
+    }
+    if trimmed.starts_with('/') {
+        let rest = base_url
+            .strip_prefix("https://")
+            .ok_or_else(|| "URL base inválida para redirecionamento.".to_string())?;
+        let authority = rest.split('/').next().unwrap_or(rest);
+        return Ok(format!("https://{authority}{trimmed}"));
+    }
+    Err(format!("Cabeçalho Location não suportado: '{location}'"))
+}
+
+/// Downloads a GitHub release asset **without `curl -L`**, manually inspecting every HTTP redirect
+/// hop and validating each host against `validate_github_download_url` (HTTPS-only allowlist).
+fn download_github_release_checked(
+    initial_url: &str,
+    expected_repo: &str,
+    out_path: &Path,
+    timeout_secs: u32,
+) -> Result<String, String> {
+    const MAX_REDIRECTS: usize = 5;
+    let mut current_url = initial_url.trim().to_string();
+
+    for hop in 0..=MAX_REDIRECTS {
+        validate_github_download_url(&current_url, expected_repo)?;
+        let (hdr_path, hdr_file) = create_unique_temp_file(out_path, "hdr")?;
+        drop(hdr_file);
+
+        let out = Command::new("curl")
+            .args([
+                "-fsS",
+                "--proto",
+                "=https",
+                "--tlsv1.2",
+                "--max-time",
+                &timeout_secs.to_string(),
+                "-D",
+            ])
+            .arg(&hdr_path)
+            .args([
+                "-H",
+                "User-Agent: Soberano-SysUp/1.0",
+                "-w",
+                "%{http_code}",
+                "-o",
+            ])
+            .arg(out_path)
+            .arg(&current_url)
+            .output();
+
+        let headers = fs::read_to_string(&hdr_path).unwrap_or_default();
+        let _ = fs::remove_file(&hdr_path);
+
+        let out = out.map_err(|e| format!("Falha ao executar curl: {e}"))?;
+        let code_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let code: u16 = code_str.parse().unwrap_or(0);
+
+        if (200..300).contains(&code) && out.status.success() {
+            return Ok(current_url);
+        }
+        if matches!(code, 301 | 302 | 303 | 307 | 308) {
+            if hop == MAX_REDIRECTS {
+                return Err("Excesso de redirecionamentos ao baixar release do GitHub.".to_string());
+            }
+            let loc = extract_redirect_location(&headers)
+                .ok_or_else(|| format!("Redirecionamento HTTP {code} sem cabeçalho Location."))?;
+            let next_url = resolve_redirect_url(&current_url, &loc)?;
+            validate_github_download_url(&next_url, expected_repo)?;
+            current_url = next_url;
+            continue;
+        }
+        let err_tail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err_tail.is_empty() {
+            format!("Falha HTTP {code} ao baixar '{current_url}'.")
+        } else {
+            format!("Falha HTTP {code} ao baixar '{current_url}': {err_tail}")
+        });
+    }
+    Err("Redirecionamento excedido ao baixar release.".to_string())
+}
+
 /// Validates that a release asset download URL strictly points to an official GitHub HTTPS release host.
 pub(crate) fn validate_github_download_url(url: &str, expected_repo: &str) -> Result<(), String> {
     let trimmed = url.trim();
@@ -1067,7 +1224,9 @@ pub(crate) fn validate_github_download_url(url: &str, expected_repo: &str) -> Re
             }
             Ok(())
         }
-        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => Ok(()),
+        "objects.githubusercontent.com"
+        | "release-assets.githubusercontent.com"
+        | "github-releases.githubusercontent.com" => Ok(()),
         _ => Err(format!(
             "Host de download não autorizado para AppImage: '{host}'"
         )),
@@ -1150,25 +1309,14 @@ fn fetch_companion_sha256(
     if csum.size > 512 * 1024 {
         return None;
     }
-    validate_github_download_url(&csum.download_url, repo).ok()?;
-    let out = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--tlsv1.2",
-            "--max-time",
-            "15",
-            "-H",
-            "User-Agent: Soberano-SysUp/1.0",
-            &csum.download_url,
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let tmp = make_private_temp_dir("csum").ok()?;
+    let out_file = tmp.0.join("sums.txt");
+    download_github_release_checked(&csum.download_url, repo, &out_file, 15).ok()?;
+    let len = fs::metadata(&out_file).ok()?.len();
+    if len > 512 * 1024 {
         return None;
     }
-    let body = String::from_utf8_lossy(&out.stdout);
+    let body = fs::read_to_string(&out_file).ok()?;
     extract_sha256_from_checksums(&body, asset_name)
 }
 
@@ -1564,12 +1712,17 @@ fn move_or_copy_verified(src: &Path, dst: &Path) -> Result<(), String> {
     if fs::rename(src, dst).is_ok() {
         return Ok(());
     }
-    let tmp_dst = PathBuf::from(format!("{}.copy.{}", dst.display(), std::process::id()));
-    let copied = fs::copy(src, &tmp_dst).map_err(|e| {
+    let (tmp_dst, mut dst_f) = create_unique_temp_file(dst, "copy")?;
+    let mut src_f = File::open(src).map_err(|e| {
+        let _ = fs::remove_file(&tmp_dst);
+        format!("Falha ao abrir origem '{}': {e}", src.display())
+    })?;
+    let expected = src_f.metadata().map(|m| m.len()).unwrap_or(0);
+    let copied = std::io::copy(&mut src_f, &mut dst_f).map_err(|e| {
         let _ = fs::remove_file(&tmp_dst);
         format!("Falha ao copiar AppImage para '{}': {e}", dst.display())
     })?;
-    let expected = fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+    drop(dst_f);
     if copied != expected || expected == 0 {
         let _ = fs::remove_file(&tmp_dst);
         return Err("Verificação de tamanho falhou ao copiar o AppImage.".to_string());
@@ -1596,10 +1749,11 @@ pub(crate) fn integrate_appimage(
     let meta = extract_metadata_safe(source_path, &elf);
 
     let mut reg = load_registry();
-    let install_base = opts
-        .custom_install_dir
-        .clone()
-        .unwrap_or_else(|| reg.install_dir.clone());
+    let install_base = validate_install_dir(
+        opts.custom_install_dir
+            .as_deref()
+            .unwrap_or(&reg.install_dir),
+    )?;
 
     let base_slug = sanitize_slug(&meta.name);
     let src_canon = fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
@@ -1619,7 +1773,7 @@ pub(crate) fn integrate_appimage(
     };
 
     let target_exec = if opts.in_place {
-        src_canon
+        validate_registered_exec_path(&src_canon, &install_base, false, true)?
     } else {
         install_base.join(format!("{slug}.AppImage"))
     };
@@ -1640,7 +1794,10 @@ pub(crate) fn integrate_appimage(
     let desktop_dir = applications_dir();
     fs::create_dir_all(&desktop_dir)
         .map_err(|e| format!("Falha ao criar {}: {e}", desktop_dir.display()))?;
-    let desktop_path = desktop_dir.join(format!("{DESKTOP_PREFIX}{slug}.desktop"));
+    let desktop_path = validate_registered_desktop_path(
+        &desktop_dir.join(format!("{DESKTOP_PREFIX}{slug}.desktop")),
+        &slug,
+    )?;
 
     let gh_repo = match opts.github_repo_override {
         Some(r) => validate_github_repo(&r)?,
@@ -1658,7 +1815,7 @@ pub(crate) fn integrate_appimage(
     };
 
     let size_bytes = fs::metadata(&target_exec).map(|m| m.len()).unwrap_or(0);
-    let sha256 = compute_sha256(&target_exec);
+    let sha256 = compute_sha256_checked(&target_exec)?;
 
     let mut entry = AppImageEntry {
         slug: slug.clone(),
@@ -1726,20 +1883,32 @@ pub(crate) fn update_app_settings(
     let pat = asset_pattern.replace(['\n', '\r'], "").trim().to_string();
 
     let mut reg = load_registry();
+    let install_dir = reg.install_dir.clone();
     let idx = reg
         .apps
         .iter()
         .position(|a| a.slug == slug)
         .ok_or_else(|| format!("AppImage '{slug}' não encontrado no registro."))?;
 
+    let safe_exec = validate_registered_exec_path(
+        &reg.apps[idx].exec_path,
+        &install_dir,
+        reg.apps[idx].managed_copy,
+        true,
+    )?;
+    let safe_desktop =
+        validate_registered_desktop_path(&reg.apps[idx].desktop_path, &reg.apps[idx].slug)?;
+
     {
         let app = &mut reg.apps[idx];
+        app.exec_path = safe_exec;
+        app.desktop_path = safe_desktop.clone();
         app.github_repo = gh;
         app.asset_pattern = pat;
         app.no_sandbox = no_sandbox;
         app.wayland_flags = wayland_flags;
         sync_bin_symlink(app, enable_bin_symlink)?;
-        fs::write(&app.desktop_path, render_desktop_entry(app))
+        fs::write(&safe_desktop, render_desktop_entry(app))
             .map_err(|e| format!("Falha ao atualizar .desktop: {e}"))?;
     }
     let updated = reg.apps[idx].clone();
@@ -1750,10 +1919,11 @@ pub(crate) fn update_app_settings(
 
 pub(crate) fn set_install_dir(new_dir: &Path) -> Result<PathBuf, String> {
     ensure_not_root()?;
-    fs::create_dir_all(new_dir)
-        .map_err(|e| format!("Falha ao criar pasta '{}': {e}", new_dir.display()))?;
+    let safe_dir = validate_install_dir(new_dir)?;
+    fs::create_dir_all(&safe_dir)
+        .map_err(|e| format!("Falha ao criar pasta '{}': {e}", safe_dir.display()))?;
     let mut reg = load_registry();
-    reg.install_dir = new_dir.to_path_buf();
+    reg.install_dir = safe_dir;
     save_registry(&reg)?;
     Ok(reg.install_dir)
 }
@@ -2425,33 +2595,15 @@ pub(crate) fn apply_github_update(upd: &ReleaseUpdate) -> Result<AppImageEntry, 
         }
     }
 
-    let tmp_dl = PathBuf::from(format!(
-        "{}.download.{}",
-        exec_path.display(),
-        std::process::id()
-    ));
-    let status = Command::new("curl")
-        .args([
-            "-fSL",
-            "--proto",
-            "=https",
-            "--tlsv1.2",
-            "--retry",
-            "2",
-            "--max-time",
-            "600",
-            "-H",
-            "User-Agent: Soberano-SysUp/1.0",
-            "-o",
-        ])
-        .arg(&tmp_dl)
-        .arg(&upd.download_url)
-        .status()
-        .map_err(|e| format!("Falha ao iniciar download: {e}"))?;
-    if !status.success() {
-        let _ = fs::remove_file(&tmp_dl);
-        return Err(format!("Download falhou para {}.", upd.asset_name));
-    }
+    let (tmp_dl, tmp_f) = create_unique_temp_file(&exec_path, "download")?;
+    drop(tmp_f);
+    let _final_url = match download_github_release_checked(&upd.download_url, &expected_repo, &tmp_dl, 600) {
+        Ok(u) => u,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_dl);
+            return Err(format!("Download bloqueado/falhou para {}: {err}", upd.asset_name));
+        }
+    };
 
     // Fail-closed SHA-256 verification BEFORE ELF parsing or touching the live AppImage
     let actual_sha = match compute_sha256_checked(&tmp_dl) {
@@ -2549,7 +2701,9 @@ pub(crate) fn rollback_appimage(slug: &str) -> Result<AppImageEntry, String> {
         return Err("Backup .prev inválido ou symlink bloqueado por segurança.".to_string());
     }
 
-    let tmp_swap = PathBuf::from(format!("{}.swap.{}", exec_path.display(), std::process::id()));
+    let (tmp_swap, swap_f) = create_unique_temp_file(&exec_path, "swap")?;
+    drop(swap_f);
+    let _ = fs::remove_file(&tmp_swap);
     if exec_path.is_file() {
         fs::rename(&exec_path, &tmp_swap)
             .map_err(|e| format!("Falha ao preparar rollback: {e}"))?;
@@ -2979,5 +3133,36 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.tar.gz\n
         assert!(validate_registered_desktop_path(&home_dir().join(".bashrc"), "cool").is_err());
         assert!(validate_registered_desktop_path(&applications_dir().join("firefox.desktop"), "cool").is_err());
         assert!(validate_registered_desktop_path(&applications_dir().join("soberano-appimage-cool.desktop"), "cool").is_ok());
+    }
+
+    #[test]
+    fn redirect_parser_install_dir_guard_and_exclusive_temps_work() {
+        // Redirect Location extraction + allowlist enforcement
+        let raw_hdr = "HTTP/2 302 \r\nlocation: https://objects.githubusercontent.com/github-production-release-asset/123/app.AppImage\r\n";
+        let loc = extract_redirect_location(raw_hdr).unwrap();
+        assert!(validate_github_download_url(&loc, "owner/repo").is_ok());
+
+        let evil_hdr = "HTTP/2 302 \r\nLocation: https://evil.example/fake.AppImage\r\n";
+        let evil_loc = extract_redirect_location(evil_hdr).unwrap();
+        assert!(validate_github_download_url(&evil_loc, "owner/repo").is_err());
+
+        let http_hdr = "HTTP/1.1 301\r\nLocation: http://github.com/owner/repo/releases/download/v1/a.AppImage\r\n";
+        let http_loc = extract_redirect_location(http_hdr).unwrap();
+        assert!(validate_github_download_url(&http_loc, "owner/repo").is_err());
+
+        // install_dir uniform validator
+        assert!(validate_install_dir(Path::new("/etc/evil")).is_err());
+        assert!(validate_install_dir(Path::new("relative/apps")).is_err());
+        assert!(validate_install_dir(Path::new("/home/u/../etc")).is_err());
+
+        // Exclusive temp file generator never collides across back-to-back calls
+        let tmp = make_private_temp_dir("uniq-tmp").unwrap();
+        let base = tmp.0.join("app.AppImage");
+        let (p1, f1) = create_unique_temp_file(&base, "dl").unwrap();
+        let (p2, f2) = create_unique_temp_file(&base, "dl").unwrap();
+        drop(f1);
+        drop(f2);
+        assert_ne!(p1, p2);
+        assert!(p1.is_file() && p2.is_file());
     }
 }
