@@ -583,6 +583,118 @@ check_sysup_helper_notice() {
     fi
 }
 
+# ------------------------------------------------------------------------------
+# Login gráfico: ativa/atualiza o Soberano Greeter e a sessão Big Picture sem
+# passo manual. Com sudo -n (ou em terminal interativo, onde o sudo pede a senha
+# uma vez) o updater substitui o gerenciador de login atual mantendo o pacote
+# antigo instalado como reserva. Opt-out explícito (assistente interativo) fica
+# registrado em ~/.local/state/soberano/greeter-optout e é respeitado.
+# ------------------------------------------------------------------------------
+greeter_system_stale() {
+    [ -x /usr/local/bin/soberano-greeter ] || return 0
+    [ -x /usr/local/libexec/soberano-greeter-run ] || return 0
+    [ -f /etc/greetd/soberano-greeter-hyprland.lua ] || return 0
+    cmp -s "$DOTFILES_DIR/scripts/soberano-lock-rs" /usr/local/bin/soberano-greeter 2>/dev/null || return 0
+    grep -q 'disable_watchdog_warning' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null || return 0
+    grep -q 'hl\.dsp\.exit' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null || return 0
+    if [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ]; then
+        [ -x /usr/local/bin/soberano-bigpicture-session ] || return 0
+        cmp -s "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null || return 0
+    fi
+    if [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ]; then
+        [ -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ] || return 0
+        cmp -s "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null || return 0
+    fi
+    if [ -n "${CHANGED_FILES:-}" ] && printf '%s\n' "$CHANGED_FILES" | grep -qE '^scripts/soberano-setup-greeter\.sh$'; then
+        return 0
+    fi
+    local setup_sh="$DOTFILES_DIR/scripts/soberano-setup-greeter.sh"
+    if command -v sha256sum >/dev/null 2>&1; then
+        local want cur hash_file="/var/cache/soberano-greeter/soberano-greeter-setup.sha256"
+        want="$(sha256sum "$setup_sh" 2>/dev/null | awk '{print $1}')"
+        if [ -n "$want" ]; then
+            [ -f "$hash_file" ] || return 0
+            cur="$(tr -d '[:space:]' < "$hash_file" 2>/dev/null || true)"
+            [ "$want" != "$cur" ] && return 0
+        fi
+    fi
+    return 1
+}
+
+bigpicture_session_stale() {
+    if [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ]; then
+        [ -x /usr/local/bin/soberano-bigpicture-session ] || return 0
+        cmp -s "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null || return 0
+    fi
+    if [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ]; then
+        [ -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ] || return 0
+        cmp -s "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null || return 0
+    fi
+    return 1
+}
+
+update_can_elevate() {
+    sudo -n true 2>/dev/null && return 0
+    [ "$BACKGROUND" != true ] && [ -t 0 ] && [ -t 1 ]
+}
+
+ensure_greeter_login() {
+    local setup_sh="$DOTFILES_DIR/scripts/soberano-setup-greeter.sh"
+    [ -x "$setup_sh" ] || return 0
+    bash "$setup_sh" --sync-only 2>/dev/null || true
+
+    local can_root=false
+    update_can_elevate && can_root=true
+    local marker="$STATE_DIR/greeter-migrate-noticed"
+    local cur_rev
+    cur_rev="$(git -C "$DOTFILES_DIR" rev-parse --short HEAD 2>/dev/null || echo 'v2')"
+
+    if bash "$setup_sh" --check 2>/dev/null; then
+        if greeter_system_stale; then
+            if [ "$can_root" = true ]; then
+                SOBERANO_SKIP_LEGACY_LOCK_PROMPT=1 bash "$setup_sh" --non-interactive >/dev/null 2>&1 \
+                    || log_event "ensure_greeter_login: refresh falhou"
+            elif [ ! -f "$marker" ] || [ "$(cat "$marker" 2>/dev/null)" != "$cur_rev" ]; then
+                printf '%s\n' "$cur_rev" > "$marker" 2>/dev/null || true
+                notify "Soberano Greeter desatualizado" \
+                    "A tela de login instalada está defasada em relação à versão atual. Rode 1x: soberano-setup-greeter" \
+                    "low"
+            fi
+        else
+            rm -f "$marker" 2>/dev/null || true
+        fi
+        return 0
+    fi
+
+    if [ -f "$STATE_DIR/greeter-optout" ]; then
+        # Escolha explícita de manter outro gerenciador: só garante a sessão Big Picture.
+        if bigpicture_session_stale && [ "$can_root" = true ]; then
+            SOBERANO_SKIP_LEGACY_LOCK_PROMPT=1 bash "$setup_sh" --install-bigpicture-session >/dev/null 2>&1 || true
+        fi
+        return 0
+    fi
+
+    if [ "$can_root" = true ]; then
+        if SOBERANO_SKIP_LEGACY_LOCK_PROMPT=1 bash "$setup_sh" --replace-dm --non-interactive; then
+            rm -f "$marker" 2>/dev/null || true
+            log_event "ensure_greeter_login: Soberano Greeter ativado automaticamente"
+        else
+            log_event "ensure_greeter_login: falha ao ativar Soberano Greeter"
+            notify "Soberano Greeter pendente" \
+                "Não foi possível ativar a tela de login automaticamente. Rode 1x: soberano-setup-greeter" \
+                "normal"
+        fi
+        return 0
+    fi
+
+    if [ ! -f "$marker" ] || [ "$(cat "$marker" 2>/dev/null)" != "$cur_rev" ]; then
+        printf '%s\n' "$cur_rev" > "$marker" 2>/dev/null || true
+        notify "Soberano Greeter Disponível" \
+            "Sua tela de login ainda usa outro gerenciador. Atualize pelo Soberano Update em um terminal para ativar o Soberano Greeter automaticamente, ou rode: soberano-setup-greeter" \
+            "normal"
+    fi
+}
+
 # Avisa (1x por revisão) ou sincroniza silenciosamente (com sudo -n) a sessão Wayland
 # dedicada do Soberano Big Picture em /usr/share/wayland-sessions/ — independentemente
 # de o usuário usar o Soberano Greeter ou outro gerenciador (tuigreet/SDDM/GDM).
@@ -849,26 +961,6 @@ DESKTOP_EOF
 
     if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
         bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --sync-only 2>/dev/null || true
-        # Refresh system greeter binary/Lua/BigPicture session silently ONLY if soberano-greeter is ALREADY active
-        if bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --check 2>/dev/null \
-            && sudo -n true 2>/dev/null \
-            && { ! cmp -s "$DOTFILES_DIR/scripts/soberano-lock-rs" /usr/local/bin/soberano-greeter 2>/dev/null \
-                || [ ! -f /etc/greetd/soberano-greeter-hyprland.lua ] \
-                || ! grep -q 'disable_watchdog_warning' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null \
-                || ! grep -q 'hl\.dsp\.exit' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null \
-                || { [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] && { [ ! -x /usr/local/bin/soberano-bigpicture-session ] || ! cmp -s "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null; }; } \
-                || { [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ] && { [ ! -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ] || ! cmp -s "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null; }; }; }; then
-            bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --non-interactive >/dev/null 2>&1 || true
-        elif sudo -n true 2>/dev/null \
-            && [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] \
-            && [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ] \
-            && { [ ! -x /usr/local/bin/soberano-bigpicture-session ] \
-                || [ ! -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ] \
-                || ! cmp -s "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null \
-                || ! cmp -s "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null; }; then
-            sudo install -Dm755 -o root -g root "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null || true
-            sudo install -Dm644 -o root -g root "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null || true
-        fi
     fi
 
     ensure_gtk_and_mime_defaults
@@ -1176,6 +1268,7 @@ if [ "$RESUME" = false ]; then
         fi
         run_migrations
         offer_legacy_retirement
+        ensure_greeter_login
         check_power_helper_notice
         check_sysup_helper_notice
         check_bigpicture_session_notice
@@ -1667,17 +1760,7 @@ post_pull() {
 
     run_migrations
     offer_legacy_retirement
-    if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
-        if [ -t 0 ] && [ -t 1 ]; then
-            SOBERANO_SKIP_LEGACY_LOCK_PROMPT=1 bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --interactive-migrate || true
-        elif ! bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --check 2>/dev/null; then
-            local greeter_notice_stamp="$STATE_DIR/greeter-migrate-noticed"
-            if [ ! -f "$greeter_notice_stamp" ]; then
-                touch "$greeter_notice_stamp" 2>/dev/null || true
-                notify "Soberano Greeter Disponível" "Sua tela de login ainda usa outro gerenciador. Para manter ou substituir pela tela 60 FPS do Soberano, abra Bloqueio · 23 no Studio ou rode soberano-setup-greeter." "normal"
-            fi
-        fi
-    fi
+    ensure_greeter_login
     check_power_helper_notice
     check_sysup_helper_notice
     check_bigpicture_session_notice

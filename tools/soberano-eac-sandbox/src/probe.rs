@@ -28,7 +28,13 @@ pub fn probe_host() -> HostProbe {
     let mounts = detect_mounts();
     let has_eac_setup = command_exists("eac-setup") || Path::new("/usr/bin/eac-setup").is_file();
     let has_eac_status = command_exists("eac-status") || Path::new("/usr/bin/eac-status").is_file();
-    let eac_checks = build_eac_preflight(&kernel_release, running_eac_kernel, has_eac_setup, has_eac_status);
+    let eac_checks = build_eac_preflight(
+        &kernel_release,
+        running_eac_kernel,
+        has_eac_setup,
+        has_eac_status,
+        gpu_vendor,
+    );
     let companions = detect_companions(&admin_home);
     let existing_sandbox = detect_existing_sandbox(&admin_user, &mounts);
 
@@ -445,11 +451,222 @@ fn read_efivar_flag(name: &str) -> Option<bool> {
     bytes.get(4).map(|b| *b == 1)
 }
 
+/// Pacotes da série proprietária NVIDIA 580xx (580.196.11) usados para evitar a
+/// regressão Xid 109 / CTX SWITCH TIMEOUT do módulo open 620 em Fortnite/Proton.
+/// Usado pelo probe (checagem) e pelo helper (`nvidia-580xx`).
+pub const NVIDIA_580XX_PACKAGES: [&str; 7] = [
+    "nvidia-580xx-utils",
+    "lib32-nvidia-580xx-utils",
+    "opencl-nvidia-580xx",
+    "lib32-opencl-nvidia-580xx",
+    "libxnvctrl-580xx",
+    "linux-cachyos-nvidia-580xx",
+    "linux-cachyos-eac-nvidia-580xx",
+];
+
+/// Snapshot do estado do driver NVIDIA (puro para permitir testes unitários).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NvidiaDriverSnapshot {
+    pub running_version: Option<String>,
+    pub running_is_open: bool,
+    pub userspace_580xx: bool,
+    pub lib32_580xx: bool,
+    pub opencl_580xx: bool,
+    pub lib32_opencl_580xx: bool,
+    pub xnvctrl_580xx: bool,
+    pub module_normal_580xx: bool,
+    pub module_eac_580xx: bool,
+    pub open_normal: bool,
+    pub open_eac: bool,
+    pub userspace_620: bool,
+}
+
+impl NvidiaDriverSnapshot {
+    pub fn missing_580xx(&self) -> Vec<&'static str> {
+        let flags = [
+            self.userspace_580xx,
+            self.lib32_580xx,
+            self.opencl_580xx,
+            self.lib32_opencl_580xx,
+            self.xnvctrl_580xx,
+            self.module_normal_580xx,
+            self.module_eac_580xx,
+        ];
+        NVIDIA_580XX_PACKAGES
+            .iter()
+            .zip(flags)
+            .filter_map(|(pkg, ok)| if ok { None } else { Some(*pkg) })
+            .collect()
+    }
+
+    pub fn has_all_580xx(&self) -> bool {
+        self.missing_580xx().is_empty()
+    }
+
+    pub fn has_any_580xx(&self) -> bool {
+        self.userspace_580xx
+            || self.lib32_580xx
+            || self.opencl_580xx
+            || self.lib32_opencl_580xx
+            || self.xnvctrl_580xx
+            || self.module_normal_580xx
+            || self.module_eac_580xx
+    }
+
+    pub fn has_open_or_620(&self) -> bool {
+        self.open_normal || self.open_eac || self.userspace_620
+    }
+}
+
+/// Extrai a versão do driver de `/proc/driver/nvidia/version` sem regex externa.
+pub fn parse_nvidia_version(text: &str) -> Option<String> {
+    for raw in text.split_whitespace() {
+        let token = raw
+            .trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
+            .trim_matches('.');
+        let parts: Vec<&str> = token.split('.').collect();
+        if parts.len() >= 2
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        {
+            return Some(token.to_string());
+        }
+    }
+    None
+}
+
+fn installed_pacman_packages() -> HashSet<String> {
+    let Ok(out) = Command::new("pacman").arg("-Qq").output() else {
+        return HashSet::new();
+    };
+    if !out.status.success() {
+        return HashSet::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+fn detect_nvidia_snapshot() -> NvidiaDriverSnapshot {
+    let raw_version = fs::read_to_string("/proc/driver/nvidia/version").unwrap_or_default();
+    let installed = installed_pacman_packages();
+    let has = |name: &str| installed.contains(name);
+    NvidiaDriverSnapshot {
+        running_version: parse_nvidia_version(&raw_version),
+        running_is_open: raw_version.contains("Open Kernel Module"),
+        userspace_580xx: has("nvidia-580xx-utils"),
+        lib32_580xx: has("lib32-nvidia-580xx-utils"),
+        opencl_580xx: has("opencl-nvidia-580xx"),
+        lib32_opencl_580xx: has("lib32-opencl-nvidia-580xx"),
+        xnvctrl_580xx: has("libxnvctrl-580xx"),
+        module_normal_580xx: has("linux-cachyos-nvidia-580xx"),
+        module_eac_580xx: has("linux-cachyos-eac-nvidia-580xx"),
+        open_normal: has("linux-cachyos-nvidia-open"),
+        open_eac: has("linux-cachyos-eac-nvidia-open"),
+        userspace_620: has("nvidia-utils"),
+    }
+}
+
+/// Classifica a saúde do driver NVIDIA em relação à regressão Xid 109 do open 620.
+pub fn classify_nvidia_driver(
+    gpu_vendor: GpuVendor,
+    snap: &NvidiaDriverSnapshot,
+) -> PreflightCheck {
+    if gpu_vendor != GpuVendor::Nvidia {
+        return PreflightCheck {
+            id: "nvidia_driver".into(),
+            title: "Driver NVIDIA (EAC)".into(),
+            status: CheckStatus::Info,
+            detail: "GPU não-NVIDIA detectada — checagem do driver NVIDIA 580xx não se aplica."
+                .into(),
+        };
+    }
+
+    let running = snap
+        .running_version
+        .as_deref()
+        .unwrap_or("versão desconhecida");
+    let running_major = running.split('.').next().unwrap_or("");
+    let running_580 = running_major == "580";
+    let running_620 = running_major == "620";
+    let open_tag = if snap.running_is_open { " (open)" } else { "" };
+
+    if snap.has_all_580xx() {
+        return if running_580 {
+            PreflightCheck {
+                id: "nvidia_driver".into(),
+                title: "Driver NVIDIA (EAC)".into(),
+                status: CheckStatus::Pass,
+                detail: format!(
+                    "Driver proprietário NVIDIA 580xx instalado para os kernels normal e EAC (em execução: {running})."
+                ),
+            }
+        } else {
+            PreflightCheck {
+                id: "nvidia_driver".into(),
+                title: "Driver NVIDIA (EAC)".into(),
+                status: CheckStatus::Warn,
+                detail: format!(
+                    "Driver NVIDIA 580xx instalado para os kernels normal e EAC, mas o módulo em execução ainda é {running}{open_tag} — reinicie para ativar (use 'Reiniciar no Kernel EAC')."
+                ),
+            }
+        };
+    }
+
+    if snap.has_any_580xx() {
+        let missing = snap.missing_580xx().join(", ");
+        return PreflightCheck {
+            id: "nvidia_driver".into(),
+            title: "Driver NVIDIA (EAC)".into(),
+            status: CheckStatus::Warn,
+            detail: format!(
+                "Instalação parcial do driver NVIDIA 580xx — faltam: {missing}. Use o botão 'Instalar driver NVIDIA 580xx' para concluir."
+            ),
+        };
+    }
+
+    if snap.has_open_or_620() || running_620 {
+        let open_detail = if snap.open_eac || snap.open_normal {
+            "módulos open (linux-cachyos*-nvidia-open) instalados"
+        } else if snap.running_is_open {
+            "módulo open em execução"
+        } else {
+            "nvidia-utils 620 instalado"
+        };
+        return PreflightCheck {
+            id: "nvidia_driver".into(),
+            title: "Driver NVIDIA (EAC)".into(),
+            status: CheckStatus::Fail,
+            detail: format!(
+                "Driver NVIDIA {running}{open_tag} detectado ({open_detail}) — série com regressão conhecida Xid 109 / CTX SWITCH TIMEOUT em Fortnite/Proton. Troque para a série proprietária 580.196.11 pelo botão 'Instalar driver NVIDIA 580xx'."
+            ),
+        };
+    }
+
+    let detail = if running_580 {
+        "Driver NVIDIA 580 em execução, mas não foi possível confirmar todos os pacotes 580xx dos kernels normal e EAC via pacman.".to_string()
+    } else {
+        format!(
+            "Driver NVIDIA 580xx não detectado (em execução: {running}{open_tag}). Para EAC/Proton use a série proprietária 580.196.11 — clique em 'Instalar driver NVIDIA 580xx'."
+        )
+    };
+    PreflightCheck {
+        id: "nvidia_driver".into(),
+        title: "Driver NVIDIA (EAC)".into(),
+        status: CheckStatus::Warn,
+        detail,
+    }
+}
+
 fn build_eac_preflight(
     kernel_release: &str,
     running_eac_kernel: bool,
     has_eac_setup: bool,
     has_eac_status: bool,
+    gpu_vendor: GpuVendor,
 ) -> Vec<PreflightCheck> {
     let mut checks = Vec::new();
 
@@ -602,6 +819,9 @@ fn build_eac_preflight(
             format!("{kernel_release} (kernel normal — use 'Reiniciar no Kernel EAC' para jogar)")
         },
     });
+
+    // 7. NVIDIA driver health (Xid 109 regression in 620 open kernel module)
+    checks.push(classify_nvidia_driver(gpu_vendor, &detect_nvidia_snapshot()));
 
     checks
 }
@@ -808,5 +1028,79 @@ mod tests {
             Some((0, 48))
         );
         assert_eq!(parse_hyprland_version("unknown"), None);
+    }
+
+    #[test]
+    fn parses_nvidia_version_lines() {
+        let open = "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  620.85.02  Release Build  (nvidia-340.108)  Fri Jan 01 00:00:00 UTC 2027";
+        assert_eq!(parse_nvidia_version(open), Some("620.85.02".into()));
+        let proprietary = "NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.11  Release Build  (root@host)  Tue Dec 01 00:00:00 UTC 2026";
+        assert_eq!(parse_nvidia_version(proprietary), Some("580.196.11".into()));
+        assert_eq!(parse_nvidia_version("NVRM version: unknown"), None);
+    }
+
+    fn full_580_snapshot(running: Option<&str>, is_open: bool) -> NvidiaDriverSnapshot {
+        NvidiaDriverSnapshot {
+            running_version: running.map(str::to_string),
+            running_is_open: is_open,
+            userspace_580xx: true,
+            lib32_580xx: true,
+            opencl_580xx: true,
+            lib32_opencl_580xx: true,
+            xnvctrl_580xx: true,
+            module_normal_580xx: true,
+            module_eac_580xx: true,
+            open_normal: false,
+            open_eac: false,
+            userspace_620: false,
+        }
+    }
+
+    #[test]
+    fn nvidia_driver_580_running_passes() {
+        let snap = full_580_snapshot(Some("580.196.11"), false);
+        let chk = classify_nvidia_driver(GpuVendor::Nvidia, &snap);
+        assert_eq!(chk.status, CheckStatus::Pass);
+    }
+
+    #[test]
+    fn nvidia_driver_580_installed_but_620_running_warns_reboot() {
+        let snap = full_580_snapshot(Some("620.85.02"), true);
+        let chk = classify_nvidia_driver(GpuVendor::Nvidia, &snap);
+        assert_eq!(chk.status, CheckStatus::Warn);
+        assert!(chk.detail.contains("reinicie"));
+    }
+
+    #[test]
+    fn nvidia_driver_open_620_fails() {
+        let snap = NvidiaDriverSnapshot {
+            running_version: Some("620.85.02".into()),
+            running_is_open: true,
+            open_eac: true,
+            open_normal: true,
+            userspace_620: true,
+            ..Default::default()
+        };
+        let chk = classify_nvidia_driver(GpuVendor::Nvidia, &snap);
+        assert_eq!(chk.status, CheckStatus::Fail);
+        assert!(chk.detail.contains("Xid 109"));
+        assert!(chk.detail.contains("580.196.11"));
+    }
+
+    #[test]
+    fn nvidia_driver_partial_580_warns_with_missing_list() {
+        let mut snap = full_580_snapshot(Some("620.85.02"), true);
+        snap.module_eac_580xx = false;
+        snap.userspace_620 = true;
+        let chk = classify_nvidia_driver(GpuVendor::Nvidia, &snap);
+        assert_eq!(chk.status, CheckStatus::Warn);
+        assert!(chk.detail.contains("linux-cachyos-eac-nvidia-580xx"));
+    }
+
+    #[test]
+    fn nvidia_driver_non_nvidia_is_info() {
+        let snap = NvidiaDriverSnapshot::default();
+        let chk = classify_nvidia_driver(GpuVendor::Amd, &snap);
+        assert_eq!(chk.status, CheckStatus::Info);
     }
 }

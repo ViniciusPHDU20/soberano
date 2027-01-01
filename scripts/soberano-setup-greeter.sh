@@ -17,10 +17,14 @@
 # ==============================================================================
 set -euo pipefail
 
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 DOTFILES_DIR="${SOBERANO_DOTFILES:-$HOME/dotfiles}"
 CACHE_SRC="${XDG_CACHE_HOME:-$HOME/.cache}"
 CONFIG_SRC="${XDG_CONFIG_HOME:-$HOME/.config}"
 DATA_SRC="${XDG_DATA_HOME:-$HOME/.local/share}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/soberano"
+GREETER_OPTOUT_MARKER="$STATE_DIR/greeter-optout"
+GREETER_SETUP_HASH_FILE="/var/cache/soberano-greeter/soberano-greeter-setup.sha256"
 GREETER_CACHE="/var/cache/soberano-greeter"
 LOCK_BIN="$DOTFILES_DIR/scripts/soberano-lock-rs"
 
@@ -325,6 +329,10 @@ elif [ "$REPLACE_DM" != true ] && { [ -n "$COMPETING_DM" ] || [ "$MODE" = "migra
                 ;;
             *)
                 echo "✓ Tela de login atual (${current_label}) mantida sem alterações."
+                # Escolha explícita de manter outro DM: o updater automático respeita
+                # este opt-out e não tenta migrar silenciosamente nas próximas execuções.
+                mkdir -p "$STATE_DIR" 2>/dev/null || true
+                printf 'kept=%s\nat=%s\n' "${COMPETING_DM:-$EXISTING_DM}" "$(date -Is)" > "$GREETER_OPTOUT_MARKER" 2>/dev/null || true
                 offer_legacy_lock_cleanup
                 exit 0
                 ;;
@@ -562,6 +570,15 @@ echo "✓ Soberano Greeter (WGSL 60 FPS + seletor visual unificado Tab/clique no
 echo "  Tema, paleta Matugen, wallpaper e config do Bloqueio sincronizados em $GREETER_CACHE."
 if [ -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ]; then
     echo "  Sessão Console Dedicada (0% Desktop) instalada — use Tab ou clique em BIG PICTURE no Greeter."
+fi
+
+# Instalação validada: registra a revisão do instalador (para o updater saber
+# quando reaplicar sem comparar arquivo por arquivo) e limpa qualquer opt-out antigo.
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+rm -f "$GREETER_OPTOUT_MARKER" 2>/dev/null || true
+if [ -w "$GREETER_CACHE" ] && command -v sha256sum >/dev/null 2>&1; then
+    _setup_hash="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}' || true)"
+    [ -n "$_setup_hash" ] && printf '%s\n' "$_setup_hash" > "$GREETER_SETUP_HASH_FILE" 2>/dev/null || true
 fi
 
 # Optional removal of old DM package ONLY after greetd + soberano-greeter are verified active

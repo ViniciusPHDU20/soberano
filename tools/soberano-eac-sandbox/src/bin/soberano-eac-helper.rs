@@ -1,7 +1,9 @@
 use soberano_eac_core::model::*;
-use soberano_eac_core::probe::{lookup_user_home, parse_hyprland_version};
+use soberano_eac_core::probe::{
+    lookup_user_home, parse_hyprland_version, parse_nvidia_version, NVIDIA_580XX_PACKAGES,
+};
 use soberano_eac_core::session_gen::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
@@ -34,6 +36,7 @@ fn run() -> Result<(), String> {
         "audit" => cmd_audit(&args[1..]),
         "eac-status" => cmd_eac_status(),
         "boot-eac" => cmd_boot_eac(),
+        "nvidia-580xx" => cmd_nvidia_580xx(&args[1..]),
         "rollback" => cmd_rollback(&args[1..]),
         other => Err(format!("Subcomando desconhecido: '{other}'. Use --help.")),
     }
@@ -48,6 +51,7 @@ Uso (via pkexec ou sudo):\n\
   soberano-eac-helper audit --user <usuario> [--admin <admin>] [--json]\n\
   soberano-eac-helper eac-status\n\
   soberano-eac-helper boot-eac\n\
+  soberano-eac-helper nvidia-580xx [--dry-run]\n\
   soberano-eac-helper rollback [--user <usuario>] [--purge-data]\n"
     );
 }
@@ -718,6 +722,222 @@ fn cmd_boot_eac() -> Result<(), String> {
             status.code()
         ))
     }
+}
+
+/// Pacotes da série 620/open que conflitam com a série proprietária 580xx.
+/// O cache dos 620 é preservado para rollback manual pelo pacman.
+const NVIDIA_620_CONFLICTS: [&str; 8] = [
+    "nvidia-utils",
+    "lib32-nvidia-utils",
+    "nvidia-libgl",
+    "lib32-nvidia-libgl",
+    "opencl-nvidia",
+    "lib32-opencl-nvidia",
+    "libxnvctrl",
+    "linux-cachyos-nvidia-open",
+];
+
+// linux-cachyos-eac-nvidia-open é conflito adicional do módulo EAC 580xx.
+const NVIDIA_620_EAC_CONFLICT: &str = "linux-cachyos-eac-nvidia-open";
+
+fn has_nvidia_gpu() -> bool {
+    let Ok(entries) = fs::read_dir("/sys/bus/pci/devices") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let class = fs::read_to_string(p.join("class"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !class.starts_with("0x0300") && !class.starts_with("0x0302") {
+            continue;
+        }
+        let vendor = fs::read_to_string(p.join("vendor"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if vendor == "0x10de" || vendor.ends_with("10de") {
+            return true;
+        }
+    }
+    false
+}
+
+fn installed_system_packages() -> Result<HashSet<String>, String> {
+    let out = Command::new("/usr/bin/pacman")
+        .arg("-Qq")
+        .output()
+        .map_err(|e| format!("Falha ao executar pacman -Qq: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "pacman -Qq falhou com código {:?}.",
+            out.status.code()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
+
+/// Troca o driver NVIDIA 620 open kernel module pela série proprietária 580.196.11
+/// (580xx) nos kernels normal e EAC (linux-cachyos + linux-cachyos-eac), resolvendo
+/// a regressão Xid 109 / CTX SWITCH TIMEOUT em Fortnite/Proton.
+fn cmd_nvidia_580xx(args: &[String]) -> Result<(), String> {
+    let mut dry_run = false;
+    for arg in args {
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            other => return Err(format!("Argumento inválido em nvidia-580xx: {other}")),
+        }
+    }
+
+    if !has_nvidia_gpu() {
+        return Err("Nenhuma GPU NVIDIA detectada neste sistema (PCI vendor 10de).".into());
+    }
+    if !Path::new("/usr/bin/pacman").is_file() {
+        return Err("pacman não encontrado em /usr/bin/pacman (requer Arch/CachyOS).".into());
+    }
+
+    let mut installed = installed_system_packages()?;
+    let missing: Vec<&str> = NVIDIA_580XX_PACKAGES
+        .iter()
+        .copied()
+        .filter(|pkg| !installed.contains(*pkg))
+        .collect();
+
+    let running_version = fs::read_to_string("/proc/driver/nvidia/version")
+        .ok()
+        .and_then(|raw| parse_nvidia_version(&raw))
+        .unwrap_or_else(|| "desconhecida".into());
+
+    if missing.is_empty() {
+        println!(
+            "✓ Driver NVIDIA 580xx (580.196.11) já instalado para os kernels normal e EAC (em execução: {running_version})."
+        );
+        if !running_version.starts_with("580.") {
+            println!("  Reinicie para ativar o novo módulo (use 'Reiniciar no Kernel EAC' ou 'eac-setup boot').");
+        }
+        return Ok(());
+    }
+
+    let present_conflicts: Vec<&str> = NVIDIA_620_CONFLICTS
+        .iter()
+        .copied()
+        .chain(std::iter::once(NVIDIA_620_EAC_CONFLICT))
+        .filter(|pkg| installed.contains(*pkg))
+        .collect();
+
+    println!(":: Driver NVIDIA em execução: {running_version}");
+    println!(
+        ":: Pacotes 580xx ausentes: {}",
+        missing.join(" ")
+    );
+    if !present_conflicts.is_empty() {
+        println!(
+            ":: Conflitantes da série 620 a remover na troca: {}",
+            present_conflicts.join(" ")
+        );
+    }
+
+    if dry_run {
+        println!(
+            ":: [DRY-RUN] Removeria: {}",
+            if present_conflicts.is_empty() {
+                "(nenhum)".to_string()
+            } else {
+                present_conflicts.join(" ")
+            }
+        );
+        println!(
+            ":: [DRY-RUN] Instalaria: {}",
+            NVIDIA_580XX_PACKAGES.join(" ")
+        );
+        return Ok(());
+    }
+
+    require_root()?;
+
+    // 1) Baixa tudo antes de mutar o sistema (se a rede falhar, nada muda).
+    println!(":: Baixando pacotes 580xx (sem alterar o sistema)...");
+    let dl_status = Command::new("/usr/bin/pacman")
+        .args(["-Sw", "--noconfirm"])
+        .args(&missing)
+        .status()
+        .map_err(|e| format!("Falha ao executar pacman -Sw: {e}"))?;
+    if !dl_status.success() {
+        return Err(format!(
+            "pacman -Sw terminou com código {:?} — nenhuma alteração foi feita no sistema.",
+            dl_status.code()
+        ));
+    }
+
+    // 2) Remove os conflitantes da série 620. -Rdd desativa a checagem de
+    //    dependências porque os novos pacotes 580xx fornecem nvidia-utils,
+    //    lib32-nvidia-utils, opencl-nvidia etc. na transação seguinte.
+    if !present_conflicts.is_empty() {
+        println!(
+            ":: Removendo pacotes conflitantes da série 620: {}",
+            present_conflicts.join(" ")
+        );
+        let rm_status = Command::new("/usr/bin/pacman")
+            .args(["-Rdd", "--noconfirm"])
+            .args(&present_conflicts)
+            .status()
+            .map_err(|e| format!("Falha ao executar pacman -Rdd: {e}"))?;
+        if !rm_status.success() {
+            return Err(format!(
+                "pacman -Rdd terminou com código {:?} — verifique o log acima.",
+                rm_status.code()
+            ));
+        }
+    }
+
+    // 3) Instala a série proprietária 580.196.11.
+    println!(":: Instalando driver NVIDIA 580.196.11 (série proprietária 580xx) para os kernels normal e EAC...");
+    let status = Command::new("/usr/bin/pacman")
+        .args(["-S", "--needed", "--noconfirm"])
+        .args(&missing)
+        .status()
+        .map_err(|e| format!("Falha ao executar pacman -S: {e}"))?;
+    if !status.success() {
+        if !present_conflicts.is_empty() {
+            println!(
+                "! Falha ao instalar 580xx; tentando restaurar a série 620 anterior ({})...",
+                present_conflicts.join(" ")
+            );
+            let _ = Command::new("/usr/bin/pacman")
+                .args(["-S", "--needed", "--noconfirm"])
+                .args(&present_conflicts)
+                .status();
+        }
+        return Err(format!(
+            "pacman -S terminou com código {:?} — verifique o log acima.",
+            status.code()
+        ));
+    }
+
+    installed = installed_system_packages()?;
+    let still_missing: Vec<&str> = NVIDIA_580XX_PACKAGES
+        .iter()
+        .copied()
+        .filter(|pkg| !installed.contains(*pkg))
+        .collect();
+    if !still_missing.is_empty() {
+        return Err(format!(
+            "Após o pacman, ainda faltam: {}",
+            still_missing.join(", ")
+        ));
+    }
+
+    println!("✓ Driver NVIDIA 580xx (580.196.11) instalado para os kernels normal e EAC.");
+    if installed.contains("linux-cachyos-eac-nvidia-open") || installed.contains("nvidia-utils") {
+        return Err("Pacotes conflitantes da série 620 ainda aparecem instalados (nvidia-utils/open); revise com pacman -Qq.".into());
+    }
+    println!("  Reinicie no kernel EAC ('Reiniciar no Kernel EAC' ou 'sudo eac-setup boot') para ativar o driver 580xx.");
+    Ok(())
 }
 
 fn cmd_rollback(args: &[String]) -> Result<(), String> {

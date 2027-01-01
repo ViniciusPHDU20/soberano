@@ -48,6 +48,7 @@ struct UiRefs {
     btn_boot_eac: Button,
     btn_setup_eac: Button,
     btn_eac_status: Button,
+    btn_fix_nvidia: Button,
     btn_audit_now: Button,
     // Tab 2 form controls
     entry_user: Entry,
@@ -293,11 +294,14 @@ fn build_ui(app: &Application) {
     eac_actions.set_margin_top(6);
     let btn_eac_status = Button::with_label("Auditar EAC (eac-status)");
     btn_eac_status.add_css_class("eac-secondary");
+    let btn_fix_nvidia = Button::with_label("Instalar driver NVIDIA 580xx (corrige Xid 109)");
+    btn_fix_nvidia.add_css_class("eac-secondary");
     let btn_setup_eac = Button::with_label("Configurar Kernel EAC (terminal)");
     btn_setup_eac.add_css_class("eac-secondary");
     let btn_boot_eac = Button::with_label("Reiniciar no Kernel EAC (1 Boot)");
     btn_boot_eac.add_css_class("eac-primary");
     eac_actions.append(&btn_eac_status);
+    eac_actions.append(&btn_fix_nvidia);
     eac_actions.append(&btn_setup_eac);
     eac_actions.append(&btn_boot_eac);
     card_eac.append(&eac_actions);
@@ -602,6 +606,7 @@ fn build_ui(app: &Application) {
         btn_boot_eac,
         btn_setup_eac,
         btn_eac_status,
+        btn_fix_nvidia,
         btn_audit_now,
         entry_user,
         label_user_valid,
@@ -759,6 +764,14 @@ fn build_ui(app: &Application) {
         let ui_c = Rc::clone(&ui);
         ui.btn_eac_status.connect_clicked(move |_| {
             run_helper_streaming(&ui_c, vec!["eac-status".into()], None, "Executando eac-status...", false);
+        });
+    }
+
+    // Action: Trocar driver NVIDIA 620 open pela série proprietária 580xx (Xid 109)
+    {
+        let ui_c = Rc::clone(&ui);
+        ui.btn_fix_nvidia.connect_clicked(move |_| {
+            show_nvidia_580xx_confirm(&ui_c);
         });
     }
 
@@ -934,6 +947,7 @@ fn populate_from_probe(ui: &UiRefs) {
     }
 
     ui.btn_eac_status.set_sensitive(probe.has_eac_status);
+    ui.btn_fix_nvidia.set_sensitive(nvidia_driver_needs_fix(&probe));
     ui.btn_setup_eac.set_sensitive(probe.has_eac_setup);
     ui.btn_boot_eac.set_sensitive(probe.has_eac_setup);
 
@@ -1519,6 +1533,62 @@ fn render_audit_report(ui: &UiRefs, report: &AuditReport) {
     }
 }
 
+fn show_nvidia_580xx_confirm(ui: &Rc<UiRefs>) {
+    let modal = Window::builder()
+        .transient_for(&ui.window)
+        .modal(true)
+        .title("Instalar driver NVIDIA 580xx (580.196.11)")
+        .default_width(480)
+        .resizable(false)
+        .build();
+    modal.add_css_class("eac-window");
+
+    let content = GtkBox::new(Orientation::Vertical, 12);
+    set_margins(&content, 18);
+    let title = Label::new(Some("Trocar driver NVIDIA pela série proprietária 580xx"));
+    title.add_css_class("eac-card-title");
+    title.set_halign(Align::Start);
+    let body = Label::new(Some(
+        "O driver NVIDIA 620 open kernel module tem regressão conhecida (Xid 109 / CTX SWITCH TIMEOUT) em Fortnite e jogos Proton/Vulkan no kernel EAC.\n\n\
+O botão instala a série proprietária 580.196.11 (580xx) para os kernels normal e EAC, substituindo automaticamente os pacotes conflitantes da série 620.\n\n\
+É necessário reiniciar depois; para jogar, use 'Reiniciar no Kernel EAC (1 Boot)'.",
+    ));
+    body.set_wrap(true);
+    body.set_xalign(0.0);
+    body.add_css_class("eac-section-hint");
+
+    let btns = GtkBox::new(Orientation::Horizontal, 8);
+    btns.set_halign(Align::End);
+    let btn_cancel = Button::with_label("Cancelar");
+    btn_cancel.add_css_class("eac-secondary");
+    let btn_ok = Button::with_label("Instalar driver 580xx");
+    btn_ok.add_css_class("eac-primary");
+    btns.append(&btn_cancel);
+    btns.append(&btn_ok);
+
+    content.append(&title);
+    content.append(&body);
+    content.append(&btns);
+    modal.set_child(Some(&content));
+
+    let m_cancel = modal.clone();
+    btn_cancel.connect_clicked(move |_| m_cancel.close());
+
+    let ui_c = Rc::clone(ui);
+    let m_ok = modal.clone();
+    btn_ok.connect_clicked(move |_| {
+        m_ok.close();
+        run_helper_streaming(
+            &ui_c,
+            vec!["nvidia-580xx".into()],
+            None,
+            "Instalando driver NVIDIA 580.196.11 (580xx)...",
+            true,
+        );
+    });
+    modal.present();
+}
+
 fn show_boot_eac_confirm(ui: &Rc<UiRefs>) {
     let modal = Window::builder()
         .transient_for(&ui.window)
@@ -1653,7 +1723,18 @@ fn set_busy(ui: &UiRefs, busy: bool, msg: &str) {
     ui.btn_rollback.set_sensitive(!busy);
     ui.btn_audit_now.set_sensitive(!busy);
     ui.btn_eac_status.set_sensitive(!busy && ui.probe.borrow().has_eac_status);
+    ui.btn_fix_nvidia.set_sensitive(!busy && nvidia_driver_needs_fix(&ui.probe.borrow()));
     ui.btn_boot_eac.set_sensitive(!busy && ui.probe.borrow().has_eac_setup);
+}
+
+fn nvidia_driver_needs_fix(probe: &HostProbe) -> bool {
+    if probe.gpu_vendor != GpuVendor::Nvidia {
+        return false;
+    }
+    !probe
+        .eac_checks
+        .iter()
+        .any(|c| c.id == "nvidia_driver" && c.status == CheckStatus::Pass)
 }
 
 fn append_log(view: &TextView, text: &str) {

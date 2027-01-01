@@ -819,8 +819,12 @@ if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
         else
             rec_ok "Soberano Greeter" "Ativo em greetd e sincronizado (WGSL 60 FPS + seletor F2)"
         fi
+    elif [ -f "${XDG_STATE_HOME:-$HOME/.local/state}/soberano/greeter-optout" ]; then
+        rec_ok "Soberano Greeter" "Outro gerenciador de login mantido por escolha do usuário (opt-out registrado)"
     else
-        rec_ok "Soberano Greeter" "Outro gerenciador de login mantido (opt-in via soberano-setup-greeter)"
+        rec_warn "Soberano Greeter" "Outro gerenciador de login ativo — o próximo update ativa o Soberano Greeter automaticamente (ou rode soberano-setup-greeter)"
+        ROOT_ACTIONS+=("soberano-setup-greeter")
+        GREETER_ACTION_ADDED=true
     fi
 fi
 
