@@ -820,8 +820,11 @@ fn build_eac_preflight(
         },
     });
 
-    // 7. NVIDIA driver health (Xid 109 regression in 620 open kernel module)
-    checks.push(classify_nvidia_driver(gpu_vendor, &detect_nvidia_snapshot()));
+    // 7. NVIDIA driver health (Xid 109 regression in 620 open kernel module).
+    // Apenas para GPUs NVIDIA; clientes AMD/Intel não recebem checagem nem botão NVIDIA.
+    if gpu_vendor == GpuVendor::Nvidia {
+        checks.push(classify_nvidia_driver(gpu_vendor, &detect_nvidia_snapshot()));
+    }
 
     checks
 }

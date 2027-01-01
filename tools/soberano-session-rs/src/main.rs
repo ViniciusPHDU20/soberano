@@ -16,13 +16,14 @@ use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
 const APP_ID: &str = "org.soberano.session";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const EAC_HELPER_INSTALL_PATH: &str = "/usr/local/lib/soberano-eac-sandbox/soberano-eac-helper";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SessionAction {
@@ -32,6 +33,7 @@ enum SessionAction {
     Reboot,
     Poweroff,
     Logout,
+    BootEac,
 }
 
 impl SessionAction {
@@ -43,6 +45,7 @@ impl SessionAction {
             Self::Reboot => "R",
             Self::Poweroff => "P",
             Self::Logout => "E",
+            Self::BootEac => "K",
         }
     }
 
@@ -54,6 +57,7 @@ impl SessionAction {
             Self::Reboot => "󰜉",
             Self::Poweroff => "󰐥",
             Self::Logout => "󰍃",
+            Self::BootEac => "󰒘",
         }
     }
 
@@ -65,16 +69,80 @@ impl SessionAction {
             Self::Reboot => "Reiniciar",
             Self::Poweroff => "Desligar",
             Self::Logout => "Encerrar Sessão",
+            Self::BootEac => "Kernel EAC",
         }
     }
 
     fn needs_confirm(self) -> bool {
-        matches!(self, Self::Reboot | Self::Poweroff | Self::Logout)
+        matches!(
+            self,
+            Self::Reboot | Self::Poweroff | Self::Logout | Self::BootEac
+        )
     }
 
     fn is_destructive(self) -> bool {
         matches!(self, Self::Reboot | Self::Poweroff)
     }
+}
+
+/// Interpreta a chave SOBERANO_EAC_SANDBOX em `features.conf` (opt-in da opção Fortnite).
+fn eac_feature_enabled_in(contents: &str) -> bool {
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((key, val)) = line.split_once('=') {
+            if key.trim() == "SOBERANO_EAC_SANDBOX" {
+                let val = val
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .to_ascii_lowercase();
+                return matches!(val.as_str(), "enabled" | "true" | "1" | "on");
+            }
+        }
+    }
+    false
+}
+
+fn features_conf_path() -> PathBuf {
+    let base = env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env::var("HOME").unwrap_or_default()).join(".config")
+        });
+    base.join("soberano").join("features.conf")
+}
+
+fn eac_feature_enabled() -> bool {
+    fs::read_to_string(features_conf_path())
+        .map(|s| eac_feature_enabled_in(&s))
+        .unwrap_or(false)
+}
+
+fn resolve_eac_helper_path() -> Option<PathBuf> {
+    let installed = PathBuf::from(EAC_HELPER_INSTALL_PATH);
+    if installed.is_file() {
+        return Some(installed);
+    }
+    let home = env::var("HOME").ok()?;
+    [
+        PathBuf::from(&home).join("dotfiles/scripts/soberano-eac-helper"),
+        PathBuf::from(&home).join(".local/bin/soberano-eac-helper"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+/// Botão "Kernel EAC" só aparece para quem ativou o opt-in da sandbox EAC/Fortnite
+/// e tem o eac-setup instalado (CachyOS EAC Linux v2).
+fn eac_boot_available() -> bool {
+    eac_feature_enabled()
+        && Path::new("/usr/bin/eac-setup").is_file()
+        && resolve_eac_helper_path().is_some()
 }
 
 fn socket_path() -> PathBuf {
@@ -368,6 +436,19 @@ fn execute_action(action: SessionAction) {
                 .stderr(Stdio::null())
                 .spawn();
         }
+        SessionAction::BootEac => {
+            // `pkexec <helper> boot-eac` agenda o boot único no kernel EAC via eac-setup
+            // (mesmo caminho do botão da Soberano EAC Sandbox; a política Polkit pede a senha).
+            if let Some(helper) = resolve_eac_helper_path() {
+                let _ = Command::new("pkexec")
+                    .arg(&helper)
+                    .arg("boot-eac")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
+        }
     }
 }
 
@@ -547,10 +628,16 @@ fn build_ui(app: &Application) {
 
     // Session cards
     let (hib_ok, hib_msg) = check_hibernate_ready();
+    let eac_available = eac_boot_available();
     let armed: Rc<Cell<Option<SessionAction>>> = Rc::new(Cell::new(None));
-    let footer_lbl = Label::new(Some(
-        "Clique ou pressione L / S / H / R / P / E  •  Ações críticas exigem confirmação  •  Esc fecha",
-    ));
+    let keys_hint = if eac_available {
+        "L / S / H / R / P / E / K"
+    } else {
+        "L / S / H / R / P / E"
+    };
+    let footer_lbl = Label::new(Some(&format!(
+        "Clique ou pressione {keys_hint}  •  Ações críticas exigem confirmação  •  Esc fecha"
+    )));
     footer_lbl.add_css_class("session-footer");
     footer_lbl.set_halign(Align::Center);
 
@@ -562,7 +649,7 @@ fn build_ui(app: &Application) {
     });
     grid.set_column_spacing(if session_layout == "medallions" { 16 } else { 12 });
 
-    let defs = [
+    let mut defs: Vec<(SessionAction, &str, bool, usize, usize)> = vec![
         (SessionAction::Lock, "Tela 60 FPS + PAM", true, 0, 0),
         (SessionAction::Suspend, "RAM rápida (S3)", true, 1, 0),
         (SessionAction::Hibernate, hib_msg.as_str(), hib_ok, 2, 0),
@@ -570,6 +657,15 @@ fn build_ui(app: &Application) {
         (SessionAction::Poweroff, "Desligar sistema", true, 1, 1),
         (SessionAction::Logout, "Sair do Hyprland", true, 2, 1),
     ];
+    if eac_available {
+        defs.push((
+            SessionAction::BootEac,
+            "Reiniciar no kernel EAC (Fortnite)",
+            true,
+            0,
+            2,
+        ));
+    }
 
     let mut cards: Vec<(SessionAction, Button)> = Vec::new();
     for (idx, (act, subtitle, enabled, col, row)) in defs.into_iter().enumerate() {
@@ -673,7 +769,11 @@ fn build_ui(app: &Application) {
                 inner.append(&texts);
                 inner.append(&key);
                 btn.set_child(Some(&inner));
-                grid.attach(&btn, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+                if act == SessionAction::BootEac {
+                    grid.attach(&btn, 0, (idx / 2) as i32, 2, 1);
+                } else {
+                    grid.attach(&btn, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+                }
             }
             "pills" => {
                 btn.add_css_class("session-pill-card");
@@ -690,7 +790,11 @@ fn build_ui(app: &Application) {
                 inner.append(&name);
                 inner.append(&key);
                 btn.set_child(Some(&inner));
-                grid.attach(&btn, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+                if act == SessionAction::BootEac {
+                    grid.attach(&btn, 0, (idx / 2) as i32, 2, 1);
+                } else {
+                    grid.attach(&btn, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+                }
             }
             _ => {
                 let inner = GtkBox::new(Orientation::Vertical, 6);
@@ -711,7 +815,11 @@ fn build_ui(app: &Application) {
                 inner.append(&sub);
                 inner.append(&key);
                 btn.set_child(Some(&inner));
-                grid.attach(&btn, col, row, 1, 1);
+                if act == SessionAction::BootEac {
+                    grid.attach(&btn, 0, row as i32, 3, 1);
+                } else {
+                    grid.attach(&btn, col as i32, row as i32, 1, 1);
+                }
             }
         }
         cards.push((act, btn));
@@ -724,6 +832,9 @@ fn build_ui(app: &Application) {
         let footer_lbl = footer_lbl.clone();
         let app = app.clone();
         Rc::new(move |act: SessionAction| {
+            if act == SessionAction::BootEac && !eac_available {
+                return;
+            }
             if act == SessionAction::Hibernate && !hib_ok {
                 footer_lbl.set_text("Hibernação S4 indisponível nesta máquina.");
                 return;
@@ -783,6 +894,7 @@ fn build_ui(app: &Application) {
                 gdk::Key::r | gdk::Key::R => trig(SessionAction::Reboot),
                 gdk::Key::p | gdk::Key::P => trig(SessionAction::Poweroff),
                 gdk::Key::e | gdk::Key::E => trig(SessionAction::Logout),
+                gdk::Key::k | gdk::Key::K => trig(SessionAction::BootEac),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -809,5 +921,25 @@ mod tests {
         let cmd = logout_shell_cmd();
         assert!(cmd.contains("hl.dsp.exit()"));
         assert!(cmd.contains("loginctl terminate-session"));
+    }
+
+    #[test]
+    fn eac_feature_flag_parsing() {
+        assert!(eac_feature_enabled_in("SOBERANO_EAC_SANDBOX=enabled\n"));
+        assert!(eac_feature_enabled_in(
+            "# comentario\nSOBERANO_STEAM=enabled\nSOBERANO_EAC_SANDBOX=true\n"
+        ));
+        assert!(eac_feature_enabled_in("SOBERANO_EAC_SANDBOX = \"on\"\n"));
+        assert!(!eac_feature_enabled_in("SOBERANO_EAC_SANDBOX=disabled\n"));
+        assert!(!eac_feature_enabled_in("# SOBERANO_EAC_SANDBOX=enabled\n"));
+        assert!(!eac_feature_enabled_in("SOBERANO_STEAM=enabled\n"));
+        assert!(!eac_feature_enabled_in(""));
+    }
+
+    #[test]
+    fn eac_action_has_confirm_key_and_title() {
+        assert!(SessionAction::BootEac.needs_confirm());
+        assert_eq!(SessionAction::BootEac.key_hint(), "K");
+        assert_eq!(SessionAction::BootEac.title(), "Kernel EAC");
     }
 }

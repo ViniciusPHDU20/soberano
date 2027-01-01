@@ -296,6 +296,7 @@ fn build_ui(app: &Application) {
     btn_eac_status.add_css_class("eac-secondary");
     let btn_fix_nvidia = Button::with_label("Instalar driver NVIDIA 580xx (corrige Xid 109)");
     btn_fix_nvidia.add_css_class("eac-secondary");
+    btn_fix_nvidia.set_visible(initial_probe.gpu_vendor == GpuVendor::Nvidia);
     let btn_setup_eac = Button::with_label("Configurar Kernel EAC (terminal)");
     btn_setup_eac.add_css_class("eac-secondary");
     let btn_boot_eac = Button::with_label("Reiniciar no Kernel EAC (1 Boot)");
@@ -947,6 +948,8 @@ fn populate_from_probe(ui: &UiRefs) {
     }
 
     ui.btn_eac_status.set_sensitive(probe.has_eac_status);
+    ui.btn_fix_nvidia
+        .set_visible(probe.gpu_vendor == GpuVendor::Nvidia);
     ui.btn_fix_nvidia.set_sensitive(nvidia_driver_needs_fix(&probe));
     ui.btn_setup_eac.set_sensitive(probe.has_eac_setup);
     ui.btn_boot_eac.set_sensitive(probe.has_eac_setup);
