@@ -302,6 +302,25 @@ backup_tracked_edits() {
     prune_edit_backups
 }
 
+# Registra HEAD em ~/.local/state/soberano/last-good-rev sempre que o Hyprland
+# estiver saudável (sem configerrors) ou quando fora de sessão gráfica.
+record_last_good_rev() {
+    local head_rev
+    head_rev="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || true)"
+    [ -n "$head_rev" ] || return 0
+    if command -v hyprctl >/dev/null 2>&1 && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        local errors
+        errors="$(hyprctl configerrors 2>/dev/null || true)"
+        case "$errors" in
+            ""|"no errors"*) ;;
+            *) return 1 ;;
+        esac
+    fi
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    printf '%s\n' "$head_rev" > "$STATE_DIR/last-good-rev" 2>/dev/null || true
+    return 0
+}
+
 # Gate pós-reload: se o Hyprland recusar a config nova, avisa com o commit
 # anterior e o backup à mão em vez de deixar o desktop silenciosamente torto.
 check_hypr_config() {
@@ -313,8 +332,7 @@ check_hypr_config() {
     errors="$(hyprctl configerrors 2>/dev/null || true)"
     case "$errors" in
         ""|"no errors"*)
-            mkdir -p "$STATE_DIR" 2>/dev/null || true
-            git rev-parse HEAD > "$STATE_DIR/last-good-rev" 2>/dev/null || true
+            record_last_good_rev || true
             return 0
             ;;
     esac
@@ -565,6 +583,54 @@ check_sysup_helper_notice() {
     fi
 }
 
+# Avisa (1x por revisão) ou sincroniza silenciosamente (com sudo -n) a sessão Wayland
+# dedicada do Soberano Big Picture em /usr/share/wayland-sessions/ — independentemente
+# de o usuário usar o Soberano Greeter ou outro gerenciador (tuigreet/SDDM/GDM).
+check_bigpicture_session_notice() {
+    local sess_bin="$DOTFILES_DIR/scripts/soberano-bigpicture-session"
+    local sess_desktop="$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop"
+    [ -f "$sess_bin" ] && [ -f "$sess_desktop" ] || return 0
+
+    if [ -x /usr/local/bin/soberano-bigpicture-session ] \
+        && [ -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ] \
+        && cmp -s "$sess_bin" /usr/local/bin/soberano-bigpicture-session 2>/dev/null \
+        && cmp -s "$sess_desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null; then
+        rm -f "$STATE_DIR/bigpicture-session-notice-rev" 2>/dev/null || true
+        return 0
+    fi
+
+    if sudo -n true 2>/dev/null; then
+        if sudo install -Dm755 -o root -g root "$sess_bin" /usr/local/bin/soberano-bigpicture-session 2>/dev/null \
+            && sudo install -Dm644 -o root -g root "$sess_desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null; then
+            rm -f "$STATE_DIR/bigpicture-session-notice-rev" 2>/dev/null || true
+            return 0
+        fi
+    fi
+
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    local marker="$STATE_DIR/bigpicture-session-notice-rev"
+    local cur_rev
+    cur_rev="$(git -C "$DOTFILES_DIR" rev-parse --short HEAD 2>/dev/null || echo 'v2')"
+    if [ -f "$marker" ] && [ "$(cat "$marker" 2>/dev/null)" = "$cur_rev" ]; then
+        return 0
+    fi
+    printf '%s\n' "$cur_rev" > "$marker"
+
+    local cmd="soberano-setup-greeter --install-bigpicture-session"
+    if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ] \
+        && bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --check 2>/dev/null; then
+        cmd="soberano-setup-greeter"
+    fi
+
+    if [ "$IS_TTY" = true ]; then
+        printf ':: Dica Big Picture (Console Puro): sessão dedicada ausente ou desatualizada em /usr/share/wayland-sessions/. Para instalar/atualizar (1 senha): %s\n' "$cmd"
+    else
+        notify "Big Picture: sessão dedicada pendente" \
+            "A entrada Console Puro em /usr/share/wayland-sessions/ está ausente ou desatualizada. Rode 1x no terminal: ${cmd}" \
+            "normal"
+    fi
+}
+
 sync_symlinks_and_units() {
     mkdir -p "$CONFIG_DIR" "$CONFIG_DIR/systemd/user" "$HOME/.local/bin"
     chmod +x "$DOTFILES_DIR"/scripts/*.sh "$DOTFILES_DIR"/scripts/*-rs "$DOTFILES_DIR"/scripts/soberano-audiod "$DOTFILES_DIR"/scripts/soberano-polkitd "$DOTFILES_DIR"/scripts/*.so "$DOTFILES_DIR/tools/build.sh" 2>/dev/null || true
@@ -790,8 +856,18 @@ DESKTOP_EOF
                 || [ ! -f /etc/greetd/soberano-greeter-hyprland.lua ] \
                 || ! grep -q 'disable_watchdog_warning' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null \
                 || ! grep -q 'hl\.dsp\.exit' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null \
-                || { [ -f /usr/local/bin/soberano-bigpicture-session ] && [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] && ! cmp -s "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null; }; }; then
+                || { [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] && { [ ! -x /usr/local/bin/soberano-bigpicture-session ] || ! cmp -s "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null; }; } \
+                || { [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ] && { [ ! -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ] || ! cmp -s "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null; }; }; }; then
             bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --non-interactive >/dev/null 2>&1 || true
+        elif sudo -n true 2>/dev/null \
+            && [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] \
+            && [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ] \
+            && { [ ! -x /usr/local/bin/soberano-bigpicture-session ] \
+                || [ ! -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ] \
+                || ! cmp -s "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null \
+                || ! cmp -s "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null; }; then
+            sudo install -Dm755 -o root -g root "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session 2>/dev/null || true
+            sudo install -Dm644 -o root -g root "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop 2>/dev/null || true
         fi
     fi
 
@@ -1102,7 +1178,9 @@ if [ "$RESUME" = false ]; then
         offer_legacy_retirement
         check_power_helper_notice
         check_sysup_helper_notice
+        check_bigpicture_session_notice
         check_system_updates_notice
+        record_last_good_rev || true
         log_event "up-to-date (${SHORT_LOCAL})"
         notify "Soberano" "✓ Seu sistema já está na versão mais recente (${SHORT_LOCAL})." "low"
         exit 0
@@ -1602,7 +1680,9 @@ post_pull() {
     fi
     check_power_helper_notice
     check_sysup_helper_notice
+    check_bigpicture_session_notice
     check_system_updates_notice
+    record_last_good_rev || true
     # Backup durável já cumpriu seu papel (restauração + pop do stash concluídos).
     # Limpa o backup ANTES do marcador: se cair entre os dois, o --resume apenas
     # reexecuta um post_pull idempotente sem reaplicar snapshot antigo.

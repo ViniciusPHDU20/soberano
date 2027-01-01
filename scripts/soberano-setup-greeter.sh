@@ -31,27 +31,47 @@ REMOVE_OLD_DM=false
 
 for arg in "$@"; do
     case "$arg" in
-        --sync-only)           MODE="sync" ;;
-        --check)               MODE="check" ;;
-        --interactive-migrate) MODE="migrate" ;;
-        --non-interactive)     NON_INTERACTIVE=true ;;
-        --replace-dm)          REPLACE_DM=true ;;
-        --remove-old-dm)       REPLACE_DM=true; REMOVE_OLD_DM=true ;;
+        --sync-only)                  MODE="sync" ;;
+        --check)                      MODE="check" ;;
+        --install-bigpicture-session) MODE="bigpicture-session" ;;
+        --interactive-migrate)        MODE="migrate" ;;
+        --non-interactive)            NON_INTERACTIVE=true ;;
+        --replace-dm)                 REPLACE_DM=true ;;
+        --remove-old-dm)              REPLACE_DM=true; REMOVE_OLD_DM=true ;;
         -h|--help)
             cat <<'EOF'
 Uso: soberano-setup-greeter.sh [opções]
-  (padrão)               Instala/atualiza Soberano Greeter (pergunta antes se houver outro DM ativo)
-  --interactive-migrate  Detecta DM/bloqueio antigo (SDDM/GDM/LightDM/Ly/tuigreet/hyprlock) e pergunta se deseja manter, substituir ou substituir + remover
-  --replace-dm           Substitui DM concorrente habilitado (mantendo o pacote antigo como reserva)
-  --remove-old-dm        Substitui DM concorrente e remove o pacote antigo se não tiver dependentes
-  --non-interactive      Não faz prompts (nunca sobrescreve outro DM em modo headless)
-  --sync-only            Apenas sincroniza tema, paleta Matugen, wallpaper e config de bloqueio no cache
-  --check                Sai com código 0 se /etc/greetd/config.toml já usa soberano-greeter-run
+  (padrão)                      Instala/atualiza Soberano Greeter (pergunta antes se houver outro DM ativo)
+  --interactive-migrate         Detecta DM/bloqueio antigo (SDDM/GDM/LightDM/Ly/tuigreet/hyprlock) e pergunta se deseja manter, substituir ou substituir + remover
+  --replace-dm                  Substitui DM concorrente habilitado (mantendo o pacote antigo como reserva)
+  --remove-old-dm               Substitui DM concorrente e remove o pacote antigo se não tiver dependentes
+  --non-interactive             Não faz prompts (nunca sobrescreve outro DM em modo headless)
+  --install-bigpicture-session  Instala/atualiza apenas a sessão dedicada Soberano Big Picture em /usr/share/wayland-sessions/ sem alterar o greeter atual
+  --sync-only                   Apenas sincroniza tema, paleta Matugen, wallpaper e config de bloqueio no cache
+  --check                       Sai com código 0 se /etc/greetd/config.toml já usa soberano-greeter-run
 EOF
             exit 0
             ;;
     esac
 done
+
+install_bigpicture_session_files() {
+    local sess_bin="$DOTFILES_DIR/scripts/soberano-bigpicture-session"
+    local sess_desktop="$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop"
+    if [ ! -f "$sess_bin" ] || [ ! -f "$sess_desktop" ]; then
+        echo "Erro: arquivos da sessão dedicada Big Picture ausentes em $DOTFILES_DIR." >&2
+        return 1
+    fi
+    sudo install -Dm755 -o root -g root "$sess_bin" /usr/local/bin/soberano-bigpicture-session
+    sudo install -Dm644 -o root -g root "$sess_desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop
+}
+
+if [ "$MODE" = "bigpicture-session" ]; then
+    install_bigpicture_session_files
+    echo "✓ Sessão dedicada Soberano Big Picture instalada/atualizada em /usr/share/wayland-sessions/soberano-bigpicture.desktop"
+    echo "  (Seu gerenciador de login atual foi mantido sem alterações.)"
+    exit 0
+fi
 
 greeter_is_active() {
     [ -x /usr/local/bin/soberano-greeter ] \
@@ -359,8 +379,7 @@ sudo install -m 0755 -o root -g root "$LOCK_BIN" /usr/local/bin/soberano-greeter
 # Instala/sincroniza a sessão dedicada 0% desktop (Soberano Big Picture) em /usr/share/wayland-sessions/
 if [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] \
     && [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ]; then
-    sudo install -Dm755 -o root -g root "$DOTFILES_DIR/scripts/soberano-bigpicture-session" /usr/local/bin/soberano-bigpicture-session
-    sudo install -Dm644 -o root -g root "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" /usr/share/wayland-sessions/soberano-bigpicture.desktop
+    install_bigpicture_session_files
 fi
 
 # Sanity-check installed system binary before changing any DM unit

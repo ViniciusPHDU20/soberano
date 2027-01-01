@@ -430,7 +430,7 @@ fn build_window(app: &Application, opts: &LaunchOptions) {
     btn_view_grid.add_css_class("sf-tool-btn");
 
     let btn_view_compact = ToggleButton::builder()
-        .icon_name("view-list-compact-symbolic")
+        .icon_name("format-justify-fill-symbolic")
         .tooltip_text("Modo Compacto (Ctrl+3)")
         .active(cfg.view_mode == ViewMode::Compact)
         .build();
@@ -2713,7 +2713,7 @@ fn rebuild_sidebar(ctx: &Rc<AppCtx>) {
             top.append(&eject);
         } else if !m.is_mounted {
             let mnt_b = Button::builder()
-                .icon_name("media-mount-symbolic")
+                .icon_name("drive-harddisk-symbolic")
                 .tooltip_text("Montar volume")
                 .build();
             mnt_b.add_css_class("sf-place-btn");
@@ -2839,7 +2839,7 @@ fn show_disk_context_menu(ctx: &Rc<AppCtx>, entry: &MountEntry, anchor: &Widget,
     } else {
         let c = Rc::clone(ctx);
         let e1 = entry.clone();
-        add("media-mount-symbolic", "Montar e abrir", false, &pop, Box::new(move || {
+        add("drive-harddisk-symbolic", "Montar e abrir", false, &pop, Box::new(move || {
             mount_and_open_disk(&c, e1.clone());
         }));
     }

@@ -785,6 +785,63 @@ impl Drop for StagingDirGuard {
     }
 }
 
+/// Returns the user-facing stop message distinguishing an explicit pause (staging kept)
+/// from a cancellation (staging removed).
+pub fn cancel_reason(keep_staging_on_pause: &AtomicBool) -> &'static str {
+    if keep_staging_on_pause.load(Ordering::Relaxed) {
+        "Download pausado pelo usuário"
+    } else {
+        "Download cancelado pelo usuário"
+    }
+}
+
+/// Safely removes `<library_root>/steamapps/downloading/<app_id>` with strict canonical
+/// confinement (must be a non-symlink direct child of `steamapps/downloading/`).
+pub fn discard_paused_staging(library_root: &Path, app_id: u32) -> Result<u64, String> {
+    if app_id == 0 {
+        return Err("AppID inválido.".to_string());
+    }
+    let dl_root = library_root.join("steamapps").join("downloading");
+    if !dl_root.is_dir() {
+        return Ok(0);
+    }
+    let dl_canon = fs::canonicalize(&dl_root)
+        .map_err(|e| format!("Pasta downloading inacessível: {e}"))?;
+    let target = dl_canon.join(app_id.to_string());
+    let Ok(meta) = fs::symlink_metadata(&target) else {
+        return Ok(0);
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Recusando remover staging inválido ou symlink.".to_string());
+    }
+    let target_canon = fs::canonicalize(&target)
+        .map_err(|e| format!("Falha ao resolver staging: {e}"))?;
+    if target_canon.parent() != Some(dl_canon.as_path()) {
+        return Err("Caminho de staging escapou de steamapps/downloading.".to_string());
+    }
+    let mut bytes = 0u64;
+    let mut stack = vec![target_canon.clone()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else { continue };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if let Ok(m) = fs::symlink_metadata(&p) {
+                if m.file_type().is_symlink() {
+                    continue;
+                }
+                if m.is_dir() {
+                    stack.push(p);
+                } else if m.is_file() {
+                    bytes = bytes.saturating_add(m.len());
+                }
+            }
+        }
+    }
+    fs::remove_dir_all(&target_canon)
+        .map_err(|e| format!("Falha ao descartar staging pausado: {e}"))?;
+    Ok(bytes)
+}
+
 /// Atomically publishes a verified `staging_root` to `final_install_root`.
 /// If `final_install_root` already exists (repair/update), moves it to `backup_root`
 /// first and restores it automatically if publishing fails.
@@ -934,6 +991,7 @@ pub struct DepotDownloadSpec {
 /// using a 16-worker concurrent async HTTP pool, multi-threaded AES-256/Zstd/LZMA/SHA-1
 /// decoding, lock-free `pwrite64` (`FileExt::write_all_at`) offset writes, and SHA-1 resume,
 /// then writes a valid official `appmanifest_<appid>.acf` + `depotcache/*.manifest`.
+#[allow(dead_code)]
 pub async fn download_and_install_depots<F>(
     http: &reqwest::Client,
     cdn_hosts: &[String],
@@ -1030,7 +1088,7 @@ where
 
     for (idx, spec) in specs.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            return Err("Download cancelado pelo usuário".to_string());
+            return Err(cancel_reason(&keep_staging_on_pause).to_string());
         }
         progress_cb(DownloadProgress {
             app_id,
@@ -1122,11 +1180,26 @@ where
     let mut seq_counter = 0usize;
 
     // Phase A: Prepare directories, symlinks, pre-sized files & SHA-1 resume check
+    let mut phase_a_emit = Instant::now() - std::time::Duration::from_secs(1);
     for (manifest, key) in &parsed_manifests {
         let key_arc = Arc::new(key.clone());
         for entry in &manifest.files {
             if cancel.load(Ordering::Relaxed) {
-                return Err("Download cancelado pelo usuário".to_string());
+                return Err(cancel_reason(&keep_staging_on_pause).to_string());
+            }
+            if resuming_existing && phase_a_emit.elapsed() >= std::time::Duration::from_millis(200) {
+                phase_a_emit = Instant::now();
+                progress_cb(DownloadProgress {
+                    app_id,
+                    game_name: game_name.to_string(),
+                    depot_id: manifest.depot_id,
+                    bytes_done: skipped_bytes,
+                    bytes_total: total_bytes.max(skipped_bytes),
+                    speed_bps: 0.0,
+                    status: format!("Verificando staging via SHA-1: {}", entry.name),
+                    finished: false,
+                    error: None,
+                });
             }
             if entry.directory {
                 let _ = ensure_confined_staging_dir(&staging_canon, &entry.name, true)?;
@@ -1170,11 +1243,28 @@ where
                 for chunk in &entry.chunks {
                     // Fast SHA-1 resume: skip chunk if already intact on disk
                     if existed_same_size && chunk.size > 0 && chunk.size <= MAX_CHUNK_SIZE as u32 {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err(cancel_reason(&keep_staging_on_pause).to_string());
+                        }
                         let mut existing = vec![0u8; chunk.size as usize];
                         if file.read_exact_at(&mut existing, chunk.offset).is_ok()
                             && Sha1::digest(&existing).as_slice() == chunk.sha.as_slice()
                         {
                             skipped_bytes = skipped_bytes.saturating_add(chunk.size as u64);
+                            if phase_a_emit.elapsed() >= std::time::Duration::from_millis(200) {
+                                phase_a_emit = Instant::now();
+                                progress_cb(DownloadProgress {
+                                    app_id,
+                                    game_name: game_name.to_string(),
+                                    depot_id: manifest.depot_id,
+                                    bytes_done: skipped_bytes,
+                                    bytes_total: total_bytes.max(skipped_bytes),
+                                    speed_bps: 0.0,
+                                    status: format!("Verificando staging via SHA-1: {}", entry.name),
+                                    finished: false,
+                                    error: None,
+                                });
+                            }
                             continue;
                         }
                     }
@@ -1231,7 +1321,7 @@ where
 
     for job in jobs {
         if cancel.load(Ordering::Relaxed) {
-            first_err = Some("Download cancelado pelo usuário".to_string());
+            first_err = Some(cancel_reason(&keep_staging_on_pause).to_string());
             break;
         }
         // Drain any completed tasks while acquiring worker slot to surface errors early
@@ -1266,6 +1356,7 @@ where
         let hosts_c = Arc::clone(&hosts_arc);
         let fd_pool_c = Arc::clone(&fd_pool);
         let cancel_c = Arc::clone(&cancel);
+        let pause_c = Arc::clone(&keep_staging_on_pause);
         let done_c = Arc::clone(&done_bytes);
         let dl_c = Arc::clone(&downloaded_bytes);
         let emit_c = Arc::clone(&last_emit);
@@ -1275,7 +1366,7 @@ where
         join_set.spawn(async move {
             let _permit = permit;
             if cancel_c.load(Ordering::Relaxed) {
-                return Err("Download cancelado pelo usuário".to_string());
+                return Err(cancel_reason(&pause_c).to_string());
             }
             let sha_hex = hex_encode(&job.sha);
             let mut last_err = String::new();
@@ -1283,7 +1374,7 @@ where
 
             for attempt in 0..4 {
                 if cancel_c.load(Ordering::Relaxed) {
-                    return Err("Download cancelado pelo usuário".to_string());
+                    return Err(cancel_reason(&pause_c).to_string());
                 }
                 let host = &hosts_c[(job.seq + attempt) % hosts_c.len()];
                 let url = format!("https://{host}/depot/{}/chunk/{sha_hex}", job.depot_id);
@@ -1299,7 +1390,7 @@ where
                             MAX_HTTP_CHUNK_BYTES,
                             &cancel_c,
                             &format!("chunk {sha_hex}"),
-                            "Download cancelado pelo usuário",
+                            cancel_reason(&pause_c),
                         )
                         .await
                         {
@@ -1337,8 +1428,16 @@ where
             let plain_len = plain.len() as u64;
             let path_w = Arc::clone(&job.target_path);
             let pool_w = Arc::clone(&fd_pool_c);
+            let cancel_w = Arc::clone(&cancel_c);
+            let pause_w = Arc::clone(&pause_c);
             let off = job.offset;
             tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                if cancel_w.load(Ordering::Relaxed) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        cancel_reason(&pause_w),
+                    ));
+                }
                 let file_arc = {
                     let mut guard = pool_w.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(existing) = guard.get(path_w.as_ref()) {
@@ -1357,6 +1456,12 @@ where
                         opened
                     }
                 };
+                if cancel_w.load(Ordering::Relaxed) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        cancel_reason(&pause_w),
+                    ));
+                }
                 file_arc.write_all_at(&plain, off)
             })
             .await
@@ -1432,7 +1537,7 @@ where
     }
 
     if cancel.load(Ordering::Relaxed) {
-        return Err("Download cancelado pelo usuário".to_string());
+        return Err(cancel_reason(&keep_staging_on_pause).to_string());
     }
 
     // Verify staged files (size + full-file SHA-1) BEFORE publishing to steamapps/common
@@ -1469,7 +1574,7 @@ where
         .map_err(|e| format!("Falha na tarefa de verificação: {e}"))??;
 
     if cancel.load(Ordering::Relaxed) {
-        return Err("Download cancelado pelo usuário".to_string());
+        return Err(cancel_reason(&keep_staging_on_pause).to_string());
     }
 
     // Atomically publish staged directory to steamapps/common/<safe_dir_name>
@@ -1713,6 +1818,42 @@ mod tests {
         assert!(final_dir.join("bin/app").is_file());
         assert!(backup_dir.join("old.txt").is_file());
         assert!(!stage_ok.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cancel_reason_and_discard_paused_staging_behave_safely() {
+        assert_eq!(
+            cancel_reason(&AtomicBool::new(false)),
+            "Download cancelado pelo usuário"
+        );
+        assert_eq!(
+            cancel_reason(&AtomicBool::new(true)),
+            "Download pausado pelo usuário"
+        );
+
+        let base = std::env::temp_dir().join(format!(
+            "soberano_steam_discard_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let dl = base.join("steamapps/downloading");
+        let st = dl.join("555");
+        fs::create_dir_all(st.join("sub")).unwrap();
+        fs::write(st.join("sub/data.bin"), vec![1u8; 4096]).unwrap();
+
+        assert_eq!(discard_paused_staging(&base, 999).unwrap(), 0);
+        assert_eq!(discard_paused_staging(&base, 555).unwrap(), 4096);
+        assert!(!st.exists());
+
+        // Symlink inside downloading/<appid> MUST be refused
+        let outside = base.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), b"important").unwrap();
+        std::os::unix::fs::symlink(&outside, dl.join("777")).unwrap();
+        assert!(discard_paused_staging(&base, 777).is_err());
+        assert!(outside.join("keep.txt").is_file());
 
         let _ = fs::remove_dir_all(&base);
     }

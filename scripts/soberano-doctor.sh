@@ -796,33 +796,51 @@ else
 fi
 
 # 5c. Soberano Greeter (login 60 FPS WGSL — opt-in when another DM is already active)
+GREETER_ACTIVE=false
+GREETER_ACTION_ADDED=false
 if [ -x "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" ]; then
     if bash "$DOTFILES_DIR/scripts/soberano-setup-greeter.sh" --check 2>/dev/null; then
+        GREETER_ACTIVE=true
         if [ -x /usr/local/bin/soberano-greeter ] && [ -x "$DOTFILES_DIR/scripts/soberano-lock-rs" ] \
             && ! cmp -s /usr/local/bin/soberano-greeter "$DOTFILES_DIR/scripts/soberano-lock-rs" 2>/dev/null; then
             rec_warn "Soberano Greeter" "Ativo em greetd, porém /usr/local/bin/soberano-greeter está defasado em relação a scripts/soberano-lock-rs"
             ROOT_ACTIONS+=("soberano-setup-greeter")
+            GREETER_ACTION_ADDED=true
         elif [ ! -f /etc/greetd/soberano-greeter-hyprland.lua ] \
             || ! grep -q 'disable_watchdog_warning' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null \
             || ! grep -q 'hl\.dsp\.exit' /etc/greetd/soberano-greeter-hyprland.lua 2>/dev/null; then
             rec_warn "Soberano Greeter" "Config do compositor em /etc/greetd precisa migrar para soberano-greeter-hyprland.lua (Hyprland Lua + saída limpa)"
             ROOT_ACTIONS+=("soberano-setup-greeter")
+            GREETER_ACTION_ADDED=true
         elif [ ! -d /var/cache/soberano-greeter ]; then
             rec_warn "Soberano Greeter" "Ativo em greetd, mas cache /var/cache/soberano-greeter ausente"
             ROOT_ACTIONS+=("soberano-setup-greeter")
-        elif [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ] \
-            && [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ] \
-            && { [ ! -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ] \
-                 || [ ! -x /usr/local/bin/soberano-bigpicture-session ] \
-                 || ! cmp -s /usr/local/bin/soberano-bigpicture-session "$DOTFILES_DIR/scripts/soberano-bigpicture-session" 2>/dev/null \
-                 || ! cmp -s /usr/share/wayland-sessions/soberano-bigpicture.desktop "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" 2>/dev/null; }; then
-            rec_warn "Soberano Greeter" "Sessão dedicada 0% desktop (Soberano Big Picture / F2) ausente ou desatualizada em /usr/share/wayland-sessions"
-            ROOT_ACTIONS+=("soberano-setup-greeter")
+            GREETER_ACTION_ADDED=true
         else
-            rec_ok "Soberano Greeter" "Ativo em greetd e sincronizado (WGSL 60 FPS + seletor F2 + sessão Console Puro)"
+            rec_ok "Soberano Greeter" "Ativo em greetd e sincronizado (WGSL 60 FPS + seletor F2)"
         fi
     else
         rec_ok "Soberano Greeter" "Outro gerenciador de login mantido (opt-in via soberano-setup-greeter)"
+    fi
+fi
+
+# 5c-bis. Sessão Wayland dedicada Soberano Big Picture (0% desktop — independente do greeter ativo)
+if [ -f "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" ] \
+    && [ -f "$DOTFILES_DIR/scripts/soberano-bigpicture-session" ]; then
+    if [ -f /usr/share/wayland-sessions/soberano-bigpicture.desktop ] \
+        && [ -x /usr/local/bin/soberano-bigpicture-session ] \
+        && cmp -s /usr/local/bin/soberano-bigpicture-session "$DOTFILES_DIR/scripts/soberano-bigpicture-session" 2>/dev/null \
+        && cmp -s /usr/share/wayland-sessions/soberano-bigpicture.desktop "$DOTFILES_DIR/config/wayland-sessions/soberano-bigpicture.desktop" 2>/dev/null; then
+        rec_ok "Sessão Big Picture" "Instalada e sincronizada em /usr/share/wayland-sessions/soberano-bigpicture.desktop"
+    else
+        rec_warn "Sessão Big Picture" "Sessão dedicada 0% desktop (Console Puro) ausente ou desatualizada em /usr/share/wayland-sessions"
+        if [ "$GREETER_ACTIVE" = true ]; then
+            if [ "$GREETER_ACTION_ADDED" = false ]; then
+                ROOT_ACTIONS+=("soberano-setup-greeter")
+            fi
+        else
+            ROOT_ACTIONS+=("soberano-setup-greeter --install-bigpicture-session")
+        fi
     fi
 fi
 
@@ -1023,7 +1041,13 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
         fi
     fi
 
-    # awww-daemon + zombie check
+    # awww-daemon + zombie check (live wallpaper intentionally stops awww-daemon to prevent overlap)
+    LIVE_WP_ACTIVE=false
+    if systemctl --user is-active --quiet soberano-livewallpaper.service 2>/dev/null \
+        || pgrep -f '(^|/)linux-wallpaperengine([[:space:]]|$)' >/dev/null 2>&1 \
+        || pgrep -f '(^|/)mpvpaper([[:space:]]|$)' >/dev/null 2>&1; then
+        LIVE_WP_ACTIVE=true
+    fi
     AWWW_Z="$(ps -eo stat=,comm= 2>/dev/null | grep -cE '^Z.*awww' || true)"
     if systemctl --user is-active --quiet awww-daemon.service 2>/dev/null && [ "${AWWW_Z:-0}" -eq 0 ]; then
         rec_ok "awww-daemon.service" "Ativo (0 processos zumbis)"
@@ -1031,19 +1055,26 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
         rec_warn "awww-daemon.service" "${AWWW_Z} processo(s) <defunct> detectado(s) — reinicie awww-daemon/soberano-bar"
         if [ "$DO_FIX" = true ]; then
             systemctl --user reset-failed awww-daemon.service soberano-bar.service >/dev/null 2>&1 || true
-            systemctl --user restart awww-daemon.service >/dev/null 2>&1 || true
-            if [ -f "$CONFIG_DIR/systemd/user/soberano-bar.service" ]; then
-                systemctl --user reset-failed soberano-bar.service >/dev/null 2>&1 || true
-                systemctl --user restart soberano-bar.service >/dev/null 2>&1 || true
-            elif systemctl --user is-active --quiet wayle.service 2>/dev/null; then
-                systemctl --user restart wayle.service >/dev/null 2>&1 || true
-            fi
-            if systemctl --user is-active --quiet awww-daemon.service 2>/dev/null; then
-                rec_fix "awww-daemon.service" "awww-daemon e shell da barra reiniciados em ordem síncrona"
+            if [ "$LIVE_WP_ACTIVE" = true ]; then
+                systemctl --user stop awww-daemon.service >/dev/null 2>&1 || true
+                rec_fix "awww-daemon.service" "awww-daemon encerrado com segurança (live wallpaper ativo)"
             else
-                rec_warn "awww-daemon.service" "Restart executou, mas awww-daemon.service não ficou ativo"
+                systemctl --user restart awww-daemon.service >/dev/null 2>&1 || true
+                if [ -f "$CONFIG_DIR/systemd/user/soberano-bar.service" ]; then
+                    systemctl --user reset-failed soberano-bar.service >/dev/null 2>&1 || true
+                    systemctl --user restart soberano-bar.service >/dev/null 2>&1 || true
+                elif systemctl --user is-active --quiet wayle.service 2>/dev/null; then
+                    systemctl --user restart wayle.service >/dev/null 2>&1 || true
+                fi
+                if systemctl --user is-active --quiet awww-daemon.service 2>/dev/null; then
+                    rec_fix "awww-daemon.service" "awww-daemon e shell da barra reiniciados em ordem síncrona"
+                else
+                    rec_warn "awww-daemon.service" "Restart executou, mas awww-daemon.service não ficou ativo"
+                fi
             fi
         fi
+    elif [ "$LIVE_WP_ACTIVE" = true ]; then
+        rec_ok "awww-daemon.service" "Parado corretamente (live wallpaper ativo — sem conflito)"
     elif [ ! -f "$RUNTIME_DIR/hypr_gamemode.state" ] && [ ! -f /tmp/soberano_gamemode.state ]; then
         rec_warn "awww-daemon.service" "Inativo durante sessão Hyprland"
         if [ "$DO_FIX" = true ] && [ -f "$CONFIG_DIR/systemd/user/awww-daemon.service" ]; then

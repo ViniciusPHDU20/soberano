@@ -52,7 +52,8 @@ enum UiMsg {
     AppNewsLoaded(u32, Vec<AppNewsItem>),
     AchievementsLoaded(u32, Vec<GlobalAchievement>),
     ArtReady(u32, ArtKind, PathBuf),
-    DownloadProgress(DownloadProgress),
+    DownloadProgress(u64, DownloadProgress),
+    StagingDiscarded(u32, String, PathBuf, Result<u64, String>),
     ChatHistoryLoaded(u64, Vec<ChatLine>),
     CloudFilesLoaded(u32, Result<Vec<CloudFileEntry>, String>),
     VerifyFinished(u32, Result<depot::VerifyReport, String>),
@@ -71,6 +72,102 @@ fn format_mode_badge(mode: LaunchModePref) -> &'static str {
         LaunchModePref::NativeLinux => "Nativo Linux · 0% CEF",
         LaunchModePref::SteamSilentBridge => "Ponte Steam (Auto-Close)",
     }
+}
+
+struct ActiveDownloadState {
+    gen: u64,
+    app_id: u32,
+    game_name: String,
+    drive: PathBuf,
+    bytes_done: u64,
+    bytes_total: u64,
+    cancel: Arc<AtomicBool>,
+    keep_staging_on_pause: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+struct PausedDownloadState {
+    app_id: u32,
+    game_name: String,
+    drive: PathBuf,
+    bytes_done: u64,
+    bytes_total: u64,
+    prev_cancel: Arc<AtomicBool>,
+    prev_keep_staging: Arc<AtomicBool>,
+    prev_done: Arc<AtomicBool>,
+}
+
+struct DoneFlagGuard(Arc<AtomicBool>);
+impl Drop for DoneFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn format_drive_notice_text(
+    is_active: bool,
+    actual_drive: &Path,
+    selected_drive: Option<&Path>,
+) -> (bool, String) {
+    let actual_s = actual_drive.display();
+    match selected_drive {
+        Some(sel) if sel != actual_drive => {
+            let sel_s = sel.display();
+            if is_active {
+                (
+                    true,
+                    format!(
+                        "⚠ NÃO está gravando em {sel_s}! O download ativo continua sendo gravado em {actual_s}. Pause e clique em '▶ Retomar' (ou cancele) para trocar de disco."
+                    ),
+                )
+            } else {
+                (
+                    true,
+                    format!(
+                        "⚠ O staging pausado ainda está em {actual_s} (NÃO em {sel_s}). Ao clicar em '▶ Retomar', o staging em {actual_s} será removido e o download recomeçará em {sel_s}."
+                    ),
+                )
+            }
+        }
+        _ => {
+            if is_active {
+                (false, format!("󰋊  Gravando arquivos agora em: {actual_s}"))
+            } else {
+                (
+                    false,
+                    format!(
+                        "⏸  Staging pausado em {actual_s}. Clique em '▶ Retomar' para continuar via SHA-1 sem perder progresso."
+                    ),
+                )
+            }
+        }
+    }
+}
+
+fn default_drive_index(drives: &[library::SteamLibraryDrive]) -> u32 {
+    drives
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, d)| d.free_bytes)
+        .map(|(i, _)| i as u32)
+        .unwrap_or(0)
+}
+
+fn build_drive_labels(drives: &[library::SteamLibraryDrive]) -> Vec<String> {
+    if drives.is_empty() {
+        return vec!["~/.local/share/Steam".to_string()];
+    }
+    drives
+        .iter()
+        .map(|l| {
+            format!(
+                "{} ({} livres)",
+                l.root.display(),
+                library::format_bytes(l.free_bytes)
+            )
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -228,7 +325,11 @@ fn build_ui(
         Rc::new(RefCell::new(cm::load_saved_session()));
     let cm_client_state: Rc<RefCell<Option<Arc<CmClient>>>> = Rc::new(RefCell::new(None));
     let running_game: Rc<RefCell<Option<RunningGame>>> = Rc::new(RefCell::new(None));
-    let download_cancel: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::new(RefCell::new(None));
+    let download_gen_seq: Rc<RefCell<u64>> = Rc::new(RefCell::new(0));
+    let active_download: Rc<RefCell<Option<ActiveDownloadState>>> = Rc::new(RefCell::new(None));
+    let paused_download: Rc<RefCell<Option<PausedDownloadState>>> = Rc::new(RefCell::new(None));
+    let last_discarded_dl: Rc<RefCell<Option<(u32, String)>>> = Rc::new(RefCell::new(None));
+    let discard_in_flight: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let pending_auth_state: Rc<RefCell<Option<PendingAuth>>> = Rc::new(RefCell::new(None));
     let qr_url_state: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let friends_state: Rc<RefCell<Vec<FriendEntry>>> = Rc::new(RefCell::new(Vec::new()));
@@ -758,35 +859,36 @@ fn build_ui(
     dl_speed_lbl.add_css_class("steam-badge");
     let dl_drive_lbl = Label::new(Some("Disco de destino:"));
     dl_drive_lbl.add_css_class("steam-muted");
-    let drive_labels: Vec<String> = env_state
-        .borrow()
-        .libraries
-        .iter()
-        .map(|l| {
-            format!(
-                "{} ({} livres)",
-                l.root.display(),
-                library::format_bytes(l.free_bytes)
-            )
-        })
-        .collect();
-    let drive_refs: Vec<&str> = if drive_labels.is_empty() {
-        vec!["~/.local/share/Steam"]
-    } else {
-        drive_labels.iter().map(String::as_str).collect()
-    };
+    let drive_labels = build_drive_labels(&env_state.borrow().libraries);
+    let drive_refs: Vec<&str> = drive_labels.iter().map(String::as_str).collect();
     let dd_dl_drive = DropDown::new(Some(StringList::new(&drive_refs)), gtk4::Expression::NONE);
+    let initial_drive_idx = default_drive_index(&env_state.borrow().libraries);
+    dd_dl_drive.set_selected(initial_drive_idx);
+    let btn_dl_pause = Button::with_label("⏸ Pausar");
+    btn_dl_pause.add_css_class("steam-secondary-btn");
+    btn_dl_pause.set_visible(false);
+    let btn_dl_retry = Button::with_label("⬇ Baixar no disco selecionado");
+    btn_dl_retry.add_css_class("steam-primary-btn");
+    btn_dl_retry.set_visible(false);
     let btn_dl_cancel = Button::with_label("Cancelar Download");
     btn_dl_cancel.add_css_class("steam-danger-btn");
     btn_dl_cancel.set_sensitive(false);
+    let dl_drive_notice = Label::new(Some(""));
+    dl_drive_notice.add_css_class("steam-drive-pill");
+    dl_drive_notice.set_halign(Align::Start);
+    dl_drive_notice.set_wrap(true);
+    dl_drive_notice.set_visible(false);
     dl_controls.append(&dl_speed_lbl);
     dl_controls.append(&dl_drive_lbl);
     dl_controls.append(&dd_dl_drive);
+    dl_controls.append(&btn_dl_pause);
+    dl_controls.append(&btn_dl_retry);
     dl_controls.append(&btn_dl_cancel);
     dl_card.append(&dl_hdr);
     dl_card.append(&dl_status);
     dl_card.append(&dl_progress);
     dl_card.append(&dl_controls);
+    dl_card.append(&dl_drive_notice);
     dl_page.append(&dl_card);
 
     let drives_hdr = Label::new(Some("󰋊  BIBLIOTECAS STEAM MULTI-DISCO DETECTADAS"));
@@ -1126,10 +1228,80 @@ fn build_ui(
         })
     };
 
+    let update_drive_notice: Rc<dyn Fn()> = {
+        let act_r = Rc::clone(&active_download);
+        let pau_r = Rc::clone(&paused_download);
+        let env_r = Rc::clone(&env_state);
+        let dd_r = dd_dl_drive.clone();
+        let notice = dl_drive_notice.clone();
+        Rc::new(move || {
+            let sel_idx = dd_r.selected() as usize;
+            let sel_path = env_r.borrow().libraries.get(sel_idx).map(|d| d.root.clone());
+            let info = if let Some(act) = act_r.borrow().as_ref() {
+                Some(format_drive_notice_text(true, &act.drive, sel_path.as_deref()))
+            } else if let Some(pau) = pau_r.borrow().as_ref() {
+                Some(format_drive_notice_text(false, &pau.drive, sel_path.as_deref()))
+            } else {
+                None
+            };
+            match info {
+                Some((is_warn, text)) => {
+                    notice.set_text(&text);
+                    notice.remove_css_class("steam-warn-banner");
+                    notice.remove_css_class("steam-drive-pill");
+                    notice.add_css_class(if is_warn {
+                        "steam-warn-banner"
+                    } else {
+                        "steam-drive-pill"
+                    });
+                    notice.set_visible(true);
+                }
+                None => {
+                    notice.set_visible(false);
+                }
+            }
+        })
+    };
+
     let render_drives: Rc<dyn Fn()> = {
         let dbox = drives_box.clone();
         let env_r = Rc::clone(&env_state);
+        let dd_drv = dd_dl_drive.clone();
+        let upd_notice = Rc::clone(&update_drive_notice);
+        let upd_notice_cb = Rc::clone(&update_drive_notice);
+        let last_selected_root: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(
+            env_state
+                .borrow()
+                .libraries
+                .get(initial_drive_idx as usize)
+                .map(|d| d.root.clone()),
+        ));
+        let dd_track = dd_dl_drive.clone();
+        let env_track = Rc::clone(&env_state);
+        let last_track = Rc::clone(&last_selected_root);
+        dd_track.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some(d) = env_track.borrow().libraries.get(idx) {
+                *last_track.borrow_mut() = Some(d.root.clone());
+            }
+            upd_notice_cb();
+        });
         Rc::new(move || {
+            let env = env_r.borrow();
+            let prev_root = last_selected_root.borrow().clone();
+            let labels = build_drive_labels(&env.libraries);
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            dd_drv.set_model(Some(&StringList::new(&refs)));
+            let target_idx = prev_root
+                .as_ref()
+                .and_then(|pr| env.libraries.iter().position(|d| &d.root == pr))
+                .map(|i| i as u32)
+                .unwrap_or_else(|| default_drive_index(&env.libraries));
+            if !env.libraries.is_empty() {
+                dd_drv.set_selected(target_idx);
+            }
+            drop(env);
+            upd_notice();
             while let Some(c) = dbox.first_child() {
                 dbox.remove(&c);
             }
@@ -1376,6 +1548,8 @@ fn build_ui(
         let cfg_r = Rc::clone(&cfg_state);
         let sel_r = Rc::clone(&selected_app_state);
         let run_r = Rc::clone(&running_game);
+        let act_dl_r = Rc::clone(&active_download);
+        let pau_dl_r = Rc::clone(&paused_download);
         let pdb_r = Rc::clone(&protondb_cache);
         let lp_r = Rc::clone(&live_players_cache);
         let nw_r = Rc::clone(&news_cache);
@@ -1536,10 +1710,30 @@ fn build_ui(
                 .as_ref()
                 .map(|rg| rg.app_id == app_id)
                 .unwrap_or(false);
+            let is_downloading = act_dl_r
+                .borrow()
+                .as_ref()
+                .map(|d| d.app_id == app_id)
+                .unwrap_or(false);
+            let is_paused = pau_dl_r
+                .borrow()
+                .as_ref()
+                .map(|p| p.app_id == app_id)
+                .unwrap_or(false);
             if is_running {
                 btn_play.set_label("▶  Em Execução");
                 btn_play.set_sensitive(false);
                 btn_stop.set_visible(true);
+                btn_install_steam.set_visible(false);
+            } else if is_downloading {
+                btn_play.set_label("⬇  Baixando...");
+                btn_play.set_sensitive(false);
+                btn_stop.set_visible(false);
+                btn_install_steam.set_visible(false);
+            } else if is_paused {
+                btn_play.set_label("▶  Retomar Download");
+                btn_play.set_sensitive(true);
+                btn_stop.set_visible(false);
                 btn_install_steam.set_visible(false);
             } else if game.installed {
                 btn_play.set_label("▶  Jogar");
@@ -2446,6 +2640,273 @@ fn build_ui(
         });
     }
 
+    // Shared CDN download / resume launcher (supports switching destination disk cleanly when paused)
+    let start_cdn_download: Rc<dyn Fn(u32, String, Option<PathBuf>)> = {
+        let env_r = Rc::clone(&env_state);
+        let cm_r = Rc::clone(&cm_client_state);
+        let gen_r = Rc::clone(&download_gen_seq);
+        let act_dl = Rc::clone(&active_download);
+        let pau_dl = Rc::clone(&paused_download);
+        let last_disc = Rc::clone(&last_discarded_dl);
+        let disc_busy = Rc::clone(&discard_in_flight);
+        let rt_c = Arc::clone(&rt);
+        let http_c = Arc::clone(&http);
+        let tx_c = ui_tx.clone();
+        let ref_d = Rc::clone(&refresh_detail);
+        let upd_notice = Rc::clone(&update_drive_notice);
+        let toast = lib_toast_lbl.clone();
+        let sw = Rc::clone(&switch_nav_tab);
+        let btn_dlp = btn_dl_pause.clone();
+        let btn_dlr = btn_dl_retry.clone();
+        let btn_dlc = btn_dl_cancel.clone();
+        let dd_drv = dd_dl_drive.clone();
+        let dl_st = dl_status.clone();
+        Rc::new(move |aid: u32, gname: String, explicit_drive: Option<PathBuf>| {
+            if *disc_busy.borrow() {
+                toast.set_text("Aguarde a limpeza do staging anterior terminar...");
+                sw("downloads");
+                return;
+            }
+            if let Some(cur) = act_dl.borrow().as_ref() {
+                toast.set_text(&format!(
+                    "Já existe um download em andamento ({}) em {}. Pause ou cancele na aba Downloads.",
+                    cur.game_name,
+                    cur.drive.display()
+                ));
+                sw("downloads");
+                return;
+            }
+            let Some(cm_arc) = cm_r.borrow().clone() else {
+                toast.set_text(
+                    "Conecte sua conta Steam na aba 'Conta & Ponte' para baixar via CDN.",
+                );
+                sw("account");
+                return;
+            };
+            let env = env_r.borrow().clone();
+            let sel_drv_idx = dd_drv.selected() as usize;
+            let selected_lib = explicit_drive
+                .or_else(|| env.libraries.get(sel_drv_idx).map(|l| l.root.clone()))
+                .or_else(|| {
+                    env.libraries
+                        .iter()
+                        .max_by_key(|l| l.free_bytes)
+                        .map(|l| l.root.clone())
+                })
+                .or_else(|| env.steam_root.clone())
+                .unwrap_or_else(|| {
+                    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+                        .join(".local/share/Steam")
+                });
+
+            // Capture any previous paused handle so the worker waits for in-flight writes to drain
+            // before discarding old staging or resuming on disk.
+            let paused_prev = pau_dl.borrow_mut().take();
+            let mut old_drain: Option<(Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicBool>, Option<PathBuf>)> = None;
+            if let Some(prev) = paused_prev {
+                if prev.app_id == aid {
+                    let switching = prev.drive != selected_lib;
+                    if switching {
+                        // Also flip the draining task's StagingDirGuard so it deletes if still exiting
+                        prev.prev_keep_staging.store(false, Ordering::Relaxed);
+                        prev.prev_cancel.store(true, Ordering::Relaxed);
+                    }
+                    old_drain = Some((
+                        prev.prev_cancel,
+                        prev.prev_keep_staging,
+                        prev.prev_done,
+                        switching.then_some(prev.drive),
+                    ));
+                } else {
+                    *pau_dl.borrow_mut() = Some(prev);
+                }
+            }
+            *last_disc.borrow_mut() = None;
+
+            let my_gen = {
+                let mut g = gen_r.borrow_mut();
+                *g = g.wrapping_add(1);
+                *g
+            };
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            let pause_flag = Arc::new(AtomicBool::new(false));
+            let done_flag = Arc::new(AtomicBool::new(false));
+            *act_dl.borrow_mut() = Some(ActiveDownloadState {
+                gen: my_gen,
+                app_id: aid,
+                game_name: gname.clone(),
+                drive: selected_lib.clone(),
+                bytes_done: 0,
+                bytes_total: 0,
+                cancel: Arc::clone(&cancel_flag),
+                keep_staging_on_pause: Arc::clone(&pause_flag),
+                done: Arc::clone(&done_flag),
+            });
+            btn_dlp.set_label("⏸ Pausar");
+            btn_dlp.set_sensitive(true);
+            btn_dlp.set_visible(true);
+            btn_dlr.set_visible(false);
+            btn_dlc.set_label("Cancelar Download");
+            btn_dlc.set_sensitive(true);
+            dl_st.set_text(&format!(
+                "{gname} — Preparando download em {}...",
+                selected_lib.display()
+            ));
+            sw("downloads");
+            upd_notice();
+            ref_d();
+
+            let http2 = Arc::clone(&http_c);
+            let tx2 = tx_c.clone();
+            let lib_root = selected_lib;
+            rt_c.spawn(async move {
+                let _done_guard = DoneFlagGuard(done_flag);
+                let mut init_status = "Consultando PICS AppInfo, chaves AES-256 e CDN...".to_string();
+                if let Some((_p_cancel, _p_keep, p_done, discard_old_drive)) = old_drain {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while !p_done.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                    if let Some(old_drv) = discard_old_drive {
+                        let drv_c = old_drv.clone();
+                        let res_disc = tokio::task::spawn_blocking(move || {
+                            depot::discard_paused_staging(&drv_c, aid)
+                        })
+                        .await
+                        .map_err(|e| format!("Falha aguardando limpeza do staging: {e}"))
+                        .and_then(|r| r);
+                        match res_disc {
+                            Ok(freed) => {
+                                init_status = format!(
+                                    "Disco alterado de {} para {} ({} de staging anterior removido). Consultando CDN...",
+                                    old_drv.display(),
+                                    lib_root.display(),
+                                    library::format_bytes(freed)
+                                );
+                            }
+                            Err(err) => {
+                                let _ = tx2.send(UiMsg::DownloadProgress(
+                                    my_gen,
+                                    DownloadProgress {
+                                        app_id: aid,
+                                        game_name: gname,
+                                        depot_id: 0,
+                                        bytes_done: 0,
+                                        bytes_total: 0,
+                                        speed_bps: 0.0,
+                                        status: format!("Erro limpando staging anterior: {err}"),
+                                        finished: true,
+                                        error: Some(err),
+                                    },
+                                ));
+                                return;
+                            }
+                        }
+                    }
+                }
+                if cancel_flag.load(Ordering::Relaxed) {
+                    let err = depot::cancel_reason(&pause_flag).to_string();
+                    let _ = tx2.send(UiMsg::DownloadProgress(
+                        my_gen,
+                        DownloadProgress {
+                            app_id: aid,
+                            game_name: gname,
+                            depot_id: 0,
+                            bytes_done: 0,
+                            bytes_total: 0,
+                            speed_bps: 0.0,
+                            status: err.clone(),
+                            finished: true,
+                            error: Some(err),
+                        },
+                    ));
+                    return;
+                }
+                let _ = tx2.send(UiMsg::DownloadProgress(
+                    my_gen,
+                    DownloadProgress {
+                        app_id: aid,
+                        game_name: gname.clone(),
+                        depot_id: 0,
+                        bytes_done: 0,
+                        bytes_total: 0,
+                        speed_bps: 0.0,
+                        status: init_status,
+                        finished: false,
+                        error: None,
+                    },
+                ));
+                let res = async {
+                    let meta = cm_arc.fetch_pics_app_meta(aid).await?;
+                    let depots = if !meta.linux_depots.is_empty() {
+                        meta.linux_depots
+                    } else {
+                        meta.windows_depots
+                    };
+                    if depots.is_empty() {
+                        return Err(
+                            "Nenhum depot público disponível via PICS para este AppID.".to_string(),
+                        );
+                    }
+                    let hosts = cm_arc.fetch_cdn_hosts().await?;
+                    let mut specs = Vec::new();
+                    for (did, gid) in depots {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            return Err(depot::cancel_reason(&pause_flag).to_string());
+                        }
+                        let key = cm_arc.fetch_depot_key(aid, did).await?;
+                        let code = cm_arc.fetch_manifest_code(aid, did, gid).await.unwrap_or(0);
+                        specs.push(DepotDownloadSpec {
+                            depot_id: did,
+                            manifest_id: gid,
+                            manifest_request_code: code,
+                            depot_key: key,
+                        });
+                    }
+                    let tx_p = tx2.clone();
+                    depot::download_and_install_depots_ex(
+                        &http2,
+                        &hosts,
+                        aid,
+                        &meta.name,
+                        &meta.install_dir,
+                        meta.build_id,
+                        cm_arc.steam_id(),
+                        &lib_root,
+                        &specs,
+                        cancel_flag,
+                        Arc::clone(&pause_flag),
+                        move |p| {
+                            let _ = tx_p.send(UiMsg::DownloadProgress(my_gen, p));
+                        },
+                    )
+                    .await
+                }
+                .await;
+                if let Err(err) = res {
+                    let _ = tx2.send(UiMsg::DownloadProgress(
+                        my_gen,
+                        DownloadProgress {
+                            app_id: aid,
+                            game_name: gname,
+                            depot_id: 0,
+                            bytes_done: 0,
+                            bytes_total: 0,
+                            speed_bps: 0.0,
+                            status: if pause_flag.load(Ordering::Relaxed) {
+                                err.clone()
+                            } else {
+                                format!("Erro: {err}")
+                            },
+                            finished: true,
+                            error: Some(err),
+                        },
+                    ));
+                }
+            });
+        })
+    };
+
     // Play / Install via CDN & Stop button
     {
         let sel_r = Rc::clone(&selected_app_state);
@@ -2453,15 +2914,9 @@ fn build_ui(
         let cfg_r = Rc::clone(&cfg_state);
         let run_r = Rc::clone(&running_game);
         let cm_r = Rc::clone(&cm_client_state);
-        let dl_c = Rc::clone(&download_cancel);
-        let rt_c = Arc::clone(&rt);
-        let http_c = Arc::clone(&http);
-        let tx_c = ui_tx.clone();
+        let start_dl = Rc::clone(&start_cdn_download);
         let ref_d = Rc::clone(&refresh_detail);
         let toast = lib_toast_lbl.clone();
-        let sw = Rc::clone(&switch_nav_tab);
-        let btn_dlc = btn_dl_cancel.clone();
-        let dd_drv = dd_dl_drive.clone();
         btn_play.connect_clicked(move |_| {
             let Some(aid) = *sel_r.borrow() else { return };
             let env = env_r.borrow().clone();
@@ -2509,96 +2964,7 @@ fn build_ui(
                     Err(e) => toast.set_text(&format!("Erro ao iniciar: {e}")),
                 }
             } else {
-                let Some(cm_arc) = cm_r.borrow().clone() else {
-                    toast.set_text("Conecte sua conta Steam na aba 'Conta & Ponte' para baixar via CDN.");
-                    return;
-                };
-                let sel_drv_idx = dd_drv.selected() as usize;
-                let lib_root = env
-                    .libraries
-                    .get(sel_drv_idx)
-                    .or_else(|| env.libraries.first())
-                    .map(|l| l.root.clone())
-                    .or_else(|| env.steam_root.clone())
-                    .unwrap_or_else(|| {
-                        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
-                            .join(".local/share/Steam")
-                    });
-                let cancel_flag = Arc::new(AtomicBool::new(false));
-                *dl_c.borrow_mut() = Some(Arc::clone(&cancel_flag));
-                btn_dlc.set_sensitive(true);
-                sw("downloads");
-
-                let http2 = Arc::clone(&http_c);
-                let tx2 = tx_c.clone();
-                let gname = game.name.clone();
-                rt_c.spawn(async move {
-                    let _ = tx2.send(UiMsg::DownloadProgress(DownloadProgress {
-                        app_id: aid,
-                        game_name: gname.clone(),
-                        depot_id: 0,
-                        bytes_done: 0,
-                        bytes_total: 0,
-                        speed_bps: 0.0,
-                        status: "Consultando PICS AppInfo, chaves AES-256 e CDN...".to_string(),
-                        finished: false,
-                        error: None,
-                    }));
-                    let res = async {
-                        let meta = cm_arc.fetch_pics_app_meta(aid).await?;
-                        let depots = if !meta.linux_depots.is_empty() {
-                            meta.linux_depots
-                        } else {
-                            meta.windows_depots
-                        };
-                        if depots.is_empty() {
-                            return Err("Nenhum depot público disponível via PICS para este AppID.".to_string());
-                        }
-                        let hosts = cm_arc.fetch_cdn_hosts().await?;
-                        let mut specs = Vec::new();
-                        for (did, gid) in depots {
-                            let key = cm_arc.fetch_depot_key(aid, did).await?;
-                            let code = cm_arc.fetch_manifest_code(aid, did, gid).await.unwrap_or(0);
-                            specs.push(DepotDownloadSpec {
-                                depot_id: did,
-                                manifest_id: gid,
-                                manifest_request_code: code,
-                                depot_key: key,
-                            });
-                        }
-                        let tx_p = tx2.clone();
-                        depot::download_and_install_depots(
-                            &http2,
-                            &hosts,
-                            aid,
-                            &meta.name,
-                            &meta.install_dir,
-                            meta.build_id,
-                            cm_arc.steam_id(),
-                            &lib_root,
-                            &specs,
-                            cancel_flag,
-                            move |p| {
-                                let _ = tx_p.send(UiMsg::DownloadProgress(p));
-                            },
-                        )
-                        .await
-                    }
-                    .await;
-                    if let Err(err) = res {
-                        let _ = tx2.send(UiMsg::DownloadProgress(DownloadProgress {
-                            app_id: aid,
-                            game_name: gname,
-                            depot_id: 0,
-                            bytes_done: 0,
-                            bytes_total: 0,
-                            speed_bps: 0.0,
-                            status: format!("Erro: {err}"),
-                            finished: true,
-                            error: Some(err),
-                        }));
-                    }
-                });
+                start_dl(aid, game.name, None);
             }
         });
     }
@@ -2610,7 +2976,9 @@ fn build_ui(
         let ref_d = Rc::clone(&refresh_detail);
         let toast = lib_toast_lbl.clone();
         btn_stop.connect_clicked(move |_| {
-            if let Some(mut rg) = run_r.borrow_mut().take() {
+            // Drop RefMut BEFORE calling ref_d() (which borrows `running_game` immutably)!
+            let taken = run_r.borrow_mut().take();
+            if let Some(mut rg) = taken {
                 rg.stop();
                 if let Some(ref cm) = *cm_r.borrow() {
                     cm.announce_playing(None, None);
@@ -2644,15 +3012,135 @@ fn build_ui(
         });
     }
 
-    // Cancel active CDN download
+    // Pause / Resume active CDN download (also lets user switch destination disk while paused!)
     {
-        let dl_c = Rc::clone(&download_cancel);
+        let act_dl = Rc::clone(&active_download);
+        let pau_dl = Rc::clone(&paused_download);
+        let start_dl = Rc::clone(&start_cdn_download);
+        let upd_notice = Rc::clone(&update_drive_notice);
+        let btn_p = btn_dl_pause.clone();
+        let btn_r = btn_dl_retry.clone();
         let btn_c = btn_dl_cancel.clone();
-        btn_dl_cancel.connect_clicked(move |_| {
-            if let Some(ref flag) = *dl_c.borrow() {
-                flag.store(true, Ordering::Relaxed);
+        let dl_st = dl_status.clone();
+        let dl_spd = dl_speed_lbl.clone();
+        let ref_d = Rc::clone(&refresh_detail);
+        btn_dl_pause.connect_clicked(move |_| {
+            let taken_active = act_dl.borrow_mut().take();
+            if let Some(dl) = taken_active {
+                let paused = PausedDownloadState {
+                    app_id: dl.app_id,
+                    game_name: dl.game_name.clone(),
+                    drive: dl.drive.clone(),
+                    bytes_done: dl.bytes_done,
+                    bytes_total: dl.bytes_total,
+                    prev_cancel: Arc::clone(&dl.cancel),
+                    prev_keep_staging: Arc::clone(&dl.keep_staging_on_pause),
+                    prev_done: Arc::clone(&dl.done),
+                };
+                *pau_dl.borrow_mut() = Some(paused.clone());
+                dl.keep_staging_on_pause.store(true, Ordering::Relaxed);
+                dl.cancel.store(true, Ordering::Relaxed);
+                btn_p.set_label("▶ Retomar");
+                btn_p.set_sensitive(true);
+                btn_r.set_visible(false);
+                btn_c.set_label("✕ Descartar Staging");
+                btn_c.set_sensitive(true);
+                dl_spd.set_text(&format!(
+                    "Pausado · {} / {}",
+                    library::format_bytes(paused.bytes_done),
+                    library::format_bytes(paused.bytes_total)
+                ));
+                dl_st.set_text(&format!(
+                    "⏸ {} pausado em {}. Clique em '▶ Retomar' para continuar via SHA-1, ou troque o 'Disco de destino' acima antes de retomar.",
+                    paused.game_name,
+                    paused.drive.display()
+                ));
+                upd_notice();
+                ref_d();
+                return;
             }
-            btn_c.set_sensitive(false);
+            let paused = pau_dl.borrow().clone();
+            if let Some(p) = paused {
+                start_dl(p.app_id, p.game_name, None);
+            }
+        });
+    }
+
+    // One-click restart on the currently selected disk after discarding staging
+    {
+        let last_disc = Rc::clone(&last_discarded_dl);
+        let start_dl = Rc::clone(&start_cdn_download);
+        btn_dl_retry.connect_clicked(move |_| {
+            let item = last_disc.borrow().clone();
+            if let Some((aid, gname)) = item {
+                start_dl(aid, gname, None);
+            }
+        });
+    }
+
+    // Cancel active CDN download OR discard paused staging cleanly (waits off-UI for draining workers!)
+    {
+        let act_dl = Rc::clone(&active_download);
+        let pau_dl = Rc::clone(&paused_download);
+        let disc_busy = Rc::clone(&discard_in_flight);
+        let rt_c = Arc::clone(&rt);
+        let tx_c = ui_tx.clone();
+        let upd_notice = Rc::clone(&update_drive_notice);
+        let btn_p = btn_dl_pause.clone();
+        let btn_r = btn_dl_retry.clone();
+        let btn_c = btn_dl_cancel.clone();
+        let dl_st = dl_status.clone();
+        let ref_d = Rc::clone(&refresh_detail);
+        btn_dl_cancel.connect_clicked(move |_| {
+            let taken_active = act_dl.borrow_mut().take();
+            if let Some(dl) = taken_active {
+                dl.keep_staging_on_pause.store(false, Ordering::Relaxed);
+                dl.cancel.store(true, Ordering::Relaxed);
+                btn_p.set_visible(false);
+                btn_r.set_visible(false);
+                btn_c.set_sensitive(false);
+                btn_c.set_label("Cancelar Download");
+                dl_st.set_text(&format!(
+                    "Cancelando {} e limpando arquivos temporários em {}...",
+                    dl.game_name,
+                    dl.drive.display()
+                ));
+                upd_notice();
+                ref_d();
+                return;
+            }
+            let paused_snap = pau_dl.borrow().clone();
+            if let Some(p) = paused_snap {
+                if *disc_busy.borrow() {
+                    return;
+                }
+                *disc_busy.borrow_mut() = true;
+                // Flip the draining task's StagingDirGuard so it also deletes on exit
+                p.prev_keep_staging.store(false, Ordering::Relaxed);
+                p.prev_cancel.store(true, Ordering::Relaxed);
+                btn_p.set_sensitive(false);
+                btn_r.set_visible(false);
+                btn_c.set_sensitive(false);
+                dl_st.set_text(&format!(
+                    "Encerrando workers e removendo staging de '{}' em {}...",
+                    p.game_name,
+                    p.drive.display()
+                ));
+                let tx2 = tx_c.clone();
+                rt_c.spawn(async move {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while !p.prev_done.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                    let drv_c = p.drive.clone();
+                    let aid = p.app_id;
+                    let res = tokio::task::spawn_blocking(move || depot::discard_paused_staging(&drv_c, aid))
+                        .await
+                        .map_err(|e| format!("Falha aguardando remoção: {e}"))
+                        .and_then(|r| r);
+                    let _ = tx2.send(UiMsg::StagingDiscarded(aid, p.game_name, p.drive, res));
+                });
+            }
         });
     }
 
@@ -3077,6 +3565,11 @@ fn build_ui(
         let env_r = Rc::clone(&env_state);
         let cfg_r = Rc::clone(&cfg_state);
         let run_r = Rc::clone(&running_game);
+        let act_dl_r = Rc::clone(&active_download);
+        let pau_dl_r = Rc::clone(&paused_download);
+        let last_disc_r = Rc::clone(&last_discarded_dl);
+        let disc_busy_r = Rc::clone(&discard_in_flight);
+        let upd_notice_r = Rc::clone(&update_drive_notice);
         let qr_r = Rc::clone(&qr_url_state);
         let pa_r = Rc::clone(&pending_auth_state);
         let fr_r = Rc::clone(&friends_state);
@@ -3445,7 +3938,22 @@ fn build_ui(
                         }
                         ArtKind::Header => {}
                     },
-                    UiMsg::DownloadProgress(p) => {
+                    UiMsg::DownloadProgress(msg_gen, p) => {
+                        let is_current = act_dl_r
+                            .borrow()
+                            .as_ref()
+                            .map(|d| d.gen == msg_gen)
+                            .unwrap_or(false);
+                        if !is_current {
+                            continue;
+                        }
+                        if let Some(dl) = act_dl_r.borrow_mut().as_mut() {
+                            dl.bytes_done = p.bytes_done;
+                            dl.bytes_total = p.bytes_total;
+                            if !p.game_name.is_empty() && !p.game_name.starts_with("App ") {
+                                dl.game_name = p.game_name.clone();
+                            }
+                        }
                         dl_status.set_text(&format!("{} — {}", p.game_name, p.status));
                         let frac = if p.bytes_total > 0 {
                             (p.bytes_done as f64 / p.bytes_total as f64).clamp(0.0, 1.0)
@@ -3460,13 +3968,59 @@ fn build_ui(
                             library::format_bytes(p.bytes_total)
                         ));
                         if p.finished {
+                            let finished_dl = act_dl_r.borrow_mut().take();
+                            let _ = finished_dl;
+                            btn_dl_pause.set_visible(false);
                             btn_dl_cancel.set_sensitive(false);
+                            btn_dl_cancel.set_label("Cancelar Download");
+                            upd_notice_r();
                             if p.error.is_none() {
                                 *env_r.borrow_mut() =
                                     library::scan_local_environment(&cfg_r.borrow());
                                 reb();
                                 ref_d();
                                 rd();
+                            } else {
+                                ref_d();
+                            }
+                        }
+                    }
+                    UiMsg::StagingDiscarded(aid, gname, drive, res) => {
+                        *disc_busy_r.borrow_mut() = false;
+                        match res {
+                            Ok(freed) => {
+                                let _ = pau_dl_r.borrow_mut().take();
+                                *last_disc_r.borrow_mut() = Some((aid, gname.clone()));
+                                btn_dl_pause.set_visible(false);
+                                btn_dl_retry.set_visible(true);
+                                btn_dl_cancel.set_sensitive(false);
+                                btn_dl_cancel.set_label("Cancelar Download");
+                                dl_progress.set_fraction(0.0);
+                                dl_speed_lbl.set_text("0.0 MB/s");
+                                let msg = if freed > 0 {
+                                    format!(
+                                        "Staging de '{gname}' descartado ({} liberados em {}). Escolha o disco acima e clique em '⬇ Baixar no disco selecionado'.",
+                                        library::format_bytes(freed),
+                                        drive.display()
+                                    )
+                                } else {
+                                    format!(
+                                        "Staging de '{gname}' limpo (nenhum arquivo pendente em {}). Escolha o disco acima e clique em '⬇ Baixar no disco selecionado'.",
+                                        drive.display()
+                                    )
+                                };
+                                dl_status.set_text(&msg);
+                                lib_toast_lbl.set_text(&msg);
+                                upd_notice_r();
+                                ref_d();
+                            }
+                            Err(err) => {
+                                btn_dl_pause.set_sensitive(true);
+                                btn_dl_cancel.set_sensitive(true);
+                                let msg = format!("⚠ Falha ao remover staging: {err}");
+                                dl_status.set_text(&msg);
+                                lib_toast_lbl.set_text(&msg);
+                                upd_notice_r();
                             }
                         }
                     }
@@ -3579,4 +4133,34 @@ fn build_ui(
     }
 
     win.present();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_notice_warns_on_mismatch_while_active_or_paused() {
+        let a = Path::new("/mnt/nvme-data/SteamLibrary");
+        let b = Path::new("/mnt/games/SteamLibrary");
+
+        let (w1, t1) = format_drive_notice_text(true, a, Some(a));
+        assert!(!w1);
+        assert!(t1.contains("Gravando arquivos agora"));
+
+        let (w2, t2) = format_drive_notice_text(true, a, Some(b));
+        assert!(w2);
+        assert!(t2.contains("NÃO está gravando"));
+        assert!(t2.contains("/mnt/games/SteamLibrary"));
+        assert!(t2.contains("/mnt/nvme-data/SteamLibrary"));
+
+        let (w3, t3) = format_drive_notice_text(false, a, Some(a));
+        assert!(!w3);
+        assert!(t3.contains("Staging pausado"));
+
+        let (w4, t4) = format_drive_notice_text(false, a, Some(b));
+        assert!(w4);
+        assert!(t4.contains("ainda está em"));
+        assert!(t4.contains("recomeçará em"));
+    }
 }

@@ -442,6 +442,24 @@ pub fn build_css_with_appearance(app: &SteamAppearanceConfig) -> String {
             font-size: 10.5px;\n\
             font-weight: 700;\n\
         }}\n\
+        .steam-warn-banner {{\n\
+            background-color: alpha(@destructive_color, 0.14);\n\
+            border: 1px solid alpha(@destructive_color, 0.58);\n\
+            border-radius: {ctrl_r}px;\n\
+            color: @destructive_color;\n\
+            padding: 7px 12px;\n\
+            font-size: 11.5px;\n\
+            font-weight: 700;\n\
+        }}\n\
+        .steam-drive-pill {{\n\
+            background-color: alpha(@accent_color, 0.10);\n\
+            border: 1px solid alpha(@accent_color, 0.34);\n\
+            border-radius: {ctrl_r}px;\n\
+            color: @window_fg_color;\n\
+            padding: 6px 11px;\n\
+            font-size: 11.5px;\n\
+            font-weight: 600;\n\
+        }}\n\
         progressbar trough {{\n\
             background-color: alpha(@window_bg_color, 0.72);\n\
             border-radius: {pill_r}px;\n\

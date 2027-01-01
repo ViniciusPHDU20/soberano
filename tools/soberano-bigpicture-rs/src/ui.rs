@@ -203,6 +203,7 @@ struct AppState {
     dl_status_lbl: Label,
     dl_meter: FillMeter,
     btn_dl_pause: Button,
+    btn_dl_drive: Button,
     btn_dl_cancel: Button,
     // Library stage
     library_scroll: ScrolledWindow,
@@ -668,11 +669,15 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     dl_meta_lbl.add_css_class("bp-meta-tag-accent");
     let btn_dl_pause = Button::with_label("⏸ Pausar");
     btn_dl_pause.add_css_class("bp-action-row");
+    let btn_dl_drive = Button::with_label("⇄ Disco");
+    btn_dl_drive.add_css_class("bp-action-row");
+    btn_dl_drive.set_visible(false);
     let btn_dl_cancel = Button::with_label("✕ Cancelar");
     btn_dl_cancel.add_css_class("bp-danger-row");
     dl_top.append(&dl_title_lbl);
     dl_top.append(&dl_meta_lbl);
     dl_top.append(&btn_dl_pause);
+    dl_top.append(&btn_dl_drive);
     dl_top.append(&btn_dl_cancel);
 
     let dl_meter = FillMeter::new(0.0);
@@ -1229,6 +1234,7 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
         dl_status_lbl,
         dl_meter,
         btn_dl_pause: btn_dl_pause.clone(),
+        btn_dl_drive: btn_dl_drive.clone(),
         btn_dl_cancel: btn_dl_cancel.clone(),
         library_scroll,
         library_host,
@@ -1439,6 +1445,10 @@ fn build_ui(app: &Application, opts: LaunchOptions) {
     {
         let st = Rc::clone(&state);
         btn_dl_pause.connect_clicked(move |_| toggle_pause_resume_download(&st));
+    }
+    {
+        let st = Rc::clone(&state);
+        btn_dl_drive.connect_clicked(move |_| switch_paused_download_drive(&st));
     }
     {
         let st = Rc::clone(&state);
@@ -4555,7 +4565,44 @@ fn start_download_now(
             .max_by_key(|d| d.free_bytes)
             .map(|d| d.path.clone())
     });
-    st.paused_download.borrow_mut().take();
+    let paused_prev = st.paused_download.borrow_mut().take();
+    if let (Some(prev), Some(ref new_drive)) = (paused_prev.as_ref(), resolved_drive.as_ref()) {
+        if prev.app_id == app_id {
+            if let Some(ref old_drive) = prev.drive {
+                if old_drive != *new_drive {
+                    match discard_paused_staging(old_drive, prev.app_id) {
+                        Ok(freed) => {
+                            show_toast(
+                                st,
+                                &format!(
+                                    "⇄ Disco alterado para {} ({} de staging anterior removido).",
+                                    new_drive.display(),
+                                    format_bytes(freed)
+                                ),
+                            );
+                        }
+                        Err(err) => {
+                            *st.paused_download.borrow_mut() = Some(prev.clone());
+                            st.dl_status_lbl
+                                .set_text(&format!("⚠ Falha ao limpar staging antigo: {err}"));
+                            play_ui_sound("error", st.cfg.borrow().sounds_enabled);
+                            show_toast(
+                                st,
+                                &format!("⚠ Não foi possível trocar o disco de '{}': {err}", prev.game_name),
+                            );
+                            return;
+                        }
+                    }
+                }
+            }
+        } else {
+            *st.paused_download.borrow_mut() = Some(prev.clone());
+        }
+    } else if let Some(prev) = paused_prev {
+        if prev.app_id != app_id {
+            *st.paused_download.borrow_mut() = Some(prev);
+        }
+    }
     let (handle, rx) = match spawn_install_stream(app_id, resolved_drive.as_deref()) {
         Ok(pair) => pair,
         Err(e) => {
@@ -4565,6 +4612,19 @@ fn start_download_now(
         }
     };
 
+    let drv_tag = resolved_drive
+        .as_ref()
+        .map(|p| {
+            p.to_string_lossy()
+                .trim_end_matches("/SteamLibrary")
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("SSD")
+                .to_string()
+        })
+        .unwrap_or_else(|| "SSD".to_string());
     *st.active_download.borrow_mut() = Some(ActiveDownload {
         app_id,
         game_name: game_name.clone(),
@@ -4579,8 +4639,10 @@ fn start_download_now(
     st.btn_dl_pause.remove_css_class("bp-btn-primary");
     st.btn_dl_pause.add_css_class("bp-action-row");
     st.btn_dl_pause.set_visible(true);
+    st.btn_dl_drive.set_visible(false);
     st.btn_dl_cancel.set_label("✕ Cancelar");
-    st.dl_title_lbl.set_text(&format!("⬇ Baixando: {game_name}"));
+    st.dl_title_lbl
+        .set_text(&format!("⬇ Baixando: {game_name} → {drv_tag}"));
     st.dl_meta_lbl.set_text("0.0%");
     st.dl_status_lbl.set_text("Conectando ao Steam CM e consultando PICS/CDN...");
     st.dl_meter.set_fraction(0.0);
@@ -4624,7 +4686,9 @@ fn start_download_now(
                         .as_ref()
                         .map(|d| d.game_name.clone())
                         .unwrap_or_else(|| game_name.clone());
-                    st_poll.dl_title_lbl.set_text(&format!("⬇ Baixando: {shown_name}"));
+                    st_poll
+                        .dl_title_lbl
+                        .set_text(&format!("⬇ Baixando: {shown_name} → {drv_tag}"));
                     let meta = if bytes_total > 0 {
                         format!(
                             "{:.1}%  ·  {}  ·  {} / {}",
@@ -4745,6 +4809,8 @@ fn toggle_pause_resume_download(st: &Rc<AppState>) {
         st.btn_dl_pause.set_label("▶ Retomar");
         st.btn_dl_pause.remove_css_class("bp-action-row");
         st.btn_dl_pause.add_css_class("bp-btn-primary");
+        st.btn_dl_drive
+            .set_visible(st.snapshot.borrow().drives.len() > 1);
         st.btn_dl_cancel.set_label("✕ Descartar");
         st.dl_banner.set_visible(true);
         play_ui_sound("workspace", st.cfg.borrow().sounds_enabled);
@@ -4765,6 +4831,35 @@ fn toggle_pause_resume_download(st: &Rc<AppState>) {
     }
 }
 
+fn switch_paused_download_drive(st: &Rc<AppState>) {
+    let paused = st.paused_download.borrow().clone();
+    let Some(p) = paused else { return };
+    let (drives, game_opt) = {
+        let snap = st.snapshot.borrow();
+        (
+            snap.drives.clone(),
+            snap.games.iter().find(|g| g.app_id == p.app_id).cloned(),
+        )
+    };
+    if drives.len() <= 1 {
+        show_toast(st, "Apenas 1 biblioteca Steam detectada.");
+        return;
+    }
+    let game = game_opt.unwrap_or_else(|| SteamGame {
+        app_id: p.app_id,
+        name: p.game_name.clone(),
+        installed: false,
+        install_dir: PathBuf::new(),
+        library_root: p.drive.clone().unwrap_or_default(),
+        size_on_disk: 0,
+        last_played: 0,
+        playtime_minutes: 0,
+        platform: crate::steam::GamePlatform::Unknown,
+        art: crate::steam::GameArt::default(),
+    });
+    open_drive_picker_modal(st, game, drives);
+}
+
 fn cancel_active_download(st: &Rc<AppState>) {
     // Drop the RefMut BEFORE rebuilding the library/hero UI (which borrows `active_download`)!
     let taken = st.active_download.borrow_mut().take();
@@ -4777,6 +4872,7 @@ fn cancel_active_download(st: &Rc<AppState>) {
         st.btn_dl_pause.set_label("⏸ Pausar");
         st.btn_dl_pause.remove_css_class("bp-btn-primary");
         st.btn_dl_pause.add_css_class("bp-action-row");
+        st.btn_dl_drive.set_visible(false);
         st.btn_dl_cancel.set_label("✕ Cancelar");
         play_ui_sound("close", st.cfg.borrow().sounds_enabled);
         if was_move {
@@ -4805,6 +4901,7 @@ fn cancel_active_download(st: &Rc<AppState>) {
                 st.btn_dl_pause.set_label("⏸ Pausar");
                 st.btn_dl_pause.remove_css_class("bp-btn-primary");
                 st.btn_dl_pause.add_css_class("bp-action-row");
+                st.btn_dl_drive.set_visible(false);
                 st.btn_dl_cancel.set_label("✕ Cancelar");
                 play_ui_sound("close", st.cfg.borrow().sounds_enabled);
                 if freed > 0 {
@@ -5678,6 +5775,7 @@ fn start_move_now(
         handle,
     });
     st.btn_dl_pause.set_visible(false);
+    st.btn_dl_drive.set_visible(false);
     st.btn_dl_cancel.set_label("✕ Cancelar");
     st.dl_title_lbl
         .set_text(&format!("⇄ Movendo: {game_name} → {dest_label}"));
