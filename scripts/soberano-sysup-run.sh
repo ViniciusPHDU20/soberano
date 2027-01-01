@@ -409,7 +409,7 @@ if [ "$PROJECT_ONLY" = true ]; then
     fi
     _pre_head="$(git -C "$DOTFILES_DIR" rev-parse HEAD 2>/dev/null || echo "")"
     info "[1/2] Sincronizando repositório Soberano e migrações..."
-    SOBERANO_SKIP_LEGACY_PROMPT=1 SOBERANO_BUILD_MODE_OVERRIDE="$MODE" \
+    SOBERANO_PROJECT_ONLY=1 SOBERANO_SKIP_LEGACY_PROMPT=1 SOBERANO_BUILD_MODE_OVERRIDE="$MODE" \
         bash "$DOTFILES_DIR/scripts/soberano-update.sh" || true
     if [ "$MODE" != "fast" ] && [ -f "$DOTFILES_DIR/tools/build.sh" ]; then
         info "[2/2] Validando suíte Rust nativa para $CPU_ARCH..."

@@ -634,6 +634,8 @@ bigpicture_session_stale() {
 }
 
 update_can_elevate() {
+    [ "${SOBERANO_PROJECT_ONLY:-0}" = "1" ] && return 1
+    [ "$(id -u)" -eq 0 ] && return 0
     sudo -n true 2>/dev/null && return 0
     [ "$BACKGROUND" != true ] && [ -t 0 ] && [ -t 1 ]
 }
@@ -692,6 +694,119 @@ ensure_greeter_login() {
         notify "Soberano Greeter Disponível" \
             "Sua tela de login ainda usa outro gerenciador. Atualize pelo Soberano Update em um terminal para ativar o Soberano Greeter automaticamente, ou rode: soberano-setup-greeter" \
             "normal"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Dependências do projeto no update: repõe pacotes ausentes da mesma lista
+# canônica do install.sh (scripts/soberano-deps-list.sh) via soberano-deps.sh.
+# Provider-aware (respeita nvidia-580xx, rustup, jack2) e idempotente. Roda
+# antes de compilar a suíte nativa para que headers/libs de build também existam.
+# Sem elevação (timer em segundo plano), apenas avisa 1x por revisão.
+# ------------------------------------------------------------------------------
+ensure_system_dependencies() {
+    [ "${SOBERANO_PROJECT_ONLY:-0}" = "1" ] && return 0
+    local deps_sh="$DOTFILES_DIR/scripts/soberano-deps.sh"
+    [ -f "$deps_sh" ] && [ -f "$DOTFILES_DIR/scripts/soberano-deps-list.sh" ] || return 0
+    local missing_out=""
+    missing_out="$(bash "$deps_sh" --check 2>/dev/null || true)"
+    [ -n "$missing_out" ] || return 0
+
+    local can_root=false
+    update_can_elevate && can_root=true
+    local marker="$STATE_DIR/deps-missing-noticed"
+    local cur_rev
+    cur_rev="$(git -C "$DOTFILES_DIR" rev-parse --short HEAD 2>/dev/null || echo 'v2')"
+
+    if [ "$can_root" = true ]; then
+        if [ -e /var/lib/pacman/db.lck ]; then
+            log_event "ensure_system_dependencies: pacman ocupado; verificação adiada"
+            return 0
+        fi
+        mkdir -p "$STATE_DIR/logs" 2>/dev/null || true
+        local deps_log="$STATE_DIR/logs/deps-ensure.log"
+        local rc=0
+        if [ "$(id -u)" -eq 0 ] || sudo -n true 2>/dev/null; then
+            bash "$deps_sh" --ensure --quiet >"$deps_log" 2>&1 || rc=$?
+        else
+            # TTY interativo: mantém o prompt do sudo visível ao usuário
+            bash "$deps_sh" --ensure || rc=$?
+        fi
+        if [ "$rc" -eq 0 ]; then
+            rm -f "$marker" 2>/dev/null || true
+            log_event "ensure_system_dependencies: dependências do Soberano sincronizadas"
+            if [ "$IS_TTY" = true ] && [ "$BACKGROUND" = false ]; then
+                printf ':: Dependências do Soberano verificadas/instaladas.\n'
+            fi
+        else
+            log_event "ensure_system_dependencies: falha rc=$rc (log: $deps_log)"
+            if [ ! -f "$marker" ] || [ "$(cat "$marker" 2>/dev/null)" != "$cur_rev" ]; then
+                printf '%s\n' "$cur_rev" > "$marker" 2>/dev/null || true
+                notify "Dependências do Soberano pendentes" \
+                    "Alguns pacotes do projeto não puderam ser instalados automaticamente. Rode 1x no terminal: soberano-deps.sh --ensure (ou veja ${deps_log})." \
+                    "normal"
+            fi
+        fi
+        return 0
+    fi
+
+    if [ ! -f "$marker" ] || [ "$(cat "$marker" 2>/dev/null)" != "$cur_rev" ]; then
+        printf '%s\n' "$cur_rev" > "$marker" 2>/dev/null || true
+        local preview
+        preview="$(printf '%s\n' "$missing_out" | head -8 | paste -sd' ' -)"
+        notify "Dependências do Soberano pendentes" \
+            "Faltam pacotes do projeto (${preview}...). Atualize pelo terminal (soberano-update) ou rode: soberano-deps.sh --ensure" \
+            "normal"
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Helpers root já ativos (GameMode/Energia e Modo Autônomo) defasados em relação
+# aos binários em scripts/ são atualizados no próprio update quando há elevação,
+# em vez de deixar só um aviso manual. Helpers ausentes/opt-out não são criados.
+# ------------------------------------------------------------------------------
+ensure_root_helpers() {
+    update_can_elevate || return 0
+    local run_root=()
+    [ "$(id -u)" -eq 0 ] || run_root=(sudo)
+
+    local power_src="$DOTFILES_DIR/scripts/soberano-power-rs"
+    local power_helper="/usr/local/libexec/soberano-power-helper"
+    local power_active=false
+    if [ -x "$power_helper" ] && [ -x "$power_src" ]; then
+        if [ "$(id -u)" -eq 0 ]; then
+            [ -f /etc/sudoers.d/50-soberano-power ] && power_active=true
+        elif timeout 2 sudo -n -l "$power_helper" --apply-hw balanced >/dev/null 2>&1; then
+            power_active=true
+        fi
+        if [ "$power_active" = true ] && ! cmp -s "$power_helper" "$power_src" 2>/dev/null; then
+            if "${run_root[@]}" "$power_src" --install-helper >/dev/null 2>&1; then
+                log_event "ensure_root_helpers: helper GameMode/Energia atualizado"
+            else
+                log_event "ensure_root_helpers: falha ao atualizar helper GameMode/Energia"
+            fi
+        fi
+    fi
+
+    local sysup_src="$DOTFILES_DIR/scripts/soberano-sysup-rs"
+    local sysup_helper="/usr/local/libexec/soberano-sysup-helper"
+    local sysup_conf="/etc/soberano/sysup-auto.conf"
+    if [ -x "$sysup_helper" ] && [ -x "$sysup_src" ] && [ -f "$sysup_conf" ] \
+        && ! cmp -s "$sysup_helper" "$sysup_src" 2>/dev/null; then
+        local target mode scope sched time
+        _auto_conf_val() { sed -n "s/^$1=\"\\(.*\\)\"$/\\1/p" "$sysup_conf" 2>/dev/null | head -1; }
+        target="$(_auto_conf_val TARGET_USER)"; [ -n "$target" ] || target="$USER"
+        mode="$(_auto_conf_val MODE)"; [ -n "$mode" ] || mode="fast"
+        scope="$(_auto_conf_val SCOPE)"; [ -n "$scope" ] || scope="desktop"
+        sched="$(_auto_conf_val SCHEDULE)"; [ -n "$sched" ] || sched="daily"
+        time="$(_auto_conf_val TIME)"; [ -n "$time" ] || time="04:00"
+        if "${run_root[@]}" "$sysup_src" --install-auto-helper \
+            --user "$target" --mode "$mode" --scope "$scope" --schedule "$sched" --time "$time" \
+            >/dev/null 2>&1; then
+            log_event "ensure_root_helpers: helper Modo Autônomo atualizado"
+        else
+            log_event "ensure_root_helpers: falha ao atualizar helper Modo Autônomo"
+        fi
     fi
 }
 
@@ -1269,6 +1384,8 @@ if [ "$RESUME" = false ]; then
         run_migrations
         offer_legacy_retirement
         ensure_greeter_login
+        ensure_system_dependencies
+        ensure_root_helpers
         check_power_helper_notice
         check_sysup_helper_notice
         check_bigpicture_session_notice
@@ -1389,6 +1506,10 @@ post_pull() {
             _eac_enabled=true
         fi
     fi
+
+    # 0-bis. Repõe dependências de sistema ausentes antes de compilar/instalar
+    # (fonte canônica compartilhada com install.sh; roda após o pull, já com o script novo).
+    ensure_system_dependencies
 
     # 1. Selectively compile changed/missing/broken Rust crates FIRST so newly linked
     # tools and preset HUD daemons already run native code before restarting desktop UI.
@@ -1761,6 +1882,8 @@ post_pull() {
     run_migrations
     offer_legacy_retirement
     ensure_greeter_login
+    ensure_system_dependencies
+    ensure_root_helpers
     check_power_helper_notice
     check_sysup_helper_notice
     check_bigpicture_session_notice

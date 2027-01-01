@@ -704,16 +704,10 @@ sudo pacman -Syu --noconfirm || {
     warn "Sincronização inicial falhou — forçando refresh completo dos repositórios (-Syyu)..."
     sudo pacman -Syyu --noconfirm
 }
-BASE_PKGS=(
-    base-devel
-    git
-    curl
-    wget
-    jq
-    expac
-    pciutils
-    pacman-contrib
-)
+# Listas canônicas compartilhadas com scripts/soberano-deps.sh (usado pelo updater)
+# shellcheck source=scripts/soberano-deps-list.sh
+source "$DOTFILES_DIR/scripts/soberano-deps-list.sh"
+BASE_PKGS=("${SOBERANO_BASE_PKGS[@]}")
 if [ "$BUILD_MODE" = "source" ]; then
     BASE_PKGS+=(devtools)
 fi
@@ -857,10 +851,14 @@ if [ ${#GPU_PKGS[@]} -gt 0 ]; then
             done
         fi
     fi
-    # Filter only packages present in configured repos so renamed/unavailable packages never abort install
+    # Filter only packages present in configured repos so renamed/unavailable packages never abort install.
+    # Provider-aware: se o requisito já é satisfeito por outro provedor (ex.: nvidia-580xx-utils
+    # fornece nvidia-utils), não reinstala o pacote conflitante da série 620 por cima.
     VALID_GPU_PKGS=()
     for _gp in "${GPU_PKGS[@]}"; do
-        if pacman -Si "$_gp" >/dev/null 2>&1; then
+        if pacman -T "$_gp" >/dev/null 2>&1; then
+            continue
+        elif pacman -Si "$_gp" >/dev/null 2>&1; then
             VALID_GPU_PKGS+=("$_gp")
         else
             warn "Pacote de vídeo '$_gp' indisponível nos repositórios atuais — ignorando."
@@ -872,133 +870,9 @@ fi
 # 7. Desktop System Stack (Minimal vs Full)
 info "[4/6] Instalando pilha gráfica (${INSTALL_PROFILE^^} • ${BUILD_MODE})..."
 if [ "$INSTALL_PROFILE" = "minimal" ]; then
-    SYSTEM_STACK=(
-        hyprland
-        pam
-        xdg-desktop-portal-hyprland
-        polkit
-        pipewire
-        pipewire-pulse
-        wireplumber
-        playerctl
-        ttf-jetbrains-mono-nerd
-        noto-fonts
-        kitty
-        fish
-        awww
-        cliphist
-        wl-clipboard
-        brightnessctl
-        libnotify
-        7zip
-        gvfs
-        udisks2
-        fuse2
-        gtk4
-        gtk4-layer-shell
-        adw-gtk-theme
-    )
+    SYSTEM_STACK=("${SOBERANO_STACK_MINIMAL[@]}")
 else
-    SYSTEM_STACK=(
-        # Compositor & Portals
-        hyprland
-        pam
-        xdg-desktop-portal-hyprland
-        xdg-desktop-portal-gtk
-        qt5-wayland
-        qt6-wayland
-        polkit
-
-        # Audio Engine (pipewire-jack is added conditionally below if no `jack` provider like CachyOS jack2 exists)
-        pipewire
-        pipewire-pulse
-        pipewire-alsa
-        wireplumber
-        playerctl
-
-        # Nerd Fonts, Icons & 48-Theme Typography Suite (official Arch extra)
-        ttf-jetbrains-mono-nerd
-        ttf-meslo-nerd
-        noto-fonts
-        noto-fonts-cjk
-        noto-fonts-emoji
-        otf-font-awesome
-        inter-font
-        ttf-space-mono-nerd
-        ttf-nunito
-        adobe-source-serif-fonts
-        ttf-atkinson-hyperlegible
-        ttf-montserrat
-        ttf-lato
-        ttf-eurof
-        adobe-source-sans-fonts
-        ttf-cascadia-code
-        ttf-liberation
-        ttf-terminus-nerd
-        ttf-opensans
-        ttf-roboto
-        ttf-fira-mono
-        ttf-inconsolata
-        ttf-fantasque-sans-mono
-        ttf-cormorant
-        ttf-linux-libertine
-        ttf-anonymous-pro
-        ttf-fira-sans
-        ttf-mononoki-nerd
-        ttf-ubuntu-font-family
-        adobe-source-code-pro-fonts
-        ttf-fira-code
-        ttf-crimson-pro
-        ttf-gentium-plus
-        ttf-hack
-        otf-ipaexfont
-        ttf-iawriter-nerd
-        otf-geist-mono-nerd
-        ttf-caladea
-        otf-junicode
-        otf-overpass
-        ttf-ibm-plex
-        ttf-arimo-nerd
-        ttf-3270-nerd
-        ttf-charis
-        ttf-carlito
-        ttf-0xproto-nerd
-        ttf-bigblueterminal-nerd
-        otf-commit-mono-nerd
-        otf-hasklig-nerd
-        otf-hermit-nerd
-        ttf-victor-mono-nerd
-        ttf-d2coding-nerd
-        otf-monaspace
-        ttf-go-nerd
-        otf-libertinus
-
-        # Desktop Apps (bound in variables.lua — gerenciador de arquivos é o soberano-files-rs nativo)
-        firefox
-        gnome-text-editor
-
-        # Soberano Files Runtime Backends (AES-256 7z/volumes, montagem USB/SFTP/SMB, AppImage)
-        7zip
-        gvfs
-        gvfs-smb
-        udisks2
-        fuse2
-
-        # Utilities & Shell Stack
-        kitty
-        btop
-        fastfetch
-        fish
-        awww
-        cliphist
-        wl-clipboard
-        brightnessctl
-        libnotify
-        imagemagick
-        gtk4
-        gtk4-layer-shell
-        adw-gtk-theme
-    )
+    SYSTEM_STACK=("${SOBERANO_STACK_FULL[@]}")
 
     # Respect an existing JACK provider (CachyOS ships jack2 by default; requesting
     # pipewire-jack under pacman --noconfirm aborts because it conflicts with jack2).
